@@ -1,0 +1,6 @@
+{
+  "name": "Melody Lab Studio",
+  "description": "Autonomous AI-assisted Android music studio with local small LLM manager, real-time DSP synthesis, step sequencer, piano roll, and offline-first workflow.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
