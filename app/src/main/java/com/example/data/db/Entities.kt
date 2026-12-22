@@ -88,3 +88,16 @@ data class DrumPresetEntity(
     val payloadJson: String,
     val updatedAtMs: Long,
 )
+
+// --- V2.2.2 Entity (MIGRATION_2_3) ---
+@Entity(tableName = "samples")
+data class SampleEntity(
+    @PrimaryKey val id: String,
+    val name: String,
+    val uriString: String,
+    val mimeType: String,
+    val isFavorite: Boolean,
+    val payloadJson: String,
+    val updatedAtMs: Long,
+)
+

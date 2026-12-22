@@ -181,5 +181,48 @@ class MelodyLabRobolectricTest {
         assertTrue("Activation must be refused when llama.cpp runtime is absent", !ok)
         assertTrue("Message must explain missing runtime: $msg", msg.contains("llama.cpp", ignoreCase = true))
     }
+
+    @Test
+    fun `room v3 persists sample library metadata trim tags and favorites`() = runBlocking {
+        val sample = com.example.domain.model.AudioSampleItem(
+            id = "content://test/sample1.wav",
+            name = "Deep Kick Loop.wav",
+            uriString = "content://test/sample1.wav",
+            mimeType = "audio/wav",
+            sizeBytes = 240_000L,
+            durationMs = 4000L,
+            bpm = 124,
+            musicalKey = "F# Minor",
+            tags = listOf("house", "loop"),
+            isFavorite = true,
+            trimStartFraction = 0.1f,
+            trimEndFraction = 0.85f,
+            waveformPeaks = listOf(0.2f, 0.8f, 0.5f, 0.9f),
+        )
+        repo.saveSample(sample)
+        val loaded = repo.samplesFlow.first()
+        assertEquals(1, loaded.size)
+        assertEquals("Deep Kick Loop.wav", loaded.first().name)
+        assertEquals(124, loaded.first().bpm)
+        assertTrue(loaded.first().isFavorite)
+        assertEquals(0.1f, loaded.first().trimStartFraction, 0.001f)
+        assertEquals(listOf("house", "loop"), loaded.first().tags)
+
+        repo.deleteSample(sample.id)
+        assertTrue(repo.samplesFlow.first().isEmpty())
+    }
+
+    @Test
+    fun `transcribed audio to midi exports valid file with sha256`() {
+        val notes = listOf(
+            com.example.domain.model.TranscribedMidiNote(69, 0, 2, 0.9f, 440.0),
+            com.example.domain.model.TranscribedMidiNote(76, 2, 2, 0.82f, 659.25),
+        )
+        val artifact = AudioAndMidiExporter.exportTranscribedNotesMidi(context, notes, 124, "Vocal Take")
+        assertTrue(artifact.fileName.endsWith(".mid"))
+        assertTrue(artifact.sizeBytes > 40L)
+        assertEquals(64, artifact.sha256.length)
+    }
 }
+
 

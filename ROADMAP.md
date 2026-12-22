@@ -1,17 +1,17 @@
 # Roadmap — Melody Lab Studio
 
-## Completed (V2.1)
-- [x] CI `:app:validateSigningDebug` fix + optional `google-services.json` secret handling
-- [x] True Stereo PCM DSP engine (`CHANNEL_OUT_STEREO`), equal-power pan, real micro-timing, pattern chain execution, arrangement mode, clipping telemetry
-- [x] Full 64-step Piano Roll with X/Y zoom and loop regions
-- [x] Real SAF `MediaExtractor`/`MediaCodec` monophonic Audio-to-MIDI with BPM & Krumhansl-Schmuckler key detection
-- [x] Strict SHA-256 integrity checks (zero placeholder hashes) & honest native-runtime gate
-- [x] Hardened Custom API client (TLS-by-default/LAN allowlist, 256 KB cap, structured plan validation test) wired into Director, Lyrics & Scripts
-- [x] Zero-permission `PickVisualMedia` cover photo attachment, pattern copy/paste, preset search, auto-save status
+## Completed (V2.2.2)
+- [x] Fix GitHub Actions Robolectric failure (`JDK 17` → `JDK 21` for API 36 / Robolectric 4.16.1) + dynamic artifact naming (`v2.2.2`) + APK signature & ABI verification + `-UNVALIDATED` diagnostic upload
+- [x] Real continuous Attack/Release sidechain envelope (`5ms`/`120ms`) with Kick Mute/Solo/Probability checks & true linear + dB `GR` readout
+- [x] Thread-safe `dspLock` + `sessionEpoch` DSP buffer ownership, reusable scratch buffers, clamped reverb feedback, guaranteed `AudioTrack` release
+- [x] Persistent Sample Library (Room v3 `MIGRATION_2_3` + SAF persistent URIs, waveform preview, non-destructive trim, preview playback, BPM/key, tags, favorites, search)
+- [x] Direct Audio-to-MIDI `.mid` export from detected monophonic notes
+- [x] Logged JSON deserialization resilience in `StudioRepository`
+- [x] V2.2 DSP low-pass filter, stereo reverb/chorus, per-track pan slider, cover background photo compositing, 5 distinct cover styles, Saved Covers gallery
 
 ## Next Milestones (V3.0 Candidates)
 - [ ] Pin official Hugging Face SHA-256 digests per quantized GGUF release
 - [ ] Integrate CMake / NDK `llama.cpp` ARM64 JNI runtime for true offline local LLM inference
 - [ ] Add optional ONNX/TFLite polyphonic Audio-to-MIDI model (e.g., Basic Pitch)
-- [ ] Add sample slicing & drum sampler pads backed by imported SAF audio files
-- [ ] Add real-time sidechain compression visual meter & per-track EQ in Mixer
+- [ ] Integrate imported SAF samples directly as playable drum sampler pads inside Sequencer V2
+- [ ] Add per-track 3-band EQ and export WAV/live playback parity benchmark tests

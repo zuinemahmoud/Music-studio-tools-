@@ -118,3 +118,22 @@ data class TranscribedMidiNote(
     val confidence: Float,
     val frequencyHz: Double,
 )
+
+@JsonClass(generateAdapter = true)
+data class AudioSampleItem(
+    val id: String,
+    val name: String,
+    val uriString: String,
+    val mimeType: String,
+    val sizeBytes: Long = 0L,
+    val durationMs: Long = 0L,
+    val bpm: Int? = null,
+    val musicalKey: String? = null,
+    val tags: List<String> = emptyList(),
+    val isFavorite: Boolean = false,
+    val trimStartFraction: Float = 0f,
+    val trimEndFraction: Float = 1f,
+    val waveformPeaks: List<Float> = emptyList(),
+    val addedAtMs: Long = System.currentTimeMillis(),
+)
+

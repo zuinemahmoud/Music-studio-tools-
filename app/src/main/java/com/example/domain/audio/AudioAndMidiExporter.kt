@@ -41,6 +41,81 @@ object AudioAndMidiExporter {
         )
     }
 
+    fun exportTranscribedNotesMidi(
+        context: Context,
+        notes: List<com.example.domain.model.TranscribedMidiNote>,
+        bpm: Int,
+        label: String = "audio_to_midi",
+    ): ExportArtifact {
+        val bytes = buildTranscribedMidiBytes(notes, bpm)
+        val safeName = label.lowercase().replace(Regex("[^a-z0-9]+"), "_").trim('_').ifBlank { "audio_to_midi" }
+        val outFile = File(exportsDir(context), "${safeName}_mono.mid")
+        outFile.writeBytes(bytes)
+        return ExportArtifact(
+            format = "Audio-to-MIDI (.mid)",
+            fileName = outFile.name,
+            absolutePath = outFile.absolutePath,
+            sizeBytes = outFile.length(),
+            sha256 = sha256Hex(bytes),
+        )
+    }
+
+    fun buildTranscribedMidiBytes(
+        notes: List<com.example.domain.model.TranscribedMidiNote>,
+        bpm: Int,
+    ): ByteArray {
+        val ppq = 480
+        val ticksPerStep = ppq / 4
+        val usPerQuarter = 60_000_000 / bpm.coerceIn(60, 200)
+        val tempoBytes = ByteArrayOutputStream()
+        writeVarLen(tempoBytes, 0)
+        tempoBytes.write(
+            byteArrayOf(
+                0xFF.toByte(), 0x51, 0x03,
+                ((usPerQuarter shr 16) and 0xFF).toByte(),
+                ((usPerQuarter shr 8) and 0xFF).toByte(),
+                (usPerQuarter and 0xFF).toByte(),
+            )
+        )
+        writeVarLen(tempoBytes, 0)
+        tempoBytes.write(byteArrayOf(0xFF.toByte(), 0x2F, 0x00))
+
+        data class Ev(val tick: Int, val order: Int, val data: ByteArray)
+        val events = mutableListOf<Ev>()
+        notes.forEach { n ->
+            val vel = (n.confidence.coerceIn(0.25f, 1f) * 118).toInt().coerceIn(20, 127)
+            val start = n.startStep.coerceAtLeast(0) * ticksPerStep
+            val end = (n.startStep + n.durationSteps.coerceAtLeast(1)) * ticksPerStep
+            events.add(Ev(start, 1, byteArrayOf(0x90.toByte(), n.midiNote.coerceIn(0, 127).toByte(), vel.toByte())))
+            events.add(Ev(end, 0, byteArrayOf(0x80.toByte(), n.midiNote.coerceIn(0, 127).toByte(), 0)))
+        }
+        events.sortWith(compareBy({ it.tick }, { it.order }))
+        val trk = ByteArrayOutputStream()
+        var lastTick = 0
+        events.forEach { ev ->
+            writeVarLen(trk, (ev.tick - lastTick).coerceAtLeast(0))
+            trk.write(ev.data)
+            lastTick = ev.tick
+        }
+        writeVarLen(trk, 0)
+        trk.write(byteArrayOf(0xFF.toByte(), 0x2F, 0x00))
+
+        val out = ByteArrayOutputStream()
+        val dos = DataOutputStream(out)
+        dos.writeBytes("MThd")
+        dos.writeInt(6)
+        dos.writeShort(1)
+        dos.writeShort(2)
+        dos.writeShort(ppq)
+        listOf(tempoBytes.toByteArray(), trk.toByteArray()).forEach { t ->
+            dos.writeBytes("MTrk")
+            dos.writeInt(t.size)
+            dos.write(t)
+        }
+        dos.flush()
+        return out.toByteArray()
+    }
+
     fun exportWavLoop(context: Context, project: MusicProject, engine: DspAudioEngine, loops: Int = 2): ExportArtifact {
         val stepDurationSec = (60.0 / project.bpm.coerceIn(60, 200)) / 4.0
         val samplesPerStep = (DspAudioEngine.SAMPLE_RATE * stepDurationSec).toInt().coerceAtLeast(512)

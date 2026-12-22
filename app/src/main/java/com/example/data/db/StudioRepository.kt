@@ -1,8 +1,10 @@
 package com.example.data.db
 
+import android.util.Log
 import com.example.domain.model.AiActivityEntry
 import com.example.domain.model.AiMemoryPreference
 import com.example.domain.model.AiRole
+import com.example.domain.model.AudioSampleItem
 import com.example.domain.model.CoverDesign
 import com.example.domain.model.CustomAiProvider
 import com.example.domain.model.DrumPatternBank
@@ -24,9 +26,22 @@ class StudioRepository(
     private val coverAdapter = moshi.adapter(CoverDesign::class.java)
     private val providerAdapter = moshi.adapter(CustomAiProvider::class.java)
     private val drumBankAdapter = moshi.adapter(DrumPatternBank::class.java)
+    private val sampleAdapter = moshi.adapter(AudioSampleItem::class.java)
 
     val projectsFlow: Flow<List<MusicProject>> = dao.observeProjects().map { rows ->
-        rows.mapNotNull { runCatching { projectAdapter.fromJson(it.payloadJson) }.getOrNull() }
+        rows.mapNotNull { row ->
+            runCatching { projectAdapter.fromJson(row.payloadJson) }
+                .onFailure { Log.w("StudioRepository", "Skipping unreadable project ${row.id}", it) }
+                .getOrNull()
+        }
+    }
+
+    val samplesFlow: Flow<List<AudioSampleItem>> = dao.observeSamples().map { rows ->
+        rows.mapNotNull { row ->
+            runCatching { sampleAdapter.fromJson(row.payloadJson) }
+                .onFailure { Log.w("StudioRepository", "Skipping unreadable sample ${row.id}", it) }
+                .getOrNull()
+        }
     }
 
     val memoriesFlow: Flow<List<AiMemoryPreference>> = dao.observeMemories().map { rows ->
@@ -167,6 +182,22 @@ class StudioRepository(
             )
         )
     }
+
+    suspend fun saveSample(sample: AudioSampleItem) {
+        dao.upsertSample(
+            SampleEntity(
+                id = sample.id,
+                name = sample.name,
+                uriString = sample.uriString,
+                mimeType = sample.mimeType,
+                isFavorite = sample.isFavorite,
+                payloadJson = sampleAdapter.toJson(sample),
+                updatedAtMs = System.currentTimeMillis(),
+            )
+        )
+    }
+
+    suspend fun deleteSample(id: String) = dao.deleteSample(id)
 
     suspend fun upsertMemory(pref: AiMemoryPreference) {
         dao.upsertMemory(

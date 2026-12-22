@@ -14,11 +14,22 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@v4
 
-      - name: Set up JDK 17
+      - name: Set up JDK 21 (required for Robolectric 4.16.1 / Android SDK 36 tests)
         uses: actions/setup-java@v4
         with:
           distribution: 'temurin'
-          java-version: '17'
+          java-version: '21'
+
+      - name: Read app version from Gradle
+        id: app_version
+        run: |
+          VER=$(grep -E 'versionName\s*=\s*"[^"]+"' app/build.gradle.kts | head -n1 | sed -E 's/.*"([^"]+)".*/\1/')
+          CODE=$(grep -E 'versionCode\s*=\s*[0-9]+' app/build.gradle.kts | head -n1 | sed -E 's/[^0-9]*([0-9]+).*/\1/')
+          VER="${VER:-unknown}"
+          CODE="${CODE:-0}"
+          echo "version_name=${VER}" >> "$GITHUB_OUTPUT"
+          echo "version_code=${CODE}" >> "$GITHUB_OUTPUT"
+          echo "Detected versionName=${VER}, versionCode=${CODE}"
 
       - name: Verify Gradle Wrapper integrity
         run: |
@@ -86,39 +97,62 @@ jobs:
           echo "apk_size=$(stat -c%s "$APK")" >> "$GITHUB_OUTPUT"
           echo "apk_sha256=$(cut -d' ' -f1 "${APK}.sha256")" >> "$GITHUB_OUTPUT"
 
-      - name: Upload Verified Debug APK Artifact
+      - name: Verify APK signature and architectures
+        id: apk_verify
         if: steps.build_apk.outcome == 'success'
-        uses: actions/upload-artifact@v4
-        with:
-          name: melody-lab-studio-v2.1-debug-apk
-          if-no-files-found: error
-          path: |
-            app/build/outputs/apk/debug/app-debug.apk
-            app/build/outputs/apk/debug/app-debug.apk.sha256
+        run: |
+          APK="app/build/outputs/apk/debug/app-debug.apk"
+          ABIS=$(unzip -l "$APK" | awk '/lib\/[^/]+\//{split($4,a,"/"); print a[2]}' | sort -u | tr '\n' ',' | sed 's/,$//')
+          echo "abis=${ABIS:-none(pure-kotlin/dalvik)}" >> "$GITHUB_OUTPUT"
+          APKSIGNER=$(find "${ANDROID_SDK_ROOT:-$ANDROID_HOME}/build-tools" -name apksigner 2>/dev/null | sort -V | tail -n1 || true)
+          if [ -n "$APKSIGNER" ]; then
+            "$APKSIGNER" verify --print-certs "$APK" | head -n 10
+            echo "sig_status=verified" >> "$GITHUB_OUTPUT"
+          else
+            keytool -printcert -jarfile "$APK" | head -n 10 || true
+            echo "sig_status=inspected" >> "$GITHUB_OUTPUT"
+          fi
 
       - name: Run Unit & Robolectric Tests
         id: tests
         continue-on-error: true
         run: ./gradlew :app:testDebugUnitTest --stacktrace
 
+      - name: Upload Debug APK Artifact
+        if: steps.build_apk.outcome == 'success'
+        uses: actions/upload-artifact@v4
+        with:
+          name: melody-lab-studio-v${{ steps.app_version.outputs.version_name }}-debug-apk${{ steps.tests.outcome != 'success' && '-UNVALIDATED' || '' }}
+          if-no-files-found: error
+          path: |
+            app/build/outputs/apk/debug/app-debug.apk
+            app/build/outputs/apk/debug/app-debug.apk.sha256
+
       - name: Upload Test Reports
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: test-reports
+          name: test-reports-v${{ steps.app_version.outputs.version_name }}
           if-no-files-found: ignore
-          path: app/build/reports/tests/testDebugUnitTest/
+          path: |
+            app/build/reports/tests/testDebugUnitTest/
+            app/build/test-results/testDebugUnitTest/
 
       - name: Build Summary & Final Gate
         if: always()
         run: |
-          echo "### Melody Lab Studio V2.1 CI Summary" >> "$GITHUB_STEP_SUMMARY"
+          echo "### Melody Lab Studio v${{ steps.app_version.outputs.version_name }} (code ${{ steps.app_version.outputs.version_code }}) CI Summary" >> "$GITHUB_STEP_SUMMARY"
           echo "- Debug Keystore Mode: \`${{ steps.keystore.outputs.mode }}\`" >> "$GITHUB_STEP_SUMMARY"
           echo "- Firebase Config: \`${{ steps.firebase.outputs.status }}\`" >> "$GITHUB_STEP_SUMMARY"
-          echo "- APK Build: ${{ steps.build_apk.outcome }}" >> "$GITHUB_STEP_SUMMARY"
-          echo "- APK Size (bytes): ${{ steps.build_apk.outputs.apk_size }}" >> "$GITHUB_STEP_SUMMARY"
+          echo "- APK Build: **${{ steps.build_apk.outcome }}**" >> "$GITHUB_STEP_SUMMARY"
+          echo "- APK Size (bytes): \`${{ steps.build_apk.outputs.apk_size }}\`" >> "$GITHUB_STEP_SUMMARY"
           echo "- APK SHA-256: \`${{ steps.build_apk.outputs.apk_sha256 }}\`" >> "$GITHUB_STEP_SUMMARY"
-          echo "- Unit & Robolectric Tests: ${{ steps.tests.outcome }}" >> "$GITHUB_STEP_SUMMARY"
+          echo "- Signature Check: \`${{ steps.apk_verify.outputs.sig_status }}\`" >> "$GITHUB_STEP_SUMMARY"
+          echo "- Native ABIs: \`${{ steps.apk_verify.outputs.abis }}\`" >> "$GITHUB_STEP_SUMMARY"
+          echo "- Unit & Robolectric Tests: **${{ steps.tests.outcome }}**" >> "$GITHUB_STEP_SUMMARY"
+          if [ "${{ steps.tests.outcome }}" != "success" ]; then
+            echo "> **WARNING:** Tests failed — the uploaded APK artifact is marked \`-UNVALIDATED\` for diagnostics only." >> "$GITHUB_STEP_SUMMARY"
+          fi
           if [ "${{ steps.keystore.outputs.mode }}" = "ephemeral" ]; then
             echo "> **Note:** This APK was signed with an ephemeral CI debug key. Add \`DEBUG_KEYSTORE_BASE64\` to GitHub Secrets for reproducible in-place updates." >> "$GITHUB_STEP_SUMMARY"
           fi

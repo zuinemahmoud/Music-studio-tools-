@@ -1,5 +1,13 @@
 # Changelog — Melody Lab Studio
 
+## V2.2.2
+- **CI / Robolectric Fix**: Upgraded GitHub Actions JDK from `17` to `21` in `.github/workflows/android-apk.yml` (fixes `DefaultSdkProvider.java:170 UnsupportedOperationException` on Robolectric 4.16.1 + Android API 36 tests without lowering `compileSdk`/`targetSdk`). Dynamic artifact naming now reads `versionName` (`2.2.2`, `versionCode = 4`), verifies APK signature & ABIs, marks unvalidated APKs `-UNVALIDATED` on test failure, and strictly gates workflow success on both build & tests.
+- **DSP Sidechain & Thread Safety**: Rebuilt `DspAudioEngine` sidechain with a continuous Attack/Release envelope (`5ms` / `120ms`), Kick Mute/Solo/Arrangement/Probability checks, real applied gain reduction reporting (linear + dB `GR`), `dspLock` + `sessionEpoch` buffer ownership (preventing races with `stop()`), reusable scratch buffers, reverb feedback clamping, and guaranteed `AudioTrack` release.
+- **Persistent Sample Library (Room v3 + SAF)**: Added `SampleEntity` + non-destructive `MIGRATION_2_3`, `AudioSampleItem`, and modular `SampleLibrarySection` with persistent SAF URI permissions, waveform peak preview, non-destructive trim sliders, real preview playback, BPM/key auto-analysis, tags, favorites, and search.
+- **Audio-to-MIDI Export**: Added direct `.mid` export (`exportTranscribedNotesMidi`) from detected monophonic notes in the Piano Roll analyzer card.
+- **Repository Resilience**: Added `Log.w` logging for unreadable JSON payloads in `StudioRepository` instead of silent drops.
+- **Tests**: Added unit & Robolectric coverage for Attack/Release GR & dB readout, muted/0%-prob kick & muted melodic track sidechain behavior, Room v3 Sample Library persistence, and direct Audio-to-MIDI `.mid` export.
+
 ## V2.2
 - **Real Synth DSP Effects**: Added per-track one-pole low-pass filter honoring `filterCutoffHz`, kick-triggered exponential sidechain ducking with live `sidechainGainReduction` telemetry, and circular stereo delay lines for Reverb & Chorus.
 - **Mixer Controls**: Added per-track stereo `Pan L/C/R` slider and a live `GR -XX%` sidechain ducking meter in `MIX_EXPORT`.

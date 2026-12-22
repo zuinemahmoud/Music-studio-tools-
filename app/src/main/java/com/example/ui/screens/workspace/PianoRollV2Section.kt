@@ -70,6 +70,7 @@ fun PianoRollV2Section(
     onApplyDetectedTempoAndKey: () -> Unit,
     onRunSelfTestPhrase: () -> Unit,
     onSendTranscribedToMelody: () -> Unit,
+    onExportTranscribedMidi: () -> Unit = {},
 ) {
     val melodyTrack = project.tracks.firstOrNull { it.type == selectedSynthTrack }
         ?: project.tracks.first { !it.type.isPercussive }
@@ -349,6 +350,12 @@ fun PianoRollV2Section(
                             Icon(Icons.Rounded.Input, contentDescription = null, modifier = Modifier.size(16.dp))
                             Spacer(Modifier.width(4.dp))
                             Text("Send ${transcribedNotes.size} Notes")
+                        }
+                        OutlinedButton(
+                            onClick = onExportTranscribedMidi,
+                            modifier = Modifier.testTag("audio_to_midi_export_btn"),
+                        ) {
+                            Text("Export .MID")
                         }
                     }
                 }

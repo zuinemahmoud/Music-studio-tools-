@@ -83,4 +83,14 @@ interface MelodyLabDao {
 
     @Query("DELETE FROM drum_presets WHERE id = :id")
     suspend fun deleteDrumPreset(id: String)
+
+    // V2.2.2 Persistent Sample Library DAOs
+    @Query("SELECT * FROM samples ORDER BY isFavorite DESC, updatedAtMs DESC")
+    fun observeSamples(): Flow<List<SampleEntity>>
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsertSample(entity: SampleEntity)
+
+    @Query("DELETE FROM samples WHERE id = :id")
+    suspend fun deleteSample(id: String)
 }

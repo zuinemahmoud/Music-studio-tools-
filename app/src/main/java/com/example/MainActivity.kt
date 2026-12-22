@@ -129,6 +129,8 @@ private fun MelodyLabRootApp(vm: MainViewModel) {
     val peakLevel by vm.peakLevel.collectAsStateWithLifecycle()
     val isClipping by vm.isClipping.collectAsStateWithLifecycle()
     val sidechainGainReduction by vm.sidechainGainReduction.collectAsStateWithLifecycle()
+    val sidechainGainReductionDb by vm.sidechainGainReductionDb.collectAsStateWithLifecycle()
+    val samples by vm.samples.collectAsStateWithLifecycle()
     val waveform by vm.waveform.collectAsStateWithLifecycle()
 
     val snackbarHostState = remember { SnackbarHostState() }
@@ -277,6 +279,8 @@ private fun MelodyLabRootApp(vm: MainViewModel) {
                                 peakLevel = peakLevel,
                                 isClipping = isClipping,
                                 sidechainGainReduction = sidechainGainReduction,
+                                sidechainGainReductionDb = sidechainGainReductionDb,
+                                samples = samples,
                                 waveform = waveform,
                                 onTogglePlay = vm::togglePlayback,
                                 onUndo = vm::undo,
@@ -315,6 +319,11 @@ private fun MelodyLabRootApp(vm: MainViewModel) {
                                 onApplyDetectedTempoAndKey = vm::applyDetectedTempoAndKey,
                                 onRunSelfTestPhrase = vm::runSyntheticAudioToMidiSelfTest,
                                 onSendTranscribedToMelody = vm::sendTranscribedNotesToMelody,
+                                onExportTranscribedMidi = vm::exportTranscribedNotesMidi,
+                                onImportSampleUri = vm::importSampleUri,
+                                onUpdateSample = vm::updateSample,
+                                onDeleteSample = vm::deleteSample,
+                                onShowError = vm::showErrorBanner,
                                 onAuditionNote = vm::auditionNote,
                                 onUpdateWaveform = vm::updateTrackWaveform,
                                 onUpdateCutoff = vm::updateTrackCutoff,

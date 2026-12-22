@@ -17,8 +17,9 @@ import androidx.sqlite.db.SupportSQLiteDatabase
         CoverEntity::class,
         AiProviderEntity::class,
         DrumPresetEntity::class,
+        SampleEntity::class,
     ],
-    version = 2,
+    version = 3,
     exportSchema = false,
 )
 abstract class MelodyLabDatabase : RoomDatabase() {
@@ -78,6 +79,24 @@ abstract class MelodyLabDatabase : RoomDatabase() {
             }
         }
 
+        val MIGRATION_2_3 = object : Migration(2, 3) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL(
+                    """
+                    CREATE TABLE IF NOT EXISTS `samples` (
+                        `id` TEXT NOT NULL PRIMARY KEY,
+                        `name` TEXT NOT NULL,
+                        `uriString` TEXT NOT NULL,
+                        `mimeType` TEXT NOT NULL,
+                        `isFavorite` INTEGER NOT NULL,
+                        `payloadJson` TEXT NOT NULL,
+                        `updatedAtMs` INTEGER NOT NULL
+                    )
+                    """.trimIndent()
+                )
+            }
+        }
+
         @Volatile
         private var instance: MelodyLabDatabase? = null
 
@@ -87,7 +106,7 @@ abstract class MelodyLabDatabase : RoomDatabase() {
                     context.applicationContext,
                     MelodyLabDatabase::class.java,
                     "melody_lab_studio.db",
-                ).addMigrations(MIGRATION_1_2).build().also { instance = it }
+                ).addMigrations(MIGRATION_1_2, MIGRATION_2_3).build().also { instance = it }
             }
         }
     }

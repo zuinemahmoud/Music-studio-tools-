@@ -32,6 +32,22 @@ object AudioFileDecoder {
     private const val MAX_DURATION_SEC = 30.0
     private const val TIMEOUT_US = 10_000L
 
+    fun computeWaveformPeaks(pcm: ShortArray, buckets: Int = 48): List<Float> {
+        if (pcm.isEmpty() || buckets <= 0) return emptyList()
+        val step = (pcm.size.toFloat() / buckets).coerceAtLeast(1f)
+        val peaks = MutableList(buckets) { idx ->
+            val start = (idx * step).toInt().coerceIn(0, pcm.size - 1)
+            val end = ((idx + 1) * step).toInt().coerceIn(start + 1, pcm.size)
+            var maxAbs = 0
+            for (i in start until end) {
+                val v = kotlin.math.abs(pcm[i].toInt())
+                if (v > maxAbs) maxAbs = v
+            }
+            (maxAbs / 32768f).coerceIn(0.02f, 1f)
+        }
+        return peaks
+    }
+
     suspend fun decodeUriToMonoPcm(
         context: Context,
         uri: Uri,

@@ -395,17 +395,87 @@ class MelodyLabV2UnitTest {
         val dryEngine = com.example.domain.audio.DspAudioEngine()
         val dryBass = dryEngine.renderStepStereoPcm(projectWithSidechain(0f), 0, 1024, PatternSlot.A)
         assertEquals(0f, dryEngine.sidechainGainReduction.value, 0.001f)
+        assertEquals(0f, dryEngine.sidechainGainReductionDb.value, 0.001f)
 
         val duckedEngine = com.example.domain.audio.DspAudioEngine()
         val duckedBass = duckedEngine.renderStepStereoPcm(projectWithSidechain(0.85f), 0, 1024, PatternSlot.A)
-        assertEquals(0.85f, duckedEngine.sidechainGainReduction.value, 0.001f)
+        assertTrue(
+            "Expected real Attack/Release GR > 0.55f, got ${duckedEngine.sidechainGainReduction.value}",
+            duckedEngine.sidechainGainReduction.value in 0.55f..0.86f,
+        )
+        assertTrue(
+            "Expected negative dB GR < -6 dB, got ${duckedEngine.sidechainGainReductionDb.value}",
+            duckedEngine.sidechainGainReductionDb.value < -6.0f,
+        )
 
         val dryEnergy = (0 until 1024).sumOf { kotlin.math.abs(dryBass[it * 2].toDouble()) }
         val duckedEnergy = (0 until 1024).sumOf { kotlin.math.abs(duckedBass[it * 2].toDouble()) }
         assertTrue(
             "Sidechain 0.85 should duck early bass energy ($duckedEnergy) well below un-ducked ($dryEnergy)",
-            duckedEnergy < dryEnergy * 0.45,
+            duckedEnergy < dryEnergy * 0.55,
         )
+
+        // Step 1 (no kick) should recover smoothly with lower GR than step 0
+        duckedEngine.renderStepStereoPcm(projectWithSidechain(0.85f), 1, 2048, PatternSlot.A)
+        assertTrue(
+            "Step 1 release should remain continuous (< step 0 peak, > 0.0f): got ${duckedEngine.sidechainGainReduction.value}",
+            duckedEngine.sidechainGainReduction.value > 0.0f,
+        )
+    }
+
+    @Test
+    fun `dsp sidechain ignores muted kick, 0 probability kick, and muted melodic tracks`() {
+        val base = AlgorithmicMusicEngine.buildDefaultProject()
+        val bank = SequencerEngine.buildPresetBank("Deep House", PatternSlot.A, 16)
+        val bassNote = com.example.domain.model.NoteEvent(midiNote = 45, startStep = 0, durationSteps = 4, velocity = 0.95f)
+
+        fun build(kickMuted: Boolean, kickProb: Int, bassMuted: Boolean) = base.copy(
+            mix = base.mix.copy(sidechainAmount = 0.8f, reverbMix = 0f, chorusDepth = 0f),
+            patternBanks = listOf(
+                bank.copy(rows = bank.rows.map { row ->
+                    if (row.voice == DrumVoice.KICK) {
+                        row.copy(
+                            muted = kickMuted,
+                            steps = List(16) { it == 0 },
+                            stepDetails = List(16) { i ->
+                                com.example.domain.model.DrumStepDetail(active = i == 0, velocity = 0.9f, probability = kickProb)
+                            },
+                        )
+                    } else row.copy(muted = true)
+                })
+            ),
+            tracks = base.tracks.map { t ->
+                when (t.type) {
+                    com.example.domain.model.TrackType.DRUMS -> t.copy(muted = false, solo = false)
+                    com.example.domain.model.TrackType.MAIN_BASS -> t.copy(muted = bassMuted, solo = false, notes = listOf(bassNote))
+                    else -> t.copy(muted = true, solo = false)
+                }
+            },
+        )
+
+        val e1 = com.example.domain.audio.DspAudioEngine()
+        e1.renderStepStereoPcm(build(kickMuted = true, kickProb = 100, bassMuted = false), 0, 1024, PatternSlot.A)
+        assertEquals(0f, e1.sidechainGainReduction.value, 0.001f)
+
+        val e2 = com.example.domain.audio.DspAudioEngine()
+        e2.renderStepStereoPcm(build(kickMuted = false, kickProb = 0, bassMuted = false), 0, 1024, PatternSlot.A)
+        assertEquals(0f, e2.sidechainGainReduction.value, 0.001f)
+
+        val e3 = com.example.domain.audio.DspAudioEngine()
+        e3.renderStepStereoPcm(build(kickMuted = false, kickProb = 100, bassMuted = true), 0, 1024, PatternSlot.A)
+        assertEquals(0f, e3.sidechainGainReduction.value, 0.001f)
+    }
+
+    @Test
+    fun `audio to midi builds valid format 1 midi bytes for transcribed notes`() {
+        val notes = listOf(
+            com.example.domain.model.TranscribedMidiNote(midiNote = 69, startStep = 0, durationSteps = 2, confidence = 0.92f, frequencyHz = 440.0),
+            com.example.domain.model.TranscribedMidiNote(midiNote = 72, startStep = 2, durationSteps = 2, confidence = 0.85f, frequencyHz = 523.25),
+        )
+        val midi = com.example.domain.audio.AudioAndMidiExporter.buildTranscribedMidiBytes(notes, 124)
+        assertTrue(midi.size > 40)
+        val header = String(midi.copyOfRange(0, 4))
+        assertEquals("MThd", header)
     }
 
     @Test

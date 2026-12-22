@@ -29,6 +29,7 @@ import com.example.domain.model.AiEngineStatus
 import com.example.domain.model.AiMemoryPreference
 import com.example.domain.model.AiRole
 import com.example.domain.model.AiRoutingMode
+import com.example.domain.model.AudioSampleItem
 import com.example.domain.model.AutopilotStep
 import com.example.domain.model.AutopilotStepStatus
 import com.example.domain.model.CopilotSuggestion
@@ -191,6 +192,12 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         initialValue = emptyList(),
     )
 
+    val samples: StateFlow<List<AudioSampleItem>> = repository.samplesFlow.stateIn(
+        scope = viewModelScope,
+        started = SharingStarted.WhileSubscribed(5000),
+        initialValue = emptyList(),
+    )
+
     private val _activeProjectId = MutableStateFlow(_uiState.value.currentProject.id)
     val snapshots: StateFlow<List<ProjectSnapshot>> = _activeProjectId
         .flatMapLatest { id -> repository.observeSnapshots(id) }
@@ -210,6 +217,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     val peakLevel: StateFlow<Float> = audioEngine.peakLevel
     val isClipping: StateFlow<Boolean> = audioEngine.isClipping
     val sidechainGainReduction: StateFlow<Float> = audioEngine.sidechainGainReduction
+    val sidechainGainReductionDb: StateFlow<Float> = audioEngine.sidechainGainReductionDb
 
     private var autopilotJob: Job? = null
 
@@ -1523,17 +1531,125 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
+    fun exportTranscribedNotesMidi() {
+        val notes = _uiState.value.transcribedNotes
+        if (notes.isEmpty()) {
+            _uiState.update { it.copy(bannerMessage = "No transcribed notes to export.", isErrorBanner = true) }
+            return
+        }
+        val bpm = _uiState.value.audioAnalysisReport?.detectedBpm ?: _uiState.value.currentProject.bpm
+        viewModelScope.launch {
+            runCatching {
+                withContext(Dispatchers.IO) {
+                    AudioAndMidiExporter.exportTranscribedNotesMidi(context, notes, bpm, _uiState.value.currentProject.title)
+                }
+            }.onSuccess { artifact ->
+                _uiState.update {
+                    it.copy(
+                        lastExport = artifact,
+                        bannerMessage = "Exported ${artifact.fileName} (${notes.size} mono notes).",
+                        isErrorBanner = false,
+                    )
+                }
+            }.onFailure { err ->
+                _uiState.update { it.copy(bannerMessage = "MIDI export failed: ${err.message}", isErrorBanner = true) }
+            }
+        }
+    }
+
+    fun importSampleUri(uri: Uri) {
+        viewModelScope.launch {
+            runCatching {
+                withContext(Dispatchers.IO) {
+                    var displayName = "audio_sample.wav"
+                    var fileSize = 0L
+                    context.contentResolver.query(uri, null, null, null, null)?.use { cursor ->
+                        if (cursor.moveToFirst()) {
+                            val nameIdx = cursor.getColumnIndex(android.provider.OpenableColumns.DISPLAY_NAME)
+                            val sizeIdx = cursor.getColumnIndex(android.provider.OpenableColumns.SIZE)
+                            if (nameIdx >= 0) displayName = cursor.getString(nameIdx) ?: displayName
+                            if (sizeIdx >= 0) fileSize = cursor.getLong(sizeIdx)
+                        }
+                    }
+                    val mime = context.contentResolver.getType(uri) ?: "audio/*"
+                    val decoded = AudioFileDecoder.decodeUriToMonoPcm(context, uri, maxDurationSec = 15.0).getOrNull()
+                    val peaks = decoded?.let { AudioFileDecoder.computeWaveformPeaks(it.pcmMono, 48) }.orEmpty()
+                    val durationMs = decoded?.let { (it.durationSec * 1000.0).toLong() } ?: 0L
+                    val report = decoded?.let {
+                        AudioToMidiAnalyzer.analyzeFullReport(
+                            pcm = it.pcmMono,
+                            sampleRate = it.sampleRate,
+                            fallbackBpm = _uiState.value.currentProject.bpm,
+                            maxSteps = 32,
+                        )
+                    }
+                    val item = AudioSampleItem(
+                        id = uri.toString(),
+                        name = displayName,
+                        uriString = uri.toString(),
+                        mimeType = mime,
+                        sizeBytes = fileSize,
+                        durationMs = durationMs,
+                        bpm = report?.detectedBpm,
+                        musicalKey = report?.let { "${it.detectedKey.displayName} ${it.detectedScale.displayName}" },
+                        waveformPeaks = peaks,
+                    )
+                    repository.saveSample(item)
+                    item
+                }
+            }.onSuccess { item ->
+                _uiState.update {
+                    it.copy(
+                        bannerMessage = "Imported sample \"${item.name}\" (saved persistently in Room).",
+                        isErrorBanner = false,
+                    )
+                }
+            }.onFailure { err ->
+                _uiState.update {
+                    it.copy(bannerMessage = "Sample import failed: ${err.message}", isErrorBanner = true)
+                }
+            }
+        }
+    }
+
+    fun updateSample(sample: AudioSampleItem) {
+        viewModelScope.launch {
+            runCatching { repository.saveSample(sample) }
+                .onFailure { err ->
+                    _uiState.update { it.copy(bannerMessage = "Failed to save sample metadata: ${err.message}", isErrorBanner = true) }
+                }
+        }
+    }
+
+    fun deleteSample(id: String) {
+        viewModelScope.launch {
+            runCatching { repository.deleteSample(id) }
+                .onFailure { err ->
+                    _uiState.update { it.copy(bannerMessage = "Failed to remove sample: ${err.message}", isErrorBanner = true) }
+                }
+        }
+    }
+
+    fun showErrorBanner(message: String) {
+        _uiState.update { it.copy(bannerMessage = message, isErrorBanner = true) }
+    }
+
     fun exportWav() {
         viewModelScope.launch {
-            val artifact = withContext(Dispatchers.IO) {
-                AudioAndMidiExporter.exportWavLoop(context, _uiState.value.currentProject, audioEngine, loops = 2)
-            }
-            _uiState.update {
-                it.copy(
-                    lastExport = artifact,
-                    bannerMessage = "Rendered ${artifact.fileName} (${artifact.sizeBytes / 1024} KB PCM WAV).",
-                    isErrorBanner = false,
-                )
+            runCatching {
+                withContext(Dispatchers.IO) {
+                    AudioAndMidiExporter.exportWavLoop(context, _uiState.value.currentProject, audioEngine, loops = 2)
+                }
+            }.onSuccess { artifact ->
+                _uiState.update {
+                    it.copy(
+                        lastExport = artifact,
+                        bannerMessage = "Rendered ${artifact.fileName} (${artifact.sizeBytes / 1024} KB Stereo PCM WAV).",
+                        isErrorBanner = false,
+                    )
+                }
+            }.onFailure { err ->
+                _uiState.update { it.copy(bannerMessage = "WAV render failed: ${err.message}", isErrorBanner = true) }
             }
         }
     }

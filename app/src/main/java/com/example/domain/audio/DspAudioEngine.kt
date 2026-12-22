@@ -21,11 +21,14 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import java.util.concurrent.atomic.AtomicLong
 import kotlin.math.PI
 import kotlin.math.abs
 import kotlin.math.cos
 import kotlin.math.exp
+import kotlin.math.log10
 import kotlin.math.max
+import kotlin.math.min
 import kotlin.math.sin
 import kotlin.math.tanh
 import kotlin.random.Random
@@ -46,15 +49,30 @@ class DspAudioEngine {
     companion object {
         const val SAMPLE_RATE = 22050
         private const val TAG = "DspAudioEngine"
+        private val SIDECHAIN_TARGET_TYPES = setOf(
+            TrackType.SUB_BASS,
+            TrackType.MAIN_BASS,
+            TrackType.CHORDS,
+            TrackType.ATMOSPHERIC_PADS,
+            TrackType.MAIN_MELODY,
+            TrackType.ARPEGGIATOR,
+        )
 
         fun equalPowerGains(pan: Float): Pair<Float, Float> {
             val angle = ((pan.coerceIn(-1f, 1f) + 1f) * 0.5f) * (PI / 2.0)
             return cos(angle).toFloat() to sin(angle).toFloat()
         }
+
+        fun linearReductionToDb(reductionFraction: Float): Float {
+            val gain = (1f - reductionFraction.coerceIn(0f, 0.99f)).coerceAtLeast(0.01f)
+            return (20.0 * log10(gain.toDouble())).toFloat()
+        }
     }
 
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
     private var playbackJob: Job? = null
+    private val sessionEpoch = AtomicLong(0L)
+    private val dspLock = Any()
 
     private val _isPlaying = MutableStateFlow(false)
     val isPlaying: StateFlow<Boolean> = _isPlaying.asStateFlow()
@@ -77,10 +95,14 @@ class DspAudioEngine {
     private val _isClipping = MutableStateFlow(false)
     val isClipping: StateFlow<Boolean> = _isClipping.asStateFlow()
 
+    // Measured ACTUAL gain reduction applied to targeted tracks (0f = none, 0.9f = -20 dB)
     private val _sidechainGainReduction = MutableStateFlow(0f)
     val sidechainGainReduction: StateFlow<Float> = _sidechainGainReduction.asStateFlow()
 
-    // Lightweight stereo delay lines for real Reverb & Chorus processing
+    private val _sidechainGainReductionDb = MutableStateFlow(0f)
+    val sidechainGainReductionDb: StateFlow<Float> = _sidechainGainReductionDb.asStateFlow()
+
+    // Guarded by dspLock — single active session ownership prevents races with stop()/restart
     private val reverbDelayL = FloatArray((SAMPLE_RATE * 0.089).toInt())
     private val reverbDelayR = FloatArray((SAMPLE_RATE * 0.127).toInt())
     private var reverbWriteL = 0
@@ -89,7 +111,14 @@ class DspAudioEngine {
     private val chorusDelayR = FloatArray((SAMPLE_RATE * 0.032).toInt())
     private var chorusWriteIdx = 0
     private var chorusPhase = 0.0
+    private var sidechainEnvState = 1.0f // 1.0 = no ducking; < 1.0 = ducked
 
+    // Reusable scratch buffers (guarded by dspLock) to cut GC churn in audio loop
+    private var scratchLeft = FloatArray(4096)
+    private var scratchRight = FloatArray(4096)
+    private var scratchDrumMono = FloatArray(4096)
+
+    @Volatile
     private var activeProject: MusicProject? = null
 
     fun updateProject(project: MusicProject) {
@@ -102,7 +131,8 @@ class DspAudioEngine {
     fun start(project: MusicProject) {
         activeProject = project
         if (_isPlaying.value) return
-        resetFxBuffers()
+        val myEpoch = sessionEpoch.incrementAndGet()
+        synchronized(dspLock) { resetFxBuffersLocked() }
         _isPlaying.value = true
         _activeChainSlot.value = if (project.patternChainEnabled && project.patternChain.isNotEmpty()) {
             project.patternChain.first()
@@ -189,7 +219,10 @@ class DspAudioEngine {
                     _waveform.value = wave
 
                     if (audioTrack != null) {
-                        runCatching { audioTrack.write(stereoPcm, 0, stereoPcm.size) }
+                        val written = runCatching { audioTrack.write(stereoPcm, 0, stereoPcm.size) }.getOrDefault(-1)
+                        if (written < 0) {
+                            Log.w(TAG, "AudioTrack write error code=$written")
+                        }
                     } else {
                         kotlinx.coroutines.delay((stepDurationSec * 1000).toLong())
                     }
@@ -210,19 +243,23 @@ class DspAudioEngine {
             } finally {
                 runCatching { audioTrack?.stop() }
                 runCatching { audioTrack?.release() }
-                _isPlaying.value = false
-                _currentStep.value = 0
-                _peakLevel.value = 0f
-                _isClipping.value = false
-                _sidechainGainReduction.value = 0f
-                _activeArrangementLabel.value = null
-                _waveform.value = FloatArray(64) { 0f }
-                resetFxBuffers()
+                // Only clear shared FX state if this coroutine still owns the active session epoch
+                if (myEpoch == sessionEpoch.get()) {
+                    _isPlaying.value = false
+                    _currentStep.value = 0
+                    _peakLevel.value = 0f
+                    _isClipping.value = false
+                    _sidechainGainReduction.value = 0f
+                    _sidechainGainReductionDb.value = 0f
+                    _activeArrangementLabel.value = null
+                    _waveform.value = FloatArray(64) { 0f }
+                    synchronized(dspLock) { resetFxBuffersLocked() }
+                }
             }
         }
     }
 
-    private fun resetFxBuffers() {
+    private fun resetFxBuffersLocked() {
         reverbDelayL.fill(0f)
         reverbDelayR.fill(0f)
         reverbWriteL = 0
@@ -231,6 +268,11 @@ class DspAudioEngine {
         chorusDelayR.fill(0f)
         chorusWriteIdx = 0
         chorusPhase = 0.0
+        sidechainEnvState = 1.0f
+    }
+
+    fun resetFxBuffers() {
+        synchronized(dspLock) { resetFxBuffersLocked() }
     }
 
     private fun resolveArrangementSection(project: MusicProject, bar: Int): ArrangementSection {
@@ -245,10 +287,18 @@ class DspAudioEngine {
     }
 
     fun stop() {
+        sessionEpoch.incrementAndGet()
         _isPlaying.value = false
         playbackJob?.cancel()
         playbackJob = null
-        resetFxBuffers()
+        _currentStep.value = 0
+        _peakLevel.value = 0f
+        _isClipping.value = false
+        _sidechainGainReduction.value = 0f
+        _sidechainGainReductionDb.value = 0f
+        _activeArrangementLabel.value = null
+        _waveform.value = FloatArray(64) { 0f }
+        synchronized(dspLock) { resetFxBuffersLocked() }
     }
 
     fun auditionNote(midiNote: Int, waveform: OscillatorWaveform, durationMs: Int = 260, volume: Float = 0.55f) {
@@ -273,7 +323,9 @@ class DspAudioEngine {
             val left = FloatArray(count)
             val right = FloatArray(count)
             val (lg, rg) = equalPowerGains(pan)
-            addDrumVoiceStereo(left, right, voice, gain * 0.65f, lg, rg, Random(voice.midiNote), 0, count)
+            synchronized(dspLock) {
+                addDrumVoiceStereo(left, right, voice, gain * 0.65f, lg, rg, Random(voice.midiNote), 0, count)
+            }
             val pcm = ShortArray(count * 2)
             for (i in 0 until count) {
                 pcm[i * 2] = (tanh(left[i].toDouble()) * 30000.0).toInt().coerceIn(-32767, 32767).toShort()
@@ -339,9 +391,16 @@ class DspAudioEngine {
         sampleCount: Int,
         overrideSlot: PatternSlot? = null,
         sectionOverride: ArrangementSection? = null,
-    ): ShortArray {
-        val left = FloatArray(sampleCount)
-        val right = FloatArray(sampleCount)
+    ): ShortArray = synchronized(dspLock) {
+        if (scratchLeft.size < sampleCount) {
+            scratchLeft = FloatArray(sampleCount)
+            scratchRight = FloatArray(sampleCount)
+        }
+        val left = scratchLeft
+        val right = scratchRight
+        left.fill(0f, 0, sampleCount)
+        right.fill(0f, 0, sampleCount)
+
         val hasSolo = project.tracks.any { it.solo }
         val rng = Random(step * 997 + project.randomSeed.toInt())
         val targetSlot = overrideSlot ?: project.activePatternSlot
@@ -350,18 +409,53 @@ class DspAudioEngine {
         val melodicStep = step % melodicLoopLen
         val sectionEnergy = sectionOverride?.energy ?: 1.0f
 
-        // Detect whether Kick triggers on this step for genuine sidechain ducking
-        val kickFiresThisStep = run {
-            val drumTrack = project.tracks.firstOrNull { it.type == TrackType.DRUMS && !it.muted }
-            if (drumTrack == null) false
-            else {
-                val rows = activeBank?.rows ?: drumTrack.drumRows
-                val kickRow = rows.firstOrNull { it.voice == DrumVoice.KICK && !it.muted }
-                kickRow != null && kickRow.detailAt(step % kickRow.steps.size.coerceAtLeast(1)).active
+        // Pre-compute drum rows & kick trigger with Mute, Solo, Arrangement, AND Probability checks
+        val drumTrack = project.tracks.firstOrNull { it.type == TrackType.DRUMS }
+        val drumTrackAudible = drumTrack != null &&
+            !drumTrack.muted &&
+            (!hasSolo || drumTrack.solo) &&
+            drumTrack.volume > 0.01f &&
+            (sectionOverride == null || TrackType.DRUMS in sectionOverride.activeTracks)
+        val drumRows = if (drumTrackAudible) (activeBank?.rows ?: drumTrack!!.drumRows) else emptyList()
+        val drumRowHasSolo = drumRows.any { it.solo }
+
+        // Roll deterministic probability ONCE per row so drum trigger & sidechain agree 100%
+        val rowFireFlags = BooleanArray(drumRows.size)
+        var kickTriggered = false
+        for (idx in drumRows.indices) {
+            val row = drumRows[idx]
+            if (row.muted || (drumRowHasSolo && !row.solo)) continue
+            val len = row.steps.size.coerceAtLeast(1)
+            val detail: DrumStepDetail = row.detailAt(step % len)
+            if (!detail.active) continue
+            val passesProb = detail.probability >= 100 || rng.nextInt(100) < detail.probability
+            rowFireFlags[idx] = passesProb
+            if (passesProb && row.voice == DrumVoice.KICK) {
+                kickTriggered = true
             }
         }
-        val scAmount = if (kickFiresThisStep) project.mix.sidechainAmount.coerceIn(0f, 0.9f) else 0f
-        _sidechainGainReduction.value = scAmount
+
+        // Build continuous Attack/Release sidechain gain curve (prevents clicks/jumps across steps)
+        val scDepth = project.mix.sidechainAmount.coerceIn(0f, 0.9f)
+        val scCurve = FloatArray(sampleCount)
+        val attackSamples = (SAMPLE_RATE * 0.005).toInt().coerceAtLeast(1) // 5ms smooth attack
+        val attackCoeff = exp(-1.0 / (SAMPLE_RATE * 0.0025)).toFloat()
+        val releaseCoeff = exp(-1.0 / (SAMPLE_RATE * 0.12)).toFloat()
+        val duckFloor = (1.0f - scDepth).coerceIn(0.1f, 1.0f)
+        var env = sidechainEnvState
+        var minCurveGain = 1.0f
+        for (i in 0 until sampleCount) {
+            val target = if (kickTriggered && scDepth > 0.01f && i < attackSamples * 3) duckFloor else 1.0f
+            val coeff = if (target < env) attackCoeff else releaseCoeff
+            env = target + (env - target) * coeff
+            val clamped = env.coerceIn(0.1f, 1.0f)
+            scCurve[i] = clamped
+            if (clamped < minCurveGain) minCurveGain = clamped
+        }
+        sidechainEnvState = env
+
+        var sidechainActuallyApplied = false
+        var actualMinGainApplied = 1.0f
 
         for (track in project.tracks) {
             if (track.muted || (hasSolo && !track.solo) || track.volume <= 0.01f) continue
@@ -371,24 +465,17 @@ class DspAudioEngine {
             val (trkLeftGain, trkRightGain) = equalPowerGains(track.pan)
 
             if (track.type.isPercussive) {
-                val rows = if (track.type == TrackType.DRUMS && activeBank != null) activeBank.rows
-                else if (activeBank != null) emptyList()
-                else track.drumRows
-                val rowHasSolo = rows.any { it.solo }
-                for (row in rows) {
-                    if (row.muted || (rowHasSolo && !row.solo)) continue
+                if (track.type != TrackType.DRUMS) continue
+                for (rIdx in drumRows.indices) {
+                    if (!rowFireFlags[rIdx]) continue
+                    val row = drumRows[rIdx]
                     val len = row.steps.size.coerceAtLeast(1)
                     val detail: DrumStepDetail = row.detailAt(step % len)
-                    if (!detail.active) continue
-                    if (detail.probability < 100 && rng.nextInt(100) >= detail.probability) continue
-
                     val accentBoost = if (detail.accent) 1.24f else 1.0f
                     val gain = (detail.velocity * accentBoost * trackVol).coerceIn(0f, 1.35f)
                     val (stepL, stepR) = equalPowerGains((track.pan + detail.pan).coerceIn(-1f, 1f))
                     val ratchets = detail.ratchet.coerceIn(1, 4)
 
-                    // Real micro-timing shift in samples (-25..+25ms).
-                    // Positive shifts forward cleanly; negative pulls slightly earlier via envelope phase advance.
                     val rawShiftSamples = (detail.microTimingMs.coerceIn(-25, 25) * SAMPLE_RATE) / 1000
                     val startOffset = rawShiftSamples.coerceIn(0, (sampleCount / 2).coerceAtLeast(1))
                     val availLen = (sampleCount - startOffset).coerceAtLeast(128)
@@ -422,14 +509,11 @@ class DspAudioEngine {
                     }
                     val cutoffHz = track.preset.filterCutoffHz.coerceIn(120f, 8000f).toDouble()
                     val lpAlpha = (1.0 - exp(-2.0 * PI * cutoffHz / SAMPLE_RATE)).coerceIn(0.015, 0.99).toFloat()
-                    val applySidechain = scAmount > 0.01f && track.type in setOf(
-                        TrackType.SUB_BASS,
-                        TrackType.MAIN_BASS,
-                        TrackType.CHORDS,
-                        TrackType.ATMOSPHERIC_PADS,
-                        TrackType.MAIN_MELODY,
-                        TrackType.ARPEGGIATOR,
-                    )
+                    val applySidechain = scDepth > 0.01f && minCurveGain < 0.995f && track.type in SIDECHAIN_TARGET_TYPES
+                    if (applySidechain) {
+                        sidechainActuallyApplied = true
+                        actualMinGainApplied = min(actualMinGainApplied, minCurveGain)
+                    }
                     for (note in activeNotes) {
                         val freq = MusicTheory.midiToFrequency(note.midiNote)
                         val isTrigger = (melodicStep == note.startStep)
@@ -438,10 +522,9 @@ class DspAudioEngine {
                             val t = i.toDouble() / SAMPLE_RATE
                             val attackEnv = if (isTrigger) (i / 90.0).coerceAtMost(1.0) else 1.0
                             val decayEnv = exp(-t * (if (track.type == TrackType.ATMOSPHERIC_PADS) 0.5 else 3.2))
-                            val scEnv = if (applySidechain) (1.0 - scAmount * exp(-t * 9.5)).toFloat().coerceIn(0.1f, 1f) else 1f
+                            val scEnv = if (applySidechain) scCurve[i] else 1.0f
                             val osc = sampleOsc(track.preset.waveform, freq * t)
                             val rawSample = (osc * attackEnv * decayEnv * note.velocity * note.expression * perNoteGain * scEnv).toFloat()
-                            // Real one-pole low-pass filter honoring Synth tab Cutoff Hz
                             lpState += lpAlpha * (rawSample - lpState)
                             left[i] += lpState * trkLeftGain
                             right[i] += lpState * trkRightGain
@@ -450,6 +533,11 @@ class DspAudioEngine {
                 }
             }
         }
+
+        // Report real gain reduction actually applied to audible melodic tracks
+        val realReduction = if (sidechainActuallyApplied) (1.0f - actualMinGainApplied).coerceIn(0f, 0.95f) else 0f
+        _sidechainGainReduction.value = realReduction
+        _sidechainGainReductionDb.value = if (realReduction > 0.005f) linearReductionToDb(realReduction) else 0f
 
         // Apply stereo Chorus modulation and Feedback Reverb tail
         val reverbMix = project.mix.reverbMix.coerceIn(0f, 0.75f)
@@ -481,8 +569,8 @@ class DspAudioEngine {
                 val wetL = reverbDelayL[reverbWriteL]
                 val wetR = reverbDelayR[reverbWriteR]
                 val fb = (0.34f + reverbMix * 0.36f).coerceIn(0f, 0.72f)
-                reverbDelayL[reverbWriteL] = dryL + wetR * fb
-                reverbDelayR[reverbWriteR] = dryR + wetL * fb
+                reverbDelayL[reverbWriteL] = (dryL + wetR * fb).coerceIn(-2.5f, 2.5f)
+                reverbDelayR[reverbWriteR] = (dryR + wetL * fb).coerceIn(-2.5f, 2.5f)
                 reverbWriteL = (reverbWriteL + 1) % reverbDelayL.size
                 reverbWriteR = (reverbWriteR + 1) % reverbDelayR.size
 
@@ -504,7 +592,7 @@ class DspAudioEngine {
         }
         _peakLevel.value = maxAbs.coerceIn(0f, 1.5f)
         _isClipping.value = maxAbs > 1.05f
-        return out
+        return@synchronized out
     }
 
     private fun addDrumVoiceStereo(
@@ -521,11 +609,14 @@ class DspAudioEngine {
     ) {
         val end = (startOffset + len).coerceAtMost(left.size)
         if (startOffset >= end) return
-        val monoBuf = FloatArray(end - startOffset)
+        val count = end - startOffset
+        if (scratchDrumMono.size < count) scratchDrumMono = FloatArray(count)
+        val monoBuf = scratchDrumMono
+        monoBuf.fill(0f, 0, count)
         when (voice) {
             DrumVoice.KICK -> {
                 var phase = 0.0
-                for (k in monoBuf.indices) {
+                for (k in 0 until count) {
                     val t = (k + phaseTrim).toDouble() / SAMPLE_RATE
                     val freq = 48.0 + 148.0 * exp(-t * 28.0)
                     phase += 2.0 * PI * freq / SAMPLE_RATE
@@ -533,7 +624,7 @@ class DspAudioEngine {
                 }
             }
             DrumVoice.SNARE -> {
-                for (k in monoBuf.indices) {
+                for (k in 0 until count) {
                     val t = (k + phaseTrim).toDouble() / SAMPLE_RATE
                     val noise = (rng.nextDouble() * 2.0 - 1.0) * exp(-t * 19.0)
                     val body = sin(2.0 * PI * 185.0 * t) * exp(-t * 24.0)
@@ -541,7 +632,7 @@ class DspAudioEngine {
                 }
             }
             DrumVoice.CLAP -> {
-                for (k in monoBuf.indices) {
+                for (k in 0 until count) {
                     val t = (k + phaseTrim).toDouble() / SAMPLE_RATE
                     val burst = if (t < 0.012 || (t > 0.018 && t < 0.032)) 1.0 else exp(-(t - 0.032).coerceAtLeast(0.0) * 28.0)
                     monoBuf[k] = ((rng.nextDouble() * 2.0 - 1.0) * burst * gain * 0.65).toFloat()
@@ -549,7 +640,7 @@ class DspAudioEngine {
             }
             DrumVoice.HI_HAT -> {
                 var prev = 0.0
-                for (k in monoBuf.indices) {
+                for (k in 0 until count) {
                     val t = (k + phaseTrim).toDouble() / SAMPLE_RATE
                     val raw = rng.nextDouble() * 2.0 - 1.0
                     val hp = raw - prev; prev = raw
@@ -558,7 +649,7 @@ class DspAudioEngine {
             }
             DrumVoice.OPEN_HAT -> {
                 var prev = 0.0
-                for (k in monoBuf.indices) {
+                for (k in 0 until count) {
                     val t = (k + phaseTrim).toDouble() / SAMPLE_RATE
                     val raw = rng.nextDouble() * 2.0 - 1.0
                     val hp = raw - prev; prev = raw
@@ -568,7 +659,7 @@ class DspAudioEngine {
             DrumVoice.RIDE, DrumVoice.CRASH -> {
                 val decay = if (voice == DrumVoice.CRASH) 4.2 else 11.0
                 var prev = 0.0
-                for (k in monoBuf.indices) {
+                for (k in 0 until count) {
                     val t = (k + phaseTrim).toDouble() / SAMPLE_RATE
                     val raw = rng.nextDouble() * 2.0 - 1.0
                     val hp = raw - prev; prev = raw
@@ -578,7 +669,7 @@ class DspAudioEngine {
             }
             DrumVoice.TOM -> {
                 var phase = 0.0
-                for (k in monoBuf.indices) {
+                for (k in 0 until count) {
                     val t = (k + phaseTrim).toDouble() / SAMPLE_RATE
                     val freq = 95.0 + 110.0 * exp(-t * 18.0)
                     phase += 2.0 * PI * freq / SAMPLE_RATE
@@ -586,39 +677,39 @@ class DspAudioEngine {
                 }
             }
             DrumVoice.RIM -> {
-                for (k in monoBuf.indices) {
+                for (k in 0 until count) {
                     val t = (k + phaseTrim).toDouble() / SAMPLE_RATE
                     val click = sin(2.0 * PI * 1450.0 * t) + 0.5 * sin(2.0 * PI * 720.0 * t)
                     monoBuf[k] = (click * exp(-t * 75.0) * gain * 0.5).toFloat()
                 }
             }
             DrumVoice.SHAKER -> {
-                for (k in monoBuf.indices) {
+                for (k in 0 until count) {
                     val t = (k + phaseTrim).toDouble() / SAMPLE_RATE
                     val env = sin((t * 40.0).coerceAtMost(PI)) * exp(-t * 36.0)
                     monoBuf[k] = ((rng.nextDouble() * 2.0 - 1.0) * env * gain * 0.42).toFloat()
                 }
             }
             DrumVoice.CONGA -> {
-                for (k in monoBuf.indices) {
+                for (k in 0 until count) {
                     val t = (k + phaseTrim).toDouble() / SAMPLE_RATE
                     monoBuf[k] = (sin(2.0 * PI * (240.0 + 70.0 * exp(-t * 25.0)) * t) * exp(-t * 13.0) * gain * 0.85).toFloat()
                 }
             }
             DrumVoice.BONGO -> {
-                for (k in monoBuf.indices) {
+                for (k in 0 until count) {
                     val t = (k + phaseTrim).toDouble() / SAMPLE_RATE
                     monoBuf[k] = (sin(2.0 * PI * (410.0 + 120.0 * exp(-t * 28.0)) * t) * exp(-t * 18.0) * gain * 0.78).toFloat()
                 }
             }
             DrumVoice.PERC -> {
-                for (k in monoBuf.indices) {
+                for (k in 0 until count) {
                     val t = (k + phaseTrim).toDouble() / SAMPLE_RATE
                     monoBuf[k] = (sin(2.0 * PI * (560.0 + 180.0 * exp(-t * 32.0)) * t) * exp(-t * 26.0) * gain * 0.68).toFloat()
                 }
             }
         }
-        for (k in monoBuf.indices) {
+        for (k in 0 until count) {
             val s = monoBuf[k]
             left[startOffset + k] += s * panL
             right[startOffset + k] += s * panR

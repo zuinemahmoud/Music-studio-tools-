@@ -63,6 +63,7 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import com.example.domain.model.AudioSampleItem
 import com.example.domain.model.DrumStepDetail
 import com.example.domain.model.DrumVoice
 import com.example.domain.model.OscillatorWaveform
@@ -73,6 +74,7 @@ import com.example.ui.StudioUiState
 import com.example.ui.components.CompactTransportBar
 import com.example.ui.screens.workspace.DrumSequencerV2Section
 import com.example.ui.screens.workspace.PianoRollV2Section
+import com.example.ui.screens.workspace.SampleLibrarySection
 
 private enum class WorkspaceTab(val label: String) {
     DRUMS("Drums V2"),
@@ -82,14 +84,6 @@ private enum class WorkspaceTab(val label: String) {
     MIX_EXPORT("Mix & Export"),
     SAMPLES("Samples"),
 }
-
-private data class ImportedSample(
-    val id: String,
-    val name: String,
-    val uriString: String,
-    val mimeType: String,
-    val sizeBytes: Long,
-)
 
 @Composable
 fun StudioWorkspaceScreen(
@@ -101,6 +95,8 @@ fun StudioWorkspaceScreen(
     peakLevel: Float,
     isClipping: Boolean,
     sidechainGainReduction: Float = 0f,
+    sidechainGainReductionDb: Float = 0f,
+    samples: List<AudioSampleItem> = emptyList(),
     waveform: FloatArray,
     onTogglePlay: () -> Unit,
     onUndo: () -> Unit,
@@ -141,6 +137,12 @@ fun StudioWorkspaceScreen(
     onApplyDetectedTempoAndKey: () -> Unit,
     onRunSelfTestPhrase: () -> Unit,
     onSendTranscribedToMelody: () -> Unit,
+    onExportTranscribedMidi: () -> Unit = {},
+    // Sample library callbacks (persistent Room v3 + SAF)
+    onImportSampleUri: (Uri) -> Unit = {},
+    onUpdateSample: (AudioSampleItem) -> Unit = {},
+    onDeleteSample: (String) -> Unit = {},
+    onShowError: (String) -> Unit = {},
     // Synth / Mix / Export callbacks
     onAuditionNote: (Int, OscillatorWaveform) -> Unit,
     onUpdateWaveform: (TrackType, OscillatorWaveform) -> Unit,
@@ -164,41 +166,6 @@ fun StudioWorkspaceScreen(
     val project = uiState.currentProject
     var selectedTab by remember { mutableStateOf(WorkspaceTab.DRUMS) }
     var selectedSynthTrack by remember { mutableStateOf(TrackType.MAIN_MELODY) }
-    val importedSamples = remember { mutableStateListOf<ImportedSample>() }
-
-    // Android zero-permission Storage Access Framework (SAF) audio sample picker
-    val samplePicker = rememberLauncherForActivityResult(
-        contract = ActivityResultContracts.OpenDocument(),
-    ) { uri: Uri? ->
-        if (uri != null) {
-            runCatching {
-                context.contentResolver.takePersistableUriPermission(
-                    uri,
-                    Intent.FLAG_GRANT_READ_URI_PERMISSION,
-                )
-            }
-            var displayName = "audio_sample.wav"
-            var fileSize = 0L
-            context.contentResolver.query(uri, null, null, null, null)?.use { cursor ->
-                if (cursor.moveToFirst()) {
-                    val nameIdx = cursor.getColumnIndex(OpenableColumns.DISPLAY_NAME)
-                    val sizeIdx = cursor.getColumnIndex(OpenableColumns.SIZE)
-                    if (nameIdx >= 0) displayName = cursor.getString(nameIdx) ?: displayName
-                    if (sizeIdx >= 0) fileSize = cursor.getLong(sizeIdx)
-                }
-            }
-            val mime = context.contentResolver.getType(uri) ?: "audio/*"
-            importedSamples.add(
-                ImportedSample(
-                    id = uri.toString(),
-                    name = displayName,
-                    uriString = uri.toString(),
-                    mimeType = mime,
-                    sizeBytes = fileSize,
-                )
-            )
-        }
-    }
 
     LazyColumn(
         modifier = modifier.fillMaxSize(),
@@ -359,6 +326,7 @@ fun StudioWorkspaceScreen(
                         onApplyDetectedTempoAndKey = onApplyDetectedTempoAndKey,
                         onRunSelfTestPhrase = onRunSelfTestPhrase,
                         onSendTranscribedToMelody = onSendTranscribedToMelody,
+                        onExportTranscribedMidi = onExportTranscribedMidi,
                     )
                 }
             }
@@ -588,11 +556,13 @@ fun StudioWorkspaceScreen(
                                 horizontalArrangement = Arrangement.SpaceBetween,
                                 verticalAlignment = Alignment.CenterVertically,
                             ) {
-                                Text("Sidechain Ducking: ${(project.mix.sidechainAmount * 100).toInt()}%", style = MaterialTheme.typography.labelMedium)
+                                Text("Sidechain Depth: ${(project.mix.sidechainAmount * 100).toInt()}%", style = MaterialTheme.typography.labelMedium)
                                 Text(
-                                    if (sidechainGainReduction > 0.02f) "GR -${(sidechainGainReduction * 100).toInt()}%" else "GR 0%",
+                                    if (sidechainGainReduction > 0.005f) {
+                                        "GR ${"%.1f".format(sidechainGainReductionDb)} dB (-${(sidechainGainReduction * 100).toInt()}%)"
+                                    } else "GR 0.0 dB",
                                     style = MaterialTheme.typography.labelSmall,
-                                    color = if (sidechainGainReduction > 0.02f) MaterialTheme.colorScheme.secondary else MaterialTheme.colorScheme.onSurfaceVariant,
+                                    color = if (sidechainGainReduction > 0.005f) MaterialTheme.colorScheme.secondary else MaterialTheme.colorScheme.onSurfaceVariant,
                                 )
                             }
                             Box(
@@ -693,66 +663,13 @@ fun StudioWorkspaceScreen(
 
             WorkspaceTab.SAMPLES -> {
                 item {
-                    Surface(
-                        shape = RoundedCornerShape(16.dp),
-                        color = MaterialTheme.colorScheme.surfaceContainer,
-                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
-                    ) {
-                        Column(
-                            modifier = Modifier.padding(16.dp),
-                            verticalArrangement = Arrangement.spacedBy(10.dp),
-                        ) {
-                            Text("Local Sample Library (SAF)", style = MaterialTheme.typography.titleMedium)
-                            Text(
-                                "Zero-permission import via Android Storage Access Framework (WAV, MP3, FLAC, AIFF). Original files are never modified.",
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            )
-                            Button(
-                                onClick = { samplePicker.launch(arrayOf("audio/*")) },
-                                modifier = Modifier.testTag("import_sample_button"),
-                            ) {
-                                Icon(Icons.Rounded.FolderOpen, contentDescription = null, modifier = Modifier.size(18.dp))
-                                Spacer(Modifier.width(8.dp))
-                                Text("Import Audio Sample")
-                            }
-                        }
-                    }
-                }
-                if (importedSamples.isEmpty()) {
-                    item {
-                        Text(
-                            "No external samples imported yet. 13 built-in analog DSP drum & synth voices are active.",
-                            style = MaterialTheme.typography.bodyMedium,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            modifier = Modifier.padding(horizontal = 4.dp),
-                        )
-                    }
-                } else {
-                    items(importedSamples, key = { it.id }) { smp ->
-                        Surface(
-                            shape = RoundedCornerShape(12.dp),
-                            color = MaterialTheme.colorScheme.surfaceContainerLow,
-                            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
-                        ) {
-                            Row(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .padding(12.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(10.dp),
-                            ) {
-                                Icon(Icons.Rounded.AudioFile, contentDescription = null, tint = MaterialTheme.colorScheme.primary)
-                                Column(modifier = Modifier.weight(1f)) {
-                                    Text(smp.name, style = MaterialTheme.typography.titleSmall, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                                    Text("${smp.mimeType} • ${smp.sizeBytes / 1024} KB", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                                }
-                                IconButton(onClick = { importedSamples.remove(smp) }) {
-                                    Icon(Icons.Rounded.DeleteOutline, contentDescription = "Remove reference")
-                                }
-                            }
-                        }
-                    }
+                    SampleLibrarySection(
+                        samples = samples,
+                        onImportSampleUri = onImportSampleUri,
+                        onUpdateSample = onUpdateSample,
+                        onDeleteSample = onDeleteSample,
+                        onError = onShowError,
+                    )
                 }
             }
         }
