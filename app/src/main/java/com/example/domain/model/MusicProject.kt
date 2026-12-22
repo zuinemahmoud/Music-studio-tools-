@@ -285,6 +285,13 @@ data class MusicProject(
     val timeSignatureNumerator: Int = 4,
     val humanizeAmount: Float = 0.1f,
     val favorite: Boolean = false,
+    // V2.1 Audio engine & ergonomics fields (backwards compatible defaults)
+    val patternChainEnabled: Boolean = false,
+    val patternChainRepeats: Int = 1,
+    val arrangementPlaybackEnabled: Boolean = false,
+    val masterGain: Float = 0.92f,
+    val loopStartStep: Int = 0,
+    val loopEndStep: Int = 16,
 ) {
     companion object {
         const val CURRENT_SCHEMA_VERSION = 2

@@ -1,15 +1,17 @@
 # Changelog — Melody Lab Studio
 
-## V2.0 (Current)
-- **Phase 0**: Added missing `gradlew.bat` and regenerated complete Gradle 9.3.1 wrapper; repaired `.github/workflows/android-apk.yml` so `:app:assembleDebug` and `:app:testDebugUnitTest` run independently with SHA-256 verification and artifact uploads.
-- **Room v2**: Added `MIGRATION_1_2` and entities `lyrics_entries`, `cover_designs`, `ai_providers`, `drum_presets`.
-- **Sequencer V2**: Upgraded to 16/32/64 steps, Pattern A/B/C/D banks + chain rotation, 13 drum voices, per-step inspector (Velocity, Probability, Ratchet ×1..×4, Flam, Accent, Micro-timing, Pan), Euclidean rhythm generator, 6 groove presets, Humanize, Fills, Reverse/Shift/Duplicate Bar/Clear/Mute/Solo/Lock.
-- **Piano Roll V2**: Added horizontal zoom, note duration selector (`1/2/4`), scale snap, playhead highlight, interactive velocity lane, and honest monophonic `AudioToMidiAnalyzer`.
-- **Creative Studio (`Create` tab)**: Added offline multilingual `LyricsGenerator` (FR/EN/AR), multi-format `MusicScriptGenerator` (Simple/Detailed/Structured/Validated JSON/Negative Prompt), and vector `SvgCoverGenerator` (live preview, `.svg` export, `3000×3000` `.png` export).
-- **Hybrid AI & Custom API Providers**: Added `OFFLINE`/`ONLINE`/`HYBRID` routing modes, multi-provider OpenAI-compatible CRUD, connection & priority failover testing, and `KeystoreSecretVault` (AES-256-GCM).
-- **Honest Local AI Status**: Explicitly labeled downloaded/verified GGUF weights as `Verified (Runtime Pending)` until native C++ `llama.cpp` is integrated.
-- **Ergonomics**: Added 25-step Undo/Redo, project duplication, and favorite toggle.
-- **Tests**: Added `MelodyLabV2UnitTest` and expanded `MelodyLabRobolectricTest` covering V2 modules.
+## V2.1
+- **CI/CD & Signing**: Fixed `:app:validateSigningDebug` failure in `.github/workflows/android-apk.yml` using `DEBUG_KEYSTORE_BASE64` secret with documented ephemeral `keytool` fallback, plus optional `GOOGLE_SERVICES_JSON_BASE64` injection.
+- **True Stereo DSP Engine**: Upgraded `DspAudioEngine` to interleaved `CHANNEL_OUT_STEREO` with equal-power pan law, exact sample-shifted `microTimingMs`, real `patternChain` progression + repeats, `arrangementPlaybackEnabled`, loop regions, `masterGain`, and live peak/clipping telemetry. Upgraded WAV export to true 2-channel stereo and MIDI export to all 13 drum voices.
+- **Piano Roll 64 Steps**: Removed 32-step UI clamp → full 64-step Piano Roll with horizontal & vertical zoom and loop region selector.
+- **Real SAF Audio-to-MIDI**: Added `AudioFileDecoder` (`MediaExtractor` + `MediaCodec`) wired to zero-permission `OpenDocument` picker. Upgraded `AudioToMidiAnalyzer` with BPM onset autocorrelation, Krumhansl-Schmuckler key/scale detection, sensitivity & confidence controls. Renamed synthetic phrase button honestly to `Self-Test Sine`.
+- **Strict Local LLM Integrity & Honesty**: Removed all placeholder SHA-256 digests from `LocalModelCatalog`. Implemented strict `DigestVerificationResult` (`MATCH`/`MISMATCH`/`OFFICIAL_HASH_UNAVAILABLE`), startup re-verification, and hard activation block in `LocalModelManager.activateModel(): Pair<Boolean, String>` while native `llama.cpp` ARM64 runtime is unbundled.
+- **Custom API Hardening & Director Wiring**: Enforced TLS-by-default (HTTP allowed only for private LAN/localhost hosts), 256 KB max response cap, structured `MusicProjectPlan` validation inside `testConnection()`, and full routing integration across `AiMusicDirector`, `LyricsGenerator`, and `MusicScriptGenerator`.
+- **Creative Studio & QoL**: Added zero-permission `PickVisualMedia` background photo import + favorite toggle on Cover Designer (with explicit SVG ≠ AI image disclaimer), Copy/Paste pattern slot, Groove preset search filter, AI generation toggles, and auto-save timestamp label.
+- **Tests**: Expanded `MelodyLabV2UnitTest` and `MelodyLabRobolectricTest` with V2.1 stereo DSP, micro-timing, probability, Audio-to-MIDI full report, strict SHA-256, LAN HTTP guard, structured API plan test, Room V2.1 persistence, and runtime activation refusal tests.
+
+## V2.0
+- Complete Gradle 9.3.1 wrapper, Room v2 (`MIGRATION_1_2`), Sequencer V2, Piano Roll V2, Creative Studio (`Lyrics`, `Scripts`, `SVG Cover`), Custom API CRUD + `KeystoreSecretVault`, 25-level Undo/Redo.
 
 ## V1.0
-- Initial AI Music Director, zero-trust `PlanSchemaValidator`, bilingual `BriefParser`, real-time `DspAudioEngine`, `.mid`/`.wav` exports, `LocalModelCatalog` + resumable downloader, optional Firebase AI Logic + App Check, dynamic M3 theme manager, Room v1, unit & Robolectric tests.
+- Initial AI Music Director, `PlanSchemaValidator`, bilingual `BriefParser`, real-time DSP synth, `.mid`/`.wav` exports, dynamic M3 theme, Room v1.

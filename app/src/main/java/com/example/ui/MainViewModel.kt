@@ -2,6 +2,7 @@ package com.example.ui
 
 import android.app.Application
 import android.content.Intent
+import android.net.Uri
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.example.data.db.MelodyLabDatabase
@@ -14,7 +15,9 @@ import com.example.domain.ai.BriefParser
 import com.example.domain.ai.CustomApiProviderService
 import com.example.domain.ai.LocalModelManager
 import com.example.domain.ai.MusicDirectorCommand
+import com.example.domain.audio.AudioAnalysisReport
 import com.example.domain.audio.AudioAndMidiExporter
+import com.example.domain.audio.AudioFileDecoder
 import com.example.domain.audio.AudioToMidiAnalyzer
 import com.example.domain.audio.DspAudioEngine
 import com.example.domain.audio.ExportArtifact
@@ -104,6 +107,11 @@ data class StudioUiState(
     ),
     val scriptBundle: MusicScriptBundle = MusicScriptGenerator.buildBundle(AlgorithmicMusicEngine.buildDefaultProject()),
     val transcribedNotes: List<TranscribedMidiNote> = emptyList(),
+    val audioAnalysisReport: AudioAnalysisReport? = null,
+    val isTranscribingAudio: Boolean = false,
+    val patternClipboardLabel: String? = null,
+    val autoSaveLabel: String = "Synced locally",
+    val isGeneratingCreativeAi: Boolean = false,
     val providerTestStatus: String? = null,
 )
 
@@ -112,11 +120,12 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     private val context = application.applicationContext
     private val prefs = StudioPreferences(context)
     private val repository = StudioRepository(MelodyLabDatabase.getInstance(context).dao())
-    private val director = AiMusicDirector()
+    private val customApiService = CustomApiProviderService()
+    private val director = AiMusicDirector(customApiService = customApiService)
     val modelManager = LocalModelManager(context)
     val audioEngine = DspAudioEngine()
     val secretVault = KeystoreSecretVault(context)
-    private val customApiService = CustomApiProviderService()
+    private var patternClipboardBank: DrumPatternBank? = null
 
     private val undoStack = ArrayDeque<MusicProject>()
     private val redoStack = ArrayDeque<MusicProject>()
@@ -195,7 +204,11 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     val memoryTelemetry: StateFlow<DeviceMemoryTelemetry> = modelManager.memoryTelemetry
     val isPlaying: StateFlow<Boolean> = audioEngine.isPlaying
     val currentStep: StateFlow<Int> = audioEngine.currentStep
+    val activeChainSlot: StateFlow<PatternSlot> = audioEngine.activeChainSlot
+    val activeArrangementLabel: StateFlow<String?> = audioEngine.activeArrangementLabel
     val waveform: StateFlow<FloatArray> = audioEngine.waveform
+    val peakLevel: StateFlow<Float> = audioEngine.peakLevel
+    val isClipping: StateFlow<Boolean> = audioEngine.isClipping
 
     private var autopilotJob: Job? = null
 
@@ -255,11 +268,12 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     private fun computeAiStatus(p: StudioPrefsState): AiEngineStatus {
-        val activeLocal = modelManager.models.value.firstOrNull { it.spec.id == p.activeLocalModelId }
+        val hasEnabledCustom = customProviders.value.any { it.enabled }
         return when {
-            p.routingMode == AiRoutingMode.OFFLINE -> AiEngineStatus.OFFLINE_MODE
+            p.routingMode == AiRoutingMode.OFFLINE || p.preferredProvider == PreferredAiProvider.ALGORITHMIC_ONLY -> AiEngineStatus.OFFLINE_MODE
+            hasEnabledCustom && (p.routingMode == AiRoutingMode.ONLINE || p.routingMode == AiRoutingMode.HYBRID) -> AiEngineStatus.CLOUD_AI_ACTIVE
             p.preferredProvider == PreferredAiProvider.CLOUD_GEMINI -> AiEngineStatus.CLOUD_AI_ACTIVE
-            activeLocal != null && p.preferredProvider != PreferredAiProvider.ALGORITHMIC_ONLY -> AiEngineStatus.LOCAL_AI_ACTIVE
+            modelManager.isNativeRuntimeBundled && p.activeLocalModelId != null -> AiEngineStatus.LOCAL_AI_ACTIVE
             else -> AiEngineStatus.OFFLINE_MODE
         }
     }
@@ -327,8 +341,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         audioEngine.auditionNote(midiNote, waveform)
     }
 
-    fun auditionDrum(voice: DrumVoice, gain: Float = 0.85f) {
-        audioEngine.auditionDrum(voice, gain)
+    fun auditionDrum(voice: DrumVoice, gain: Float = 0.85f, pan: Float = 0f) {
+        audioEngine.auditionDrum(voice, gain, pan)
     }
 
     fun updateBpm(bpm: Int) {
@@ -545,6 +559,60 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         mutateProject(saveSnapshot = false, recordUndo = false) { p -> p.copy(patternChain = chain) }
     }
 
+    fun setPatternChainEnabled(enabled: Boolean) {
+        mutateProject(saveSnapshot = false, recordUndo = false) { p -> p.copy(patternChainEnabled = enabled) }
+        showBanner(if (enabled) "Pattern chain playback enabled." else "Single-pattern loop active.")
+    }
+
+    fun setPatternChainRepeats(repeats: Int) {
+        val safe = repeats.coerceIn(1, 8)
+        mutateProject(saveSnapshot = false, recordUndo = false) { p -> p.copy(patternChainRepeats = safe) }
+    }
+
+    fun setArrangementPlaybackEnabled(enabled: Boolean) {
+        mutateProject(saveSnapshot = false, recordUndo = false) { p -> p.copy(arrangementPlaybackEnabled = enabled) }
+        showBanner(if (enabled) "Arrangement mode active (follows section energy & active tracks)." else "Direct sequencer mode active.")
+    }
+
+    fun setMasterGain(gain: Float) {
+        val safe = gain.coerceIn(0.2f, 1.8f)
+        mutateProject(saveSnapshot = false, recordUndo = false) { p -> p.copy(masterGain = safe) }
+    }
+
+    fun setLoopRegion(startStep: Int, endStep: Int) {
+        mutateProject(saveSnapshot = false, recordUndo = false) { p ->
+            val maxSteps = p.sequencerStepCount.coerceIn(16, 64)
+            val s = startStep.coerceIn(0, maxSteps - 1)
+            val e = endStep.coerceIn(s + 1, maxSteps)
+            p.copy(loopStartStep = s, loopEndStep = e)
+        }
+    }
+
+    fun copyCurrentPatternSlot() {
+        val p = _uiState.value.currentProject
+        val bank = ensureBank(p, p.activePatternSlot)
+        patternClipboardBank = bank
+        _uiState.update { it.copy(patternClipboardLabel = "Slot ${p.activePatternSlot.label} (${bank.stepCount} st)") }
+        showBanner("Copied Pattern ${p.activePatternSlot.label} to clipboard.")
+    }
+
+    fun pasteClipboardToCurrentSlot() {
+        val clip = patternClipboardBank ?: run {
+            showBanner("Copy a pattern slot first.", isError = true)
+            return
+        }
+        mutateProject(saveSnapshot = true) { p ->
+            val targetSlot = p.activePatternSlot
+            val pasted = clip.copy(
+                slot = targetSlot,
+                stepCount = p.sequencerStepCount,
+                rows = clip.rows.map { SequencerEngine.resizeRow(it, p.sequencerStepCount) },
+            )
+            commitBankUpdate(p, pasted)
+        }
+        showBanner("Pasted clipboard into Pattern ${_uiState.value.currentProject.activePatternSlot.label}.")
+    }
+
     // --- V2 Piano Roll & Audio-to-MIDI (Monophonic) ---
     fun togglePianoRollNote(trackType: TrackType, midiNote: Int, step: Int, durationSteps: Int = 2) {
         mutateProject(saveSnapshot = false) { p ->
@@ -586,10 +654,66 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
-    fun analyzeDemoMonophonicAudioToMidi() {
+    fun transcribeAudioUri(
+        uri: Uri,
+        sensitivity: Float = 0.5f,
+        confidenceThreshold: Float = 0.5f,
+        quantizeToDetectedKey: Boolean = true,
+    ) {
+        val fallbackBpm = _uiState.value.currentProject.bpm
+        _uiState.update { it.copy(isTranscribingAudio = true) }
+        viewModelScope.launch {
+            val decodeResult = AudioFileDecoder.decodeUriToMonoPcm(context, uri)
+            decodeResult.onSuccess { decoded ->
+                val report = withContext(Dispatchers.Default) {
+                    AudioToMidiAnalyzer.analyzeFullReport(
+                        pcm = decoded.pcmMono,
+                        sampleRate = decoded.sampleRate,
+                        fallbackBpm = fallbackBpm,
+                        sensitivity = sensitivity,
+                        confidenceThreshold = confidenceThreshold,
+                        quantizeToDetectedKey = quantizeToDetectedKey,
+                        maxSteps = _uiState.value.currentProject.sequencerStepCount.coerceIn(16, 64),
+                    )
+                }
+                val truncNote = if (decoded.truncated) " (first 30s analyzed)" else ""
+                _uiState.update {
+                    it.copy(
+                        isTranscribingAudio = false,
+                        transcribedNotes = report.notes,
+                        audioAnalysisReport = report,
+                        bannerMessage = "Decoded ${String.format("%.1f", report.durationSec)}s$truncNote -> ${report.notes.size} notes • ${report.detectedBpm} BPM • ${report.detectedKey.displayName} ${report.detectedScale.displayName}",
+                        isErrorBanner = false,
+                    )
+                }
+            }.onFailure { err ->
+                _uiState.update {
+                    it.copy(
+                        isTranscribingAudio = false,
+                        bannerMessage = "Audio decode failed: ${err.localizedMessage ?: "Unsupported format"}",
+                        isErrorBanner = true,
+                    )
+                }
+            }
+        }
+    }
+
+    fun applyDetectedTempoAndKey() {
+        val report = _uiState.value.audioAnalysisReport ?: return
+        mutateProject(saveSnapshot = true) { p ->
+            p.copy(
+                bpm = report.detectedBpm.coerceIn(MusicProject.MIN_BPM, MusicProject.MAX_BPM),
+                rootKey = report.detectedKey,
+                scale = report.detectedScale,
+            )
+        }
+        showBanner("Applied detected ${report.detectedBpm} BPM & ${report.detectedKey.displayName} ${report.detectedScale.displayName}.")
+    }
+
+    fun runSyntheticAudioToMidiSelfTest() {
         val p = _uiState.value.currentProject
         viewModelScope.launch {
-            val detected = withContext(Dispatchers.Default) {
+            val report = withContext(Dispatchers.Default) {
                 val sr = 16000
                 val bpm = p.bpm
                 val stepSec = (60.0 / bpm) / 4.0
@@ -606,12 +730,13 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                         pcm[offset + i] = (sin(2.0 * PI * freq * i / sr) * env * 28000).toInt().toShort()
                     }
                 }
-                AudioToMidiAnalyzer.analyzeMonophonicPcm(pcm, sr, bpm, p.rootKey, p.scale)
+                AudioToMidiAnalyzer.analyzeFullReport(pcm, sr, bpm, sensitivity = 0.5f, confidenceThreshold = 0.45f, overrideKey = p.rootKey, overrideScale = p.scale)
             }
             _uiState.update {
                 it.copy(
-                    transcribedNotes = detected,
-                    bannerMessage = "Analyzed monophonic phrase: ${detected.size} notes detected (autocorrelation).",
+                    transcribedNotes = report.notes,
+                    audioAnalysisReport = report.copy(modeLabel = "Self-test sine phrase (Monophonic)"),
+                    bannerMessage = "Self-test phrase analyzed: ${report.notes.size} notes detected.",
                     isErrorBanner = false,
                 )
             }
@@ -707,8 +832,70 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     // --- Creative Studio: Lyrics, Multi-Format Scripts, Vector SVG Cover ---
-    fun generateLyrics(language: String, topic: String, emotion: String, rhymeScheme: String, verses: Int) {
+    fun generateLyrics(
+        language: String,
+        topic: String,
+        emotion: String,
+        rhymeScheme: String,
+        verses: Int,
+        useAi: Boolean = false,
+    ) {
         val p = _uiState.value.currentProject
+        val routing = prefsState.value.routingMode
+        val enabledProviders = customProviders.value.filter { it.enabled }
+
+        if (useAi && routing != AiRoutingMode.OFFLINE && enabledProviders.isNotEmpty()) {
+            _uiState.update { it.copy(isGeneratingCreativeAi = true) }
+            viewModelScope.launch {
+                val res = customApiService.generateTextWithFailover(
+                    providers = enabledProviders,
+                    keyLookup = { id -> secretVault.readSecret(id) },
+                    systemPrompt = "Write original song lyrics in $language. Format cleanly with section headers like [Verse 1], [Chorus], [Bridge]. Respect rhyme scheme $rhymeScheme and mood $emotion.",
+                    userPrompt = "Title: ${p.title}. Genre: ${p.genre}, ${p.bpm} BPM. Topic: $topic. Verses: $verses.",
+                    maxTokens = 700,
+                )
+                if (res.ok && res.content.isNotBlank()) {
+                    val aiDoc = LyricsGenerator.generate(
+                        projectId = p.id, title = p.title, language = language, topic = topic,
+                        emotion = emotion, genre = p.genre, rhymeScheme = rhymeScheme, bpm = p.bpm,
+                        complexity = "Balanced", verseCount = verses, seed = System.currentTimeMillis(),
+                    ).copy(
+                        sections = listOf(
+                            com.example.domain.model.LyricsSection(
+                                id = "sec_ai_${UUID.randomUUID().toString().take(6)}",
+                                label = "AI Draft (${res.providerName})",
+                                lines = res.content.lines().map { it.trim() }.filter { it.isNotEmpty() }.take(32),
+                            )
+                        ),
+                        updatedAtMs = System.currentTimeMillis(),
+                    )
+                    _uiState.update {
+                        it.copy(
+                            isGeneratingCreativeAi = false,
+                            activeLyrics = aiDoc,
+                            bannerMessage = "Generated AI lyrics via ${res.providerName} (${res.latencyMs}ms).",
+                            isErrorBanner = false,
+                        )
+                    }
+                } else {
+                    val fallback = LyricsGenerator.generate(
+                        projectId = p.id, title = p.title, language = language, topic = topic,
+                        emotion = emotion, genre = p.genre, rhymeScheme = rhymeScheme, bpm = p.bpm,
+                        complexity = "Balanced", verseCount = verses, seed = System.currentTimeMillis(),
+                    )
+                    _uiState.update {
+                        it.copy(
+                            isGeneratingCreativeAi = false,
+                            activeLyrics = fallback,
+                            bannerMessage = "AI lyrics failed (${res.errorMessage ?: "error"}) — used offline generator.",
+                            isErrorBanner = true,
+                        )
+                    }
+                }
+            }
+            return
+        }
+
         val doc = LyricsGenerator.generate(
             projectId = p.id,
             title = p.title,
@@ -722,7 +909,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             verseCount = verses,
             seed = System.currentTimeMillis(),
         )
-        _uiState.update { it.copy(activeLyrics = doc, bannerMessage = "Generated original $language lyrics.", isErrorBanner = false) }
+        _uiState.update { it.copy(activeLyrics = doc, bannerMessage = "Generated original $language lyrics (Offline).", isErrorBanner = false) }
     }
 
     fun regenerateLyricsSection(sectionId: String) {
@@ -754,22 +941,55 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         _uiState.update { it.copy(activeLyrics = doc, bannerMessage = "Loaded '${doc.title}' (${doc.language}).", isErrorBanner = false) }
     }
 
-    fun rebuildScriptBundle(subGenre: String, mood: String, negativePrompt: String) {
+    fun rebuildScriptBundle(subGenre: String, mood: String, negativePrompt: String, useAi: Boolean = false) {
         val p = _uiState.value.currentProject
-        val bundle = MusicScriptGenerator.buildBundle(
+        val baseBundle = MusicScriptGenerator.buildBundle(
             project = p,
             subGenre = subGenre,
             mood = mood,
             negativePrompt = negativePrompt,
             validator = director.validator,
         )
-        _uiState.update { it.copy(scriptBundle = bundle, bannerMessage = "Rebuilt validated script bundle.", isErrorBanner = false) }
+        val routing = prefsState.value.routingMode
+        val enabledProviders = customProviders.value.filter { it.enabled }
+
+        if (useAi && routing != AiRoutingMode.OFFLINE && enabledProviders.isNotEmpty()) {
+            _uiState.update { it.copy(isGeneratingCreativeAi = true) }
+            viewModelScope.launch {
+                val res = customApiService.generateTextWithFailover(
+                    providers = enabledProviders,
+                    keyLookup = { id -> secretVault.readSecret(id) },
+                    systemPrompt = "Refine this music production prompt concisely for generative audio engines. Preserve BPM, key, and instruments. Output plain text only.",
+                    userPrompt = baseBundle.structuredScript + "\nSub-genre: $subGenre, Mood: $mood, Avoid: $negativePrompt",
+                    maxTokens = 450,
+                )
+                val finalBundle = if (res.ok && res.content.isNotBlank()) {
+                    baseBundle.copy(detailedPrompt = res.content.trim())
+                } else baseBundle
+                _uiState.update {
+                    it.copy(
+                        isGeneratingCreativeAi = false,
+                        scriptBundle = finalBundle,
+                        bannerMessage = if (res.ok) "Expanded script prompt via ${res.providerName} (${res.latencyMs}ms)." else "AI expand failed (${res.errorMessage}) — kept validated offline bundle.",
+                        isErrorBanner = !res.ok,
+                    )
+                }
+            }
+            return
+        }
+
+        _uiState.update { it.copy(scriptBundle = baseBundle, bannerMessage = "Rebuilt validated script bundle.", isErrorBanner = false) }
     }
 
     fun updateCover(design: CoverDesign) {
         val withSvg = design.copy(svgMarkup = SvgCoverGenerator.generateSvg(design), updatedAtMs = System.currentTimeMillis())
         _uiState.update { it.copy(activeCover = withSvg) }
         viewModelScope.launch { repository.saveCover(withSvg) }
+    }
+
+    fun toggleCoverFavorite() {
+        val cur = _uiState.value.activeCover
+        updateCover(cur.copy(isFavorite = !cur.isFavorite))
     }
 
     fun exportCoverSvg() {
@@ -840,15 +1060,19 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     fun testCustomProvider(provider: CustomAiProvider) {
         viewModelScope.launch {
-            _uiState.update { it.copy(providerTestStatus = "Testing ${provider.name}...") }
+            _uiState.update { it.copy(providerTestStatus = "Testing structured MusicProjectPlan on ${provider.name}...") }
             val key = secretVault.readSecret(provider.id)
-            val res = customApiService.testConnection(provider, key)
-            val statusLabel = if (res.ok) "OK (${res.latencyMs}ms)" else "Failed: ${res.errorMessage?.take(60)}"
+            val res = customApiService.testConnection(provider, key, director.validator)
+            val statusLabel = when {
+                res.ok && res.schemaValidated -> "Schema OK (${res.latencyMs}ms)"
+                res.ok -> "OK (${res.latencyMs}ms)"
+                else -> "Failed: ${res.errorMessage?.take(60)}"
+            }
             repository.saveProvider(provider.copy(lastTestStatus = statusLabel, lastError = res.errorMessage))
             _uiState.update {
                 it.copy(
                     providerTestStatus = "${provider.name}: $statusLabel",
-                    bannerMessage = if (res.ok) "${provider.name} reachable (${res.latencyMs}ms)." else "Test failed: ${res.errorMessage}",
+                    bannerMessage = if (res.ok) "${provider.name} passed structured plan check (${res.latencyMs}ms)." else "Test failed: ${res.errorMessage}",
                     isErrorBanner = !res.ok,
                 )
             }
@@ -922,7 +1146,11 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 val outcome = director.orchestrateFromBrief(
                     brief = brief,
                     preferredProvider = currentPrefs.preferredProvider,
+                    routingMode = currentPrefs.routingMode,
                     activeLocalModelName = activeLocal,
+                    nativeLocalRuntimeActive = modelManager.isNativeRuntimeBundled && activeLocal != null,
+                    customProviders = customProviders.value,
+                    keyLookup = { id -> secretVault.readSecret(id) },
                     memories = memories.value,
                     seed = _uiState.value.randomConfig.seed,
                     randomnessPercent = _uiState.value.randomConfig.randomnessPercent,
@@ -1313,7 +1541,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     // --- Local LLM Manager actions ---
     fun activateLocalModel(modelId: String) {
-        val ok = modelManager.activateModel(modelId)
+        val (ok, message) = modelManager.activateModel(modelId)
         if (ok) {
             viewModelScope.launch {
                 prefs.setActiveLocalModelId(modelId)
@@ -1322,12 +1550,15 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                         id = "llm_${UUID.randomUUID().toString().take(6)}",
                         timestampMs = System.currentTimeMillis(),
                         role = AiRole.DECISION_ENGINE,
-                        title = "Verified local model selected",
-                        detail = "Weights SHA-256 verified (native llama.cpp runtime pending): $modelId",
+                        title = "Verified local model activated",
+                        detail = message,
                         sourceLabel = "Local AI Manager",
                     )
                 )
             }
+            showBanner(message, isError = false)
+        } else {
+            showBanner(message, isError = true)
         }
     }
 
@@ -1380,6 +1611,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             if (saveSnapshot) {
                 repository.saveSnapshot(next, "Edit v${next.versionNumber}", "User edit", "Studio")
             }
+            val stamp = java.text.SimpleDateFormat("HH:mm:ss", java.util.Locale.getDefault()).format(java.util.Date())
+            _uiState.update { it.copy(autoSaveLabel = "Auto-saved $stamp") }
         }
     }
 

@@ -1,11 +1,13 @@
-# AI Context — Melody Lab Studio V2
+# AI Context — Melody Lab Studio V2.1
 
-- **Package / Namespace**: `com.example` (kept stable for R class & directories).
-- **Application ID**: `com.aistudio.melodylab.krqmtx`.
-- **Firebase Project**: `gen-lang-client-0314326707` (Firebase AI Logic + App Check configured in `MainActivity.onCreate()` before Compose).
-- **Key Guardrails**:
-  1. Never fake native C++ `llama.cpp` inference or polyphonic Audio-to-MIDI transcription.
-  2. Never store or log API keys in plaintext — always route secrets through `KeystoreSecretVault`.
-  3. All LLM/AI JSON plans must pass `PlanSchemaValidator` (accepts `schemaVersion` 1..2).
-  4. Never modify `debug.keystore`, `signingConfigs`, or `gradle/wrapper/gradle-wrapper.jar` manually.
-  5. Keep `48.dp` minimum touch targets (`androidx.compose.material3.minimumInteractiveComponentSize`), `testTag`s, and `MaterialTheme.colorScheme` tokens.
+## Non-Negotiable Constraints
+- Keep `namespace = "com.example"`, `applicationId = "com.aistudio.melodylab.krqmtx"`, and existing `signingConfigs` untouched in `app/build.gradle.kts`.
+- Zero fabrication: never re-introduce fake SHA-256 digests in `LocalModelCatalog`, never claim `LOCAL_AI_ACTIVE` while `NATIVE_LLAMA_RUNTIME_AVAILABLE == false`, never claim polyphonic chord ML transcription.
+- Security: keep `KeystoreSecretVault`, never log secrets, keep TLS-by-default (`CustomApiProviderService.isUrlAllowed`), keep 256 KB max response read, keep `PlanSchemaValidator` as mandatory gate for all AI-generated plans.
+- Media: zero-permission Android SAF (`OpenDocument` for audio, `PickVisualMedia` for cover photos) only.
+- Accessibility: `48.dp` minimum touch targets (`androidx.compose.material3.minimumInteractiveComponentSize`), `testTag`s, `MaterialTheme.colorScheme` tokens.
+
+## Key Coupling Notes
+- `LocalModelManager.activateModel(modelId)` returns `Pair<Boolean, String>`.
+- `DspAudioEngine` exposes `activeChainSlot`, `activeArrangementLabel`, `peakLevel`, and `isClipping` `StateFlow`s.
+- `AudioFileDecoder.decodeUriToMonoPcm(context, uri)` feeds `AudioToMidiAnalyzer.analyzeFullReport(...)`.

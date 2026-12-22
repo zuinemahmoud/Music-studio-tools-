@@ -1,19 +1,16 @@
-# Cahier des Charges — Melody Lab Studio V2
+# Cahier des Charges — Melody Lab Studio (État V2.1)
 
-## Objectif Produit
-Studio musical Android autonome et hybride (hors ligne par défaut, compatible IA cloud & APIs OpenAI-compatibles personnalisées).
-
-## Exigences V2 Réalisées
-1. **CI/CD & Reproductibilité**: Wrapper Gradle 9.3.1 complet (`gradlew`, `gradlew.bat`, JAR, properties) + workflow GitHub Actions séparant compilation APK et exécution des tests, avec SHA-256.
-2. **Séquenceur Avancé**: 16/32/64 pas, banques Pattern A/B/C/D + chaîne, 13 voix drum, inspecteur par pas (vélocité, probabilité, ratchet ×1..×4, flam, accent, micro-timing, pan), générateur euclidien, 6 presets groove, fills, humanisation, reverse/shift/dup bar/clear/mute/solo/lock.
-3. **Piano Roll Avancé**: Zoom horizontal, durée de note (`1/2/4`), snap gamme, playhead, lane de vélocité interactive, détection Audio-to-MIDI monophonique (autocorrélation hors ligne).
-4. **Création (Lyrics / Scripts / Cover SVG)**:
-   - Paroles multilingues (FR, EN, AR), rimes, régénération de section, édition directe, export TXT/Markdown, sauvegarde Room.
-   - Scripts musicaux multi-formats (Simple, Détaillé, Structuré, JSON validé par schéma, Negative Prompt).
-   - Concepteur de pochettes SVG vectorielles (5 styles, 5 palettes, aperçu temps réel, export `.svg` réel et `.png` `3000×3000 px`).
-5. **IA Hybride & Sécurité**: Modes `OFFLINE` / `ONLINE` / `HYBRID`, CRUD multi-fournisseurs OpenAI-compatibles, test de connexion & failover automatique, chiffrement des clés API via Android Keystore (`AES-256-GCM`).
-6. **Ergonomie**: Undo/Redo (25 niveaux), duplication de projet, favoris, 5 onglets adaptatifs (`NavigationBar` / `NavigationRail`).
-
-## Limites Explicites (À venir en V3)
-- Inférence locale GGUF native C++ (`llama.cpp`) non embarquée dans cet APK (poids téléchargés vérifiés SHA-256 uniquement).
-- Transcription Audio-to-MIDI strictement monophonique (pas de polyphonie Basic Pitch).
+| Exigence | Statut | Notes |
+| --- | --- | --- |
+| Build CI Debug APK reproductible | **Terminé** | Secret `DEBUG_KEYSTORE_BASE64` ou génération `keytool` éphémère documentée ; `GOOGLE_SERVICES_JSON_BASE64` optionnel. |
+| Moteur audio stéréo réel | **Terminé** | `CHANNEL_OUT_STEREO`, loi equal-power pan, micro-timing réel en échantillons, gain maître + détection clipping. |
+| Séquenceur 16/32/64 pas + banques A/B/C/D + Pattern Chain | **Terminé** | Exécution réelle de `patternChain` + répétitions + mode Arrangement + Copier/Coller slot + recherche presets. |
+| Piano Roll 64 pas | **Terminé** | Correction du plafond 32 → 64 pas, zoom X/Y, boucle `loopStartStep..loopEndStep`, vélocité. |
+| Audio-to-MIDI depuis fichier réel (Monophonique) | **Terminé** | `OpenDocument` SAF → `MediaExtractor`/`MediaCodec` → BPM, tonalité Krumhansl-Schmuckler, sensibilité/confiance. |
+| Bouton de test synthétique Audio-to-MIDI | **Démonstration** | Nommé honnêtement `Self-Test Sine`. |
+| Transcription polyphonique ML (Basic Pitch) | **Non intégré** | Nécessite un modèle ONNX/TFLite dédié non embarqué. |
+| API personnalisée sécurisée & routage Hybride | **Terminé** | Connectée à `AiMusicDirector`, `LyricsGenerator`, `MusicScriptGenerator` ; TLS par défaut (HTTP LAN uniquement), cap 256 Ko, test JSON structuré. |
+| Catalogue LLM local & SHA-256 strict | **Partiel** | Aucun hash fictif ; vérification stricte et re-vérification au démarrage ; empreintes officielles à épingler. |
+| Runtime natif `llama.cpp` ARM64 | **Non intégré** | Activation strictement bloquée tant que le binaire natif NDK n'est pas compilé dans l'APK. |
+| Studio créatif (Paroles, Scripts, Cover SVG) | **Terminé** | Paroles FR/EN/AR (+ IA optionnelle), scripts multi-formats (+ IA optionnelle), Cover SVG + photo `PickVisualMedia` + favori + export SVG/PNG 3000px. |
+| Génération d'images IA (pochette raster) | **Non intégré** | Cover Designer = compositeur vectoriel SVG uniquement. |

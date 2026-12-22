@@ -99,6 +99,7 @@ data class LocalLlmModelSpec(
     val recommendedRole: AiRole,
     val description: String,
     val isVerifiedOverLimit: Boolean = false,
+    val hasVerifiedOfficialSha256: Boolean = expectedSha256.matches(Regex("^[a-fA-F0-9]{64}$")),
 ) {
     val sizeMb: Double get() = sizeBytes / 1_000_000.0
     val withinTarget900Mb: Boolean get() = sizeBytes <= TARGET_PACKAGE_BYTES
@@ -117,6 +118,8 @@ data class LocalModelRuntimeState(
     val progressFraction: Float = 0f,
     val speedBytesPerSec: Long = 0L,
     val sha256Verified: Boolean = false,
+    val integrityStatusLabel: String = "Not downloaded",
+    val nativeRuntimeReady: Boolean = false,
     val actualSha256: String? = null,
     val localFilePath: String? = null,
     val measuredRamMb: Int? = null,

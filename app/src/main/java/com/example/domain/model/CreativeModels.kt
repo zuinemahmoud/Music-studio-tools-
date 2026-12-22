@@ -72,6 +72,8 @@ data class CoverDesign(
     val marginPercent: Int = 8,
     val seed: Long = 2026L,
     val svgMarkup: String = "",
+    val backgroundPhotoUri: String? = null,
+    val isFavorite: Boolean = false,
     val updatedAtMs: Long = System.currentTimeMillis(),
 )
 

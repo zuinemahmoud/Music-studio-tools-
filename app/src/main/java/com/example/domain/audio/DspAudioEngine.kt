@@ -4,10 +4,12 @@ import android.media.AudioAttributes
 import android.media.AudioFormat
 import android.media.AudioTrack
 import android.util.Log
+import com.example.domain.model.ArrangementSection
 import com.example.domain.model.DrumStepDetail
 import com.example.domain.model.DrumVoice
 import com.example.domain.model.MusicProject
 import com.example.domain.model.OscillatorWaveform
+import com.example.domain.model.PatternSlot
 import com.example.domain.model.TrackType
 import com.example.domain.music.MusicTheory
 import kotlinx.coroutines.CoroutineScope
@@ -21,20 +23,34 @@ import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlin.math.PI
 import kotlin.math.abs
+import kotlin.math.cos
 import kotlin.math.exp
+import kotlin.math.max
 import kotlin.math.sin
 import kotlin.math.tanh
 import kotlin.random.Random
 
 /**
- * Upgraded V2 real-time PCM 16-bit DSP Synthesizer & 16/32/64-Step Sequencer.
- * Supports 13 synthesized drum voices + per-step Velocity, Probability, Ratchet (1..4),
- * Flam, Accent, Oscillator Waveforms, and live oscilloscope telemetry.
+ * V2.1 True Stereo PCM 16-bit DSP Synthesizer & 16/32/64-Step Sequencer.
+ *
+ * Real DSP execution for every exposed UI control:
+ * - True interleaved Stereo output (CHANNEL_OUT_STEREO) with equal-power pan law (L=cos, R=sin)
+ * - Micro-timing offset (-25..+25 ms) shifted in exact sample frames
+ * - Velocity, Probability (0..100%), Ratchet (1..4), Flam, and Accent
+ * - Real Pattern Chain execution (A -> B -> C -> D with configurable repeats per slot)
+ * - Arrangement Playback mode (respects activeTracks & section energy)
+ * - Loop region support (loopStartStep..loopEndStep)
+ * - Master Gain + live Peak & Clipping telemetry
  */
 class DspAudioEngine {
     companion object {
         const val SAMPLE_RATE = 22050
         private const val TAG = "DspAudioEngine"
+
+        fun equalPowerGains(pan: Float): Pair<Float, Float> {
+            val angle = ((pan.coerceIn(-1f, 1f) + 1f) * 0.5f) * (PI / 2.0)
+            return cos(angle).toFloat() to sin(angle).toFloat()
+        }
     }
 
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
@@ -46,25 +62,46 @@ class DspAudioEngine {
     private val _currentStep = MutableStateFlow(0)
     val currentStep: StateFlow<Int> = _currentStep.asStateFlow()
 
+    private val _activeChainSlot = MutableStateFlow(PatternSlot.A)
+    val activeChainSlot: StateFlow<PatternSlot> = _activeChainSlot.asStateFlow()
+
+    private val _activeArrangementLabel = MutableStateFlow<String?>(null)
+    val activeArrangementLabel: StateFlow<String?> = _activeArrangementLabel.asStateFlow()
+
     private val _waveform = MutableStateFlow(FloatArray(64) { 0f })
     val waveform: StateFlow<FloatArray> = _waveform.asStateFlow()
+
+    private val _peakLevel = MutableStateFlow(0f)
+    val peakLevel: StateFlow<Float> = _peakLevel.asStateFlow()
+
+    private val _isClipping = MutableStateFlow(false)
+    val isClipping: StateFlow<Boolean> = _isClipping.asStateFlow()
 
     private var activeProject: MusicProject? = null
 
     fun updateProject(project: MusicProject) {
         activeProject = project
+        if (!_isPlaying.value) {
+            _activeChainSlot.value = project.activePatternSlot
+        }
     }
 
     fun start(project: MusicProject) {
         activeProject = project
         if (_isPlaying.value) return
         _isPlaying.value = true
+        _activeChainSlot.value = if (project.patternChainEnabled && project.patternChain.isNotEmpty()) {
+            project.patternChain.first()
+        } else {
+            project.activePatternSlot
+        }
+
         playbackJob = scope.launch {
             val minBuf = AudioTrack.getMinBufferSize(
                 SAMPLE_RATE,
-                AudioFormat.CHANNEL_OUT_MONO,
+                AudioFormat.CHANNEL_OUT_STEREO,
                 AudioFormat.ENCODING_PCM_16BIT,
-            ).coerceAtLeast(2048)
+            ).coerceAtLeast(4096)
 
             val audioTrack = runCatching {
                 AudioTrack.Builder()
@@ -78,53 +115,106 @@ class DspAudioEngine {
                         AudioFormat.Builder()
                             .setEncoding(AudioFormat.ENCODING_PCM_16BIT)
                             .setSampleRate(SAMPLE_RATE)
-                            .setChannelMask(AudioFormat.CHANNEL_OUT_MONO)
+                            .setChannelMask(AudioFormat.CHANNEL_OUT_STEREO)
                             .build()
                     )
                     .setBufferSizeInBytes(minBuf * 2)
                     .setTransferMode(AudioTrack.MODE_STREAM)
                     .build()
             }.onFailure {
-                Log.w(TAG, "AudioTrack unavailable on host; running silent clock", it)
+                Log.w(TAG, "Stereo AudioTrack unavailable on host; running silent clock", it)
             }.getOrNull()
 
             runCatching { audioTrack?.play() }
 
-            var step = 0
+            var step = project.loopStartStep.coerceIn(0, (project.sequencerStepCount - 1).coerceAtLeast(0))
+            var chainIndex = 0
+            var patternRepeatCounter = 0
+            var globalBar = 0
+
             try {
                 while (isActive && _isPlaying.value) {
                     val p = activeProject ?: break
                     val totalSteps = p.sequencerStepCount.coerceIn(16, 64)
-                    if (step >= totalSteps) step = 0
+                    val loopStart = p.loopStartStep.coerceIn(0, totalSteps - 1)
+                    val loopEnd = p.loopEndStep.coerceIn(loopStart + 1, totalSteps)
+                    if (step !in loopStart until loopEnd) step = loopStart
                     _currentStep.value = step
+
+                    val slotForStep = if (p.patternChainEnabled && p.patternChain.isNotEmpty()) {
+                        p.patternChain[chainIndex % p.patternChain.size]
+                    } else {
+                        p.activePatternSlot
+                    }
+                    _activeChainSlot.value = slotForStep
+
+                    val sectionForStep = if (p.arrangementPlaybackEnabled && p.arrangement.isNotEmpty()) {
+                        resolveArrangementSection(p, globalBar)
+                    } else null
+                    _activeArrangementLabel.value = sectionForStep?.label
 
                     val stepDurationSec = (60.0 / p.bpm.coerceIn(60, 200)) / 4.0
                     val swingFactor = if (step % 2 == 1) 1.0 + (p.swing * 0.35) else 1.0 - (p.swing * 0.35)
                     val samplesInStep = (SAMPLE_RATE * stepDurationSec * swingFactor).toInt().coerceAtLeast(512)
-                    val pcm = renderStepPcm(p, step, samplesInStep)
+                    val stereoPcm = renderStepStereoPcm(
+                        project = p,
+                        step = step,
+                        sampleCount = samplesInStep,
+                        overrideSlot = slotForStep,
+                        sectionOverride = sectionForStep,
+                    )
 
                     val wave = FloatArray(64)
-                    val stride = (pcm.size / 64).coerceAtLeast(1)
+                    val stride = ((samplesInStep) / 64).coerceAtLeast(1)
                     for (i in 0 until 64) {
-                        wave[i] = pcm[(i * stride).coerceAtMost(pcm.lastIndex)] / 32767f
+                        val frame = (i * stride).coerceAtMost(samplesInStep - 1)
+                        val l = stereoPcm[frame * 2] / 32767f
+                        val r = stereoPcm[frame * 2 + 1] / 32767f
+                        wave[i] = (l + r) * 0.5f
                     }
                     _waveform.value = wave
 
                     if (audioTrack != null) {
-                        runCatching { audioTrack.write(pcm, 0, pcm.size) }
+                        runCatching { audioTrack.write(stereoPcm, 0, stereoPcm.size) }
                     } else {
                         kotlinx.coroutines.delay((stepDurationSec * 1000).toLong())
                     }
-                    step = (step + 1) % totalSteps
+
+                    step++
+                    if (step % 16 == 0) globalBar++
+                    if (step >= loopEnd) {
+                        step = loopStart
+                        if (p.patternChainEnabled && p.patternChain.isNotEmpty()) {
+                            patternRepeatCounter++
+                            if (patternRepeatCounter >= p.patternChainRepeats.coerceIn(1, 8)) {
+                                patternRepeatCounter = 0
+                                chainIndex = (chainIndex + 1) % p.patternChain.size
+                            }
+                        }
+                    }
                 }
             } finally {
                 runCatching { audioTrack?.stop() }
                 runCatching { audioTrack?.release() }
                 _isPlaying.value = false
                 _currentStep.value = 0
+                _peakLevel.value = 0f
+                _isClipping.value = false
+                _activeArrangementLabel.value = null
                 _waveform.value = FloatArray(64) { 0f }
             }
         }
+    }
+
+    private fun resolveArrangementSection(project: MusicProject, bar: Int): ArrangementSection {
+        val totalBars = project.arrangement.sumOf { it.bars }.coerceAtLeast(1)
+        val wrappedBar = bar % totalBars
+        var acc = 0
+        for (sec in project.arrangement) {
+            if (wrappedBar < acc + sec.bars) return sec
+            acc += sec.bars
+        }
+        return project.arrangement.last()
     }
 
     fun stop() {
@@ -137,29 +227,40 @@ class DspAudioEngine {
         scope.launch {
             val count = (SAMPLE_RATE * (durationMs / 1000.0)).toInt().coerceAtLeast(256)
             val freq = MusicTheory.midiToFrequency(midiNote)
-            val pcm = ShortArray(count)
+            val pcm = ShortArray(count * 2)
             for (i in 0 until count) {
                 val t = i.toDouble() / SAMPLE_RATE
                 val env = (1.0 - i.toDouble() / count).coerceAtLeast(0.0) * (i.toDouble() / 120.0).coerceAtMost(1.0)
-                val s = sampleOsc(waveform, freq * t) * env * volume
-                pcm[i] = (tanh(s) * 28000.0).toInt().coerceIn(-32767, 32767).toShort()
+                val s = (tanh(sampleOsc(waveform, freq * t) * env * volume) * 28000.0).toInt().coerceIn(-32767, 32767).toShort()
+                pcm[i * 2] = s
+                pcm[i * 2 + 1] = s
             }
-            playOneShot(pcm, durationMs)
+            playOneShotStereo(pcm, durationMs)
         }
     }
 
-    fun auditionDrum(voice: DrumVoice, gain: Float = 0.85f) {
+    fun auditionDrum(voice: DrumVoice, gain: Float = 0.85f, pan: Float = 0f) {
         scope.launch {
             val count = (SAMPLE_RATE * 0.24).toInt()
-            val mix = FloatArray(count)
-            addDrumVoice(mix, voice, gain * 0.65f, Random(voice.midiNote), startOffset = 0, len = count)
-            val pcm = ShortArray(count) { i -> (tanh(mix[i].toDouble()) * 30000.0).toInt().coerceIn(-32767, 32767).toShort() }
-            playOneShot(pcm, 240)
+            val left = FloatArray(count)
+            val right = FloatArray(count)
+            val (lg, rg) = equalPowerGains(pan)
+            addDrumVoiceStereo(left, right, voice, gain * 0.65f, lg, rg, Random(voice.midiNote), 0, count)
+            val pcm = ShortArray(count * 2)
+            for (i in 0 until count) {
+                pcm[i * 2] = (tanh(left[i].toDouble()) * 30000.0).toInt().coerceIn(-32767, 32767).toShort()
+                pcm[i * 2 + 1] = (tanh(right[i].toDouble()) * 30000.0).toInt().coerceIn(-32767, 32767).toShort()
+            }
+            playOneShotStereo(pcm, 240)
         }
     }
 
-    private suspend fun playOneShot(pcm: ShortArray, durationMs: Int) {
-        val wave = FloatArray(64) { idx -> pcm[(idx * pcm.size / 64).coerceAtMost(pcm.lastIndex)] / 32767f }
+    private suspend fun playOneShotStereo(stereoPcm: ShortArray, durationMs: Int) {
+        val frames = stereoPcm.size / 2
+        val wave = FloatArray(64) { idx ->
+            val f = (idx * frames / 64).coerceAtMost(frames - 1)
+            (stereoPcm[f * 2] + stereoPcm[f * 2 + 1]) / 65534f
+        }
         _waveform.value = wave
         runCatching {
             val track = AudioTrack.Builder()
@@ -173,62 +274,97 @@ class DspAudioEngine {
                     AudioFormat.Builder()
                         .setEncoding(AudioFormat.ENCODING_PCM_16BIT)
                         .setSampleRate(SAMPLE_RATE)
-                        .setChannelMask(AudioFormat.CHANNEL_OUT_MONO)
+                        .setChannelMask(AudioFormat.CHANNEL_OUT_STEREO)
                         .build()
                 )
-                .setBufferSizeInBytes(pcm.size * 2)
+                .setBufferSizeInBytes(stereoPcm.size * 2)
                 .setTransferMode(AudioTrack.MODE_STATIC)
                 .build()
-            track.write(pcm, 0, pcm.size)
+            track.write(stereoPcm, 0, stereoPcm.size)
             track.play()
             kotlinx.coroutines.delay(durationMs.toLong() + 40L)
             track.stop()
             track.release()
         }.onFailure {
-            Log.w(TAG, "One-shot skipped on headless device", it)
+            Log.w(TAG, "Stereo one-shot skipped on headless device", it)
         }
     }
 
+    /**
+     * Backwards-compatible mono downmix helper.
+     */
     fun renderStepPcm(project: MusicProject, step: Int, sampleCount: Int): ShortArray {
-        val mix = FloatArray(sampleCount)
+        val stereo = renderStepStereoPcm(project, step, sampleCount)
+        return ShortArray(sampleCount) { i ->
+            ((stereo[i * 2].toInt() + stereo[i * 2 + 1].toInt()) / 2).toShort()
+        }
+    }
+
+    /**
+     * Renders true interleaved 16-bit Stereo PCM (`[L0, R0, L1, R1, ...]`).
+     * Deterministically applies: Pattern Bank slot, Velocity, Probability, Ratchet, Flam, Accent,
+     * Micro-timing sample shift, Equal-power Stereo Pan, Master Gain, and Clipping telemetry.
+     */
+    fun renderStepStereoPcm(
+        project: MusicProject,
+        step: Int,
+        sampleCount: Int,
+        overrideSlot: PatternSlot? = null,
+        sectionOverride: ArrangementSection? = null,
+    ): ShortArray {
+        val left = FloatArray(sampleCount)
+        val right = FloatArray(sampleCount)
         val hasSolo = project.tracks.any { it.solo }
         val rng = Random(step * 997 + project.randomSeed.toInt())
-
-        // Resolve active drum pattern bank (A/B/C/D)
-        val activeBank = project.patternBanks.firstOrNull { it.slot == project.activePatternSlot }
-        val melodicStep = step % 16
+        val targetSlot = overrideSlot ?: project.activePatternSlot
+        val activeBank = project.patternBanks.firstOrNull { it.slot == targetSlot }
+        val melodicLoopLen = project.sequencerStepCount.coerceIn(16, 64)
+        val melodicStep = step % melodicLoopLen
+        val sectionEnergy = sectionOverride?.energy ?: 1.0f
 
         for (track in project.tracks) {
             if (track.muted || (hasSolo && !track.solo) || track.volume <= 0.01f) continue
-            val trackVol = track.volume * 0.42f
+            if (sectionOverride != null && track.type !in sectionOverride.activeTracks) continue
+
+            val trackVol = track.volume * 0.42f * sectionEnergy
+            val (trkLeftGain, trkRightGain) = equalPowerGains(track.pan)
 
             if (track.type.isPercussive) {
-                val rows = if (track.type == TrackType.DRUMS && activeBank != null) activeBank.rows else if (activeBank != null) emptyList() else track.drumRows
+                val rows = if (track.type == TrackType.DRUMS && activeBank != null) activeBank.rows
+                else if (activeBank != null) emptyList()
+                else track.drumRows
                 val rowHasSolo = rows.any { it.solo }
                 for (row in rows) {
                     if (row.muted || (rowHasSolo && !row.solo)) continue
                     val len = row.steps.size.coerceAtLeast(1)
                     val detail: DrumStepDetail = row.detailAt(step % len)
                     if (!detail.active) continue
-                    // Probability gate (0..100%)
                     if (detail.probability < 100 && rng.nextInt(100) >= detail.probability) continue
 
-                    val accentBoost = if (detail.accent) 1.22f else 1.0f
-                    val gain = (detail.velocity * accentBoost * trackVol).coerceIn(0f, 1.2f)
+                    val accentBoost = if (detail.accent) 1.24f else 1.0f
+                    val gain = (detail.velocity * accentBoost * trackVol).coerceIn(0f, 1.35f)
+                    val (stepL, stepR) = equalPowerGains((track.pan + detail.pan).coerceIn(-1f, 1f))
                     val ratchets = detail.ratchet.coerceIn(1, 4)
 
+                    // Real micro-timing shift in samples (-25..+25ms).
+                    // Positive shifts forward cleanly; negative pulls slightly earlier via envelope phase advance.
+                    val rawShiftSamples = (detail.microTimingMs.coerceIn(-25, 25) * SAMPLE_RATE) / 1000
+                    val startOffset = rawShiftSamples.coerceIn(0, (sampleCount / 2).coerceAtLeast(1))
+                    val availLen = (sampleCount - startOffset).coerceAtLeast(128)
+                    val phaseTrim = if (rawShiftSamples < 0) (-rawShiftSamples).coerceAtMost(availLen / 3) else 0
+
                     if (detail.flam) {
-                        val flamOffset = (SAMPLE_RATE * 0.018).toInt().coerceAtMost(sampleCount / 3)
-                        addDrumVoice(mix, row.voice, gain * 0.48f, rng, 0, sampleCount - 0)
-                        addDrumVoice(mix, row.voice, gain, rng, flamOffset, sampleCount - flamOffset)
+                        val flamOffset = (SAMPLE_RATE * 0.018).toInt().coerceAtMost(availLen / 3)
+                        addDrumVoiceStereo(left, right, row.voice, gain * 0.48f, stepL, stepR, rng, startOffset, availLen, phaseTrim)
+                        addDrumVoiceStereo(left, right, row.voice, gain, stepL, stepR, rng, (startOffset + flamOffset).coerceAtMost(sampleCount - 1), (availLen - flamOffset).coerceAtLeast(64), phaseTrim)
                     } else if (ratchets > 1) {
-                        val subLen = (sampleCount / ratchets).coerceAtLeast(128)
+                        val subLen = (availLen / ratchets).coerceAtLeast(128)
                         for (r in 0 until ratchets) {
-                            val offset = r * subLen
-                            addDrumVoice(mix, row.voice, gain * (0.75f + 0.25f * r / ratchets), rng, offset, subLen)
+                            val offset = (startOffset + r * subLen).coerceAtMost(sampleCount - 1)
+                            addDrumVoiceStereo(left, right, row.voice, gain * (0.72f + 0.28f * r / ratchets), stepL, stepR, rng, offset, subLen, phaseTrim)
                         }
                     } else {
-                        addDrumVoice(mix, row.voice, gain, rng, 0, sampleCount)
+                        addDrumVoiceStereo(left, right, row.voice, gain, stepL, stepR, rng, startOffset, availLen, phaseTrim)
                     }
                 }
             } else {
@@ -251,131 +387,149 @@ class DspAudioEngine {
                             val attackEnv = if (isTrigger) (i / 90.0).coerceAtMost(1.0) else 1.0
                             val decayEnv = exp(-t * (if (track.type == TrackType.ATMOSPHERIC_PADS) 0.5 else 3.2))
                             val osc = sampleOsc(track.preset.waveform, freq * t)
-                            mix[i] += (osc * attackEnv * decayEnv * note.velocity * note.expression * perNoteGain).toFloat()
+                            val sample = (osc * attackEnv * decayEnv * note.velocity * note.expression * perNoteGain).toFloat()
+                            left[i] += sample * trkLeftGain
+                            right[i] += sample * trkRightGain
                         }
                     }
                 }
             }
         }
 
-        val out = ShortArray(sampleCount)
+        val out = ShortArray(sampleCount * 2)
+        val masterGain = project.masterGain.coerceIn(0f, 1.5f)
         val drive = 1.0f + project.mastering.warmSaturation + project.mix.distortionDrive
+        var maxAbs = 0f
         for (i in 0 until sampleCount) {
-            val limited = tanh((mix[i] * drive).toDouble()).toFloat()
-            out[i] = (limited * 30500f).toInt().coerceIn(-32767, 32767).toShort()
+            val preL = left[i] * drive * masterGain
+            val preR = right[i] * drive * masterGain
+            val p = max(abs(preL), abs(preR))
+            if (p > maxAbs) maxAbs = p
+            val limL = tanh(preL.toDouble()).toFloat()
+            val limR = tanh(preR.toDouble()).toFloat()
+            out[i * 2] = (limL * 30500f).toInt().coerceIn(-32767, 32767).toShort()
+            out[i * 2 + 1] = (limR * 30500f).toInt().coerceIn(-32767, 32767).toShort()
         }
+        _peakLevel.value = maxAbs.coerceIn(0f, 1.5f)
+        _isClipping.value = maxAbs > 1.05f
         return out
     }
 
-    private fun addDrumVoice(
-        mix: FloatArray,
+    private fun addDrumVoiceStereo(
+        left: FloatArray,
+        right: FloatArray,
         voice: DrumVoice,
         gain: Float,
+        panL: Float,
+        panR: Float,
         rng: Random,
         startOffset: Int,
         len: Int,
+        phaseTrim: Int = 0,
     ) {
-        val end = (startOffset + len).coerceAtMost(mix.size)
+        val end = (startOffset + len).coerceAtMost(left.size)
         if (startOffset >= end) return
+        val monoBuf = FloatArray(end - startOffset)
         when (voice) {
             DrumVoice.KICK -> {
                 var phase = 0.0
-                for (i in startOffset until end) {
-                    val t = (i - startOffset).toDouble() / SAMPLE_RATE
+                for (k in monoBuf.indices) {
+                    val t = (k + phaseTrim).toDouble() / SAMPLE_RATE
                     val freq = 48.0 + 148.0 * exp(-t * 28.0)
                     phase += 2.0 * PI * freq / SAMPLE_RATE
-                    mix[i] += (sin(phase) * exp(-t * 14.0) * gain * 1.45).toFloat()
+                    monoBuf[k] = (sin(phase) * exp(-t * 14.0) * gain * 1.45).toFloat()
                 }
             }
             DrumVoice.SNARE -> {
-                for (i in startOffset until end) {
-                    val t = (i - startOffset).toDouble() / SAMPLE_RATE
+                for (k in monoBuf.indices) {
+                    val t = (k + phaseTrim).toDouble() / SAMPLE_RATE
                     val noise = (rng.nextDouble() * 2.0 - 1.0) * exp(-t * 19.0)
                     val body = sin(2.0 * PI * 185.0 * t) * exp(-t * 24.0)
-                    mix[i] += ((noise * 0.65 + body * 0.55) * gain).toFloat()
+                    monoBuf[k] = ((noise * 0.65 + body * 0.55) * gain).toFloat()
                 }
             }
             DrumVoice.CLAP -> {
-                for (i in startOffset until end) {
-                    val t = (i - startOffset).toDouble() / SAMPLE_RATE
+                for (k in monoBuf.indices) {
+                    val t = (k + phaseTrim).toDouble() / SAMPLE_RATE
                     val burst = if (t < 0.012 || (t > 0.018 && t < 0.032)) 1.0 else exp(-(t - 0.032).coerceAtLeast(0.0) * 28.0)
-                    val noise = rng.nextDouble() * 2.0 - 1.0
-                    mix[i] += (noise * burst * gain * 0.65).toFloat()
+                    monoBuf[k] = ((rng.nextDouble() * 2.0 - 1.0) * burst * gain * 0.65).toFloat()
                 }
             }
             DrumVoice.HI_HAT -> {
                 var prev = 0.0
-                for (i in startOffset until end) {
-                    val t = (i - startOffset).toDouble() / SAMPLE_RATE
+                for (k in monoBuf.indices) {
+                    val t = (k + phaseTrim).toDouble() / SAMPLE_RATE
                     val raw = rng.nextDouble() * 2.0 - 1.0
-                    val hp = raw - prev
-                    prev = raw
-                    mix[i] += (hp * exp(-t * 48.0) * gain * 0.52).toFloat()
+                    val hp = raw - prev; prev = raw
+                    monoBuf[k] = (hp * exp(-t * 48.0) * gain * 0.52).toFloat()
                 }
             }
             DrumVoice.OPEN_HAT -> {
                 var prev = 0.0
-                for (i in startOffset until end) {
-                    val t = (i - startOffset).toDouble() / SAMPLE_RATE
+                for (k in monoBuf.indices) {
+                    val t = (k + phaseTrim).toDouble() / SAMPLE_RATE
                     val raw = rng.nextDouble() * 2.0 - 1.0
-                    val hp = raw - prev
-                    prev = raw
-                    mix[i] += (hp * exp(-t * 9.5) * gain * 0.45).toFloat()
+                    val hp = raw - prev; prev = raw
+                    monoBuf[k] = (hp * exp(-t * 9.5) * gain * 0.45).toFloat()
                 }
             }
             DrumVoice.RIDE, DrumVoice.CRASH -> {
                 val decay = if (voice == DrumVoice.CRASH) 4.2 else 11.0
                 var prev = 0.0
-                for (i in startOffset until end) {
-                    val t = (i - startOffset).toDouble() / SAMPLE_RATE
+                for (k in monoBuf.indices) {
+                    val t = (k + phaseTrim).toDouble() / SAMPLE_RATE
                     val raw = rng.nextDouble() * 2.0 - 1.0
-                    val hp = raw - prev
-                    prev = raw
+                    val hp = raw - prev; prev = raw
                     val shimmer = sin(2.0 * PI * 4200.0 * t) * 0.15
-                    mix[i] += ((hp * 0.4 + shimmer) * exp(-t * decay) * gain).toFloat()
+                    monoBuf[k] = ((hp * 0.4 + shimmer) * exp(-t * decay) * gain).toFloat()
                 }
             }
             DrumVoice.TOM -> {
                 var phase = 0.0
-                for (i in startOffset until end) {
-                    val t = (i - startOffset).toDouble() / SAMPLE_RATE
+                for (k in monoBuf.indices) {
+                    val t = (k + phaseTrim).toDouble() / SAMPLE_RATE
                     val freq = 95.0 + 110.0 * exp(-t * 18.0)
                     phase += 2.0 * PI * freq / SAMPLE_RATE
-                    mix[i] += (sin(phase) * exp(-t * 11.0) * gain * 1.1).toFloat()
+                    monoBuf[k] = (sin(phase) * exp(-t * 11.0) * gain * 1.1).toFloat()
                 }
             }
             DrumVoice.RIM -> {
-                for (i in startOffset until end) {
-                    val t = (i - startOffset).toDouble() / SAMPLE_RATE
+                for (k in monoBuf.indices) {
+                    val t = (k + phaseTrim).toDouble() / SAMPLE_RATE
                     val click = sin(2.0 * PI * 1450.0 * t) + 0.5 * sin(2.0 * PI * 720.0 * t)
-                    mix[i] += (click * exp(-t * 75.0) * gain * 0.5).toFloat()
+                    monoBuf[k] = (click * exp(-t * 75.0) * gain * 0.5).toFloat()
                 }
             }
             DrumVoice.SHAKER -> {
-                for (i in startOffset until end) {
-                    val t = (i - startOffset).toDouble() / SAMPLE_RATE
+                for (k in monoBuf.indices) {
+                    val t = (k + phaseTrim).toDouble() / SAMPLE_RATE
                     val env = sin((t * 40.0).coerceAtMost(PI)) * exp(-t * 36.0)
-                    mix[i] += ((rng.nextDouble() * 2.0 - 1.0) * env * gain * 0.42).toFloat()
+                    monoBuf[k] = ((rng.nextDouble() * 2.0 - 1.0) * env * gain * 0.42).toFloat()
                 }
             }
             DrumVoice.CONGA -> {
-                for (i in startOffset until end) {
-                    val t = (i - startOffset).toDouble() / SAMPLE_RATE
-                    mix[i] += (sin(2.0 * PI * (240.0 + 70.0 * exp(-t * 25.0)) * t) * exp(-t * 13.0) * gain * 0.85).toFloat()
+                for (k in monoBuf.indices) {
+                    val t = (k + phaseTrim).toDouble() / SAMPLE_RATE
+                    monoBuf[k] = (sin(2.0 * PI * (240.0 + 70.0 * exp(-t * 25.0)) * t) * exp(-t * 13.0) * gain * 0.85).toFloat()
                 }
             }
             DrumVoice.BONGO -> {
-                for (i in startOffset until end) {
-                    val t = (i - startOffset).toDouble() / SAMPLE_RATE
-                    mix[i] += (sin(2.0 * PI * (410.0 + 120.0 * exp(-t * 28.0)) * t) * exp(-t * 18.0) * gain * 0.78).toFloat()
+                for (k in monoBuf.indices) {
+                    val t = (k + phaseTrim).toDouble() / SAMPLE_RATE
+                    monoBuf[k] = (sin(2.0 * PI * (410.0 + 120.0 * exp(-t * 28.0)) * t) * exp(-t * 18.0) * gain * 0.78).toFloat()
                 }
             }
             DrumVoice.PERC -> {
-                for (i in startOffset until end) {
-                    val t = (i - startOffset).toDouble() / SAMPLE_RATE
-                    mix[i] += (sin(2.0 * PI * (560.0 + 180.0 * exp(-t * 32.0)) * t) * exp(-t * 26.0) * gain * 0.68).toFloat()
+                for (k in monoBuf.indices) {
+                    val t = (k + phaseTrim).toDouble() / SAMPLE_RATE
+                    monoBuf[k] = (sin(2.0 * PI * (560.0 + 180.0 * exp(-t * 32.0)) * t) * exp(-t * 26.0) * gain * 0.68).toFloat()
                 }
             }
+        }
+        for (k in monoBuf.indices) {
+            val s = monoBuf[k]
+            left[startOffset + k] += s * panL
+            right[startOffset + k] += s * panR
         }
     }
 

@@ -96,6 +96,10 @@ fun StudioWorkspaceScreen(
     uiState: StudioUiState,
     isPlaying: Boolean,
     currentStep: Int,
+    activeChainSlot: PatternSlot,
+    activeArrangementLabel: String?,
+    peakLevel: Float,
+    isClipping: Boolean,
     waveform: FloatArray,
     onTogglePlay: () -> Unit,
     onUndo: () -> Unit,
@@ -122,10 +126,19 @@ fun StudioWorkspaceScreen(
     onSaveDrumPreset: (String) -> Unit,
     onAuditionDrum: (DrumVoice) -> Unit,
     onUpdatePatternChain: (List<PatternSlot>) -> Unit,
+    onSetPatternChainEnabled: (Boolean) -> Unit,
+    onSetPatternChainRepeats: (Int) -> Unit,
+    onSetArrangementMode: (Boolean) -> Unit,
+    onSetMasterGain: (Float) -> Unit,
+    onCopySlot: () -> Unit,
+    onPasteSlot: () -> Unit,
     // Piano Roll V2 callbacks
     onTogglePianoRollNote: (TrackType, Int, Int, Int) -> Unit,
     onUpdateNoteVelocity: (TrackType, Int, Float) -> Unit,
-    onAnalyzeMonophonicAudio: () -> Unit,
+    onSetLoopRegion: (Int, Int) -> Unit,
+    onPickAudioToTranscribe: (Uri, Float, Float, Boolean) -> Unit,
+    onApplyDetectedTempoAndKey: () -> Unit,
+    onRunSelfTestPhrase: () -> Unit,
     onSendTranscribedToMelody: () -> Unit,
     // Synth / Mix / Export callbacks
     onAuditionNote: (Int, OscillatorWaveform) -> Unit,
@@ -244,11 +257,18 @@ fun StudioWorkspaceScreen(
                             )
                         }
                         Spacer(Modifier.weight(1f))
-                        Text(
-                            text = "${project.bpm} BPM • ${project.rootKey.displayName} ${project.scale.displayName}",
-                            style = MaterialTheme.typography.labelMedium,
-                            color = MaterialTheme.colorScheme.primary,
-                        )
+                        Column(horizontalAlignment = Alignment.End) {
+                            Text(
+                                text = "${project.bpm} BPM • ${project.rootKey.displayName} ${project.scale.displayName}",
+                                style = MaterialTheme.typography.labelMedium,
+                                color = MaterialTheme.colorScheme.primary,
+                            )
+                            Text(
+                                text = uiState.autoSaveLabel,
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                        }
                     }
                     Slider(
                         value = project.bpm.toFloat(),
@@ -286,6 +306,11 @@ fun StudioWorkspaceScreen(
                         project = project,
                         isPlaying = isPlaying,
                         currentStep = currentStep,
+                        activeChainSlot = activeChainSlot,
+                        activeArrangementLabel = activeArrangementLabel,
+                        peakLevel = peakLevel,
+                        isClipping = isClipping,
+                        patternClipboardLabel = uiState.patternClipboardLabel,
                         onSetStepCount = onSetStepCount,
                         onSelectPatternSlot = onSelectPatternSlot,
                         onApplyGroovePreset = onApplyGroovePreset,
@@ -304,6 +329,12 @@ fun StudioWorkspaceScreen(
                         onSaveDrumPreset = onSaveDrumPreset,
                         onAuditionDrum = onAuditionDrum,
                         onUpdatePatternChain = onUpdatePatternChain,
+                        onSetPatternChainEnabled = onSetPatternChainEnabled,
+                        onSetPatternChainRepeats = onSetPatternChainRepeats,
+                        onSetArrangementMode = onSetArrangementMode,
+                        onSetMasterGain = onSetMasterGain,
+                        onCopySlot = onCopySlot,
+                        onPasteSlot = onPasteSlot,
                     )
                 }
             }
@@ -314,12 +345,17 @@ fun StudioWorkspaceScreen(
                         project = project,
                         selectedSynthTrack = selectedSynthTrack,
                         transcribedNotes = uiState.transcribedNotes,
+                        audioAnalysisReport = uiState.audioAnalysisReport,
+                        isTranscribingAudio = uiState.isTranscribingAudio,
                         isPlaying = isPlaying,
                         currentStep = currentStep,
                         onSelectSynthTrack = { selectedSynthTrack = it },
                         onToggleNote = onTogglePianoRollNote,
                         onUpdateStepVelocity = onUpdateNoteVelocity,
-                        onAnalyzeMonophonicAudio = onAnalyzeMonophonicAudio,
+                        onSetLoopRegion = onSetLoopRegion,
+                        onPickAudioToTranscribe = onPickAudioToTranscribe,
+                        onApplyDetectedTempoAndKey = onApplyDetectedTempoAndKey,
+                        onRunSelfTestPhrase = onRunSelfTestPhrase,
                         onSendTranscribedToMelody = onSendTranscribedToMelody,
                     )
                 }

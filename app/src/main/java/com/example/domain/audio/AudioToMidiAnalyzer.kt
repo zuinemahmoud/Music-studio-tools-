@@ -8,17 +8,68 @@ import kotlin.math.ln
 import kotlin.math.roundToInt
 import kotlin.math.sqrt
 
+data class AudioAnalysisReport(
+    val notes: List<TranscribedMidiNote>,
+    val detectedBpm: Int,
+    val detectedKey: MusicalKey,
+    val detectedScale: MusicalScale,
+    val durationSec: Double,
+    val modeLabel: String = "Monophonic (Autocorrelation)",
+)
+
 /**
- * Lightweight, honest **Monophonic** Audio-to-MIDI Pitch & Onset Analyzer.
+ * Lightweight, honest **Monophonic** Audio-to-MIDI Pitch, Onset, BPM & Key Analyzer.
  *
- * Uses normalized autocorrelation + RMS energy gating in pure Kotlin so it runs
- * completely offline on modest ARM64 Android devices without heavy ML models.
+ * Uses normalized autocorrelation (with octave-error suppression) + RMS energy onset detection
+ * + pitch-class histogram matching (Krumhansl-Schmuckler) in pure Kotlin.
  *
  * IMPORTANT: Strictly designed for **monophonic** leads, basslines, or humming.
  * Does NOT claim polyphonic chord separation (which requires a dedicated ML model
- * such as Basic Pitch).
+ * such as Basic Pitch / ONNX).
  */
 object AudioToMidiAnalyzer {
+
+    // Simplified Krumhansl-Schmuckler major/minor profiles
+    private val majorProfile = doubleArrayOf(6.35, 2.23, 3.48, 2.33, 4.38, 4.09, 2.52, 5.19, 2.39, 3.66, 2.29, 2.88)
+    private val minorProfile = doubleArrayOf(6.33, 2.68, 3.52, 5.38, 2.60, 3.53, 2.54, 4.75, 3.98, 2.69, 3.34, 3.17)
+
+    fun analyzeFullReport(
+        pcm: ShortArray,
+        sampleRate: Int,
+        fallbackBpm: Int = 120,
+        sensitivity: Float = 0.5f, // 0..1 (higher detects quieter notes)
+        confidenceThreshold: Float = 0.5f, // 0.3..0.95
+        quantizeToDetectedKey: Boolean = true,
+        overrideKey: MusicalKey? = null,
+        overrideScale: MusicalScale? = null,
+        maxSteps: Int = 64,
+    ): AudioAnalysisReport {
+        val estBpm = estimateBpm(pcm, sampleRate, fallbackBpm)
+        val rawNotes = analyzeMonophonicPcm(
+            pcm = pcm,
+            sampleRate = sampleRate,
+            bpm = estBpm,
+            quantizeKey = overrideKey,
+            quantizeScale = overrideScale,
+            sensitivity = sensitivity,
+            confidenceThreshold = confidenceThreshold,
+            maxSteps = maxSteps,
+        )
+        val (estKey, estScale) = estimateKeyAndScale(rawNotes)
+        val finalNotes = if (quantizeToDetectedKey && overrideKey == null && rawNotes.isNotEmpty()) {
+            rawNotes.map { n ->
+                n.copy(midiNote = MusicTheory.quantizeToScale(n.midiNote, estKey, estScale))
+            }
+        } else rawNotes
+
+        return AudioAnalysisReport(
+            notes = finalNotes,
+            detectedBpm = estBpm,
+            detectedKey = overrideKey ?: estKey,
+            detectedScale = overrideScale ?: estScale,
+            durationSec = if (sampleRate > 0) pcm.size.toDouble() / sampleRate else 0.0,
+        )
+    }
 
     fun analyzeMonophonicPcm(
         pcm: ShortArray,
@@ -26,11 +77,16 @@ object AudioToMidiAnalyzer {
         bpm: Int,
         quantizeKey: MusicalKey? = null,
         quantizeScale: MusicalScale? = null,
+        sensitivity: Float = 0.5f,
+        confidenceThreshold: Float = 0.45f,
+        maxSteps: Int = 64,
     ): List<TranscribedMidiNote> {
         if (pcm.isEmpty() || sampleRate <= 0) return emptyList()
         val stepDurationSec = (60.0 / bpm.coerceIn(60, 200)) / 4.0
         val samplesPerStep = (sampleRate * stepDurationSec).toInt().coerceAtLeast(256)
-        val totalSteps = (pcm.size / samplesPerStep).coerceIn(1, 16)
+        val totalSteps = (pcm.size / samplesPerStep).coerceIn(1, maxSteps.coerceIn(16, 64))
+        // Higher sensitivity lowers the RMS noise gate
+        val rmsGate = (0.075 - sensitivity.coerceIn(0f, 1f) * 0.06).coerceIn(0.01, 0.08)
 
         val results = mutableListOf<TranscribedMidiNote>()
         for (step in 0 until totalSteps) {
@@ -38,17 +94,16 @@ object AudioToMidiAnalyzer {
             val end = (start + samplesPerStep).coerceAtMost(pcm.size)
             val window = pcm.sliceArray(start until end)
             val rms = computeRms(window)
-            if (rms < 0.035) continue // Silence / noise gate
+            if (rms < rmsGate) continue
 
             val (freqHz, confidence) = estimatePitchAutocorrelation(window, sampleRate)
-            if (freqHz < 55.0 || freqHz > 1800.0 || confidence < 0.45f) continue
+            if (freqHz < 55.0 || freqHz > 1800.0 || confidence < confidenceThreshold.coerceIn(0.2f, 0.95f)) continue
 
             val rawMidi = (69.0 + 12.0 * (ln(freqHz / 440.0) / ln(2.0))).roundToInt().coerceIn(28, 92)
             val finalMidi = if (quantizeKey != null && quantizeScale != null) {
                 MusicTheory.quantizeToScale(rawMidi, quantizeKey, quantizeScale)
             } else rawMidi
 
-            // Merge consecutive identical pitch detections into sustained notes
             val prev = results.lastOrNull()
             if (prev != null && prev.midiNote == finalMidi && prev.startStep + prev.durationSteps == step) {
                 results[results.lastIndex] = prev.copy(
@@ -68,6 +123,82 @@ object AudioToMidiAnalyzer {
             }
         }
         return results
+    }
+
+    fun estimateBpm(pcm: ShortArray, sampleRate: Int, fallbackBpm: Int = 120): Int {
+        if (pcm.size < sampleRate || sampleRate <= 0) return fallbackBpm.coerceIn(60, 200)
+        val hop = (sampleRate / 50).coerceAtLeast(128) // 20ms frames
+        val frameCount = pcm.size / hop
+        if (frameCount < 40) return fallbackBpm.coerceIn(60, 200)
+
+        val energy = DoubleArray(frameCount) { f ->
+            var sum = 0.0
+            val base = f * hop
+            for (i in 0 until hop) {
+                val s = pcm[base + i] / 32768.0
+                sum += s * s
+            }
+            sqrt(sum / hop)
+        }
+        val flux = DoubleArray(frameCount) { f ->
+            if (f == 0) 0.0 else (energy[f] - energy[f - 1]).coerceAtLeast(0.0)
+        }
+        val fps = sampleRate.toDouble() / hop.toDouble()
+        val minLag = (fps * 60.0 / 180.0).toInt().coerceAtLeast(4)
+        val maxLag = (fps * 60.0 / 70.0).toInt().coerceAtMost(frameCount / 2)
+        if (maxLag <= minLag) return fallbackBpm.coerceIn(60, 200)
+
+        var bestLag = (fps * 60.0 / fallbackBpm.coerceIn(60, 200)).toInt()
+        var bestScore = -1.0
+        for (lag in minLag..maxLag) {
+            var score = 0.0
+            val limit = frameCount - lag
+            for (i in 0 until limit) {
+                score += flux[i] * flux[i + lag]
+            }
+            if (score > bestScore) {
+                bestScore = score
+                bestLag = lag
+            }
+        }
+        if (bestScore <= 1e-4) return fallbackBpm.coerceIn(60, 200)
+        return (60.0 * fps / bestLag.toDouble()).roundToInt().coerceIn(60, 200)
+    }
+
+    fun estimateKeyAndScale(notes: List<TranscribedMidiNote>): Pair<MusicalKey, MusicalScale> {
+        if (notes.isEmpty()) return MusicalKey.C to MusicalScale.MINOR
+        val hist = DoubleArray(12)
+        notes.forEach { n ->
+            val pc = ((n.midiNote % 12) + 12) % 12
+            hist[pc] += n.durationSteps * n.confidence.toDouble()
+        }
+        var bestRoot = 0
+        var bestScale = MusicalScale.MINOR
+        var bestCorr = Double.NEGATIVE_INFINITY
+        for (root in 0 until 12) {
+            val maj = profileScore(hist, majorProfile, root)
+            if (maj > bestCorr) {
+                bestCorr = maj
+                bestRoot = root
+                bestScale = MusicalScale.MAJOR
+            }
+            val min = profileScore(hist, minorProfile, root)
+            if (min > bestCorr) {
+                bestCorr = min
+                bestRoot = root
+                bestScale = MusicalScale.MINOR
+            }
+        }
+        val key = MusicalKey.entries.firstOrNull { it.semitoneOffset == bestRoot } ?: MusicalKey.C
+        return key to bestScale
+    }
+
+    private fun profileScore(hist: DoubleArray, profile: DoubleArray, root: Int): Double {
+        var score = 0.0
+        for (i in 0 until 12) {
+            score += hist[(root + i) % 12] * profile[i]
+        }
+        return score
     }
 
     private fun computeRms(samples: ShortArray): Double {

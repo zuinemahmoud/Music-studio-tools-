@@ -1,5 +1,8 @@
 package com.example.ui.screens.workspace
 
+import android.net.Uri
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -18,21 +21,25 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.FolderOpen
 import androidx.compose.material.icons.rounded.GraphicEq
 import androidx.compose.material.icons.rounded.Input
 import androidx.compose.material3.Button
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Slider
 import androidx.compose.material3.Surface
+import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -40,6 +47,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.unit.dp
+import com.example.domain.audio.AudioAnalysisReport
 import com.example.domain.model.MusicProject
 import com.example.domain.model.TrackType
 import com.example.domain.model.TranscribedMidiNote
@@ -50,21 +58,38 @@ fun PianoRollV2Section(
     project: MusicProject,
     selectedSynthTrack: TrackType,
     transcribedNotes: List<TranscribedMidiNote>,
+    audioAnalysisReport: AudioAnalysisReport?,
+    isTranscribingAudio: Boolean,
     isPlaying: Boolean,
     currentStep: Int,
     onSelectSynthTrack: (TrackType) -> Unit,
     onToggleNote: (TrackType, Int, Int, Int) -> Unit,
     onUpdateStepVelocity: (TrackType, Int, Float) -> Unit,
-    onAnalyzeMonophonicAudio: () -> Unit,
+    onSetLoopRegion: (Int, Int) -> Unit,
+    onPickAudioToTranscribe: (Uri, Float, Float, Boolean) -> Unit,
+    onApplyDetectedTempoAndKey: () -> Unit,
+    onRunSelfTestPhrase: () -> Unit,
     onSendTranscribedToMelody: () -> Unit,
 ) {
     val melodyTrack = project.tracks.firstOrNull { it.type == selectedSynthTrack }
         ?: project.tracks.first { !it.type.isPercussive }
     val scalePitches = (MusicTheory.scaleNotes(project.rootKey, project.scale, 4) +
         MusicTheory.scaleNotes(project.rootKey, project.scale, 5).take(3)).reversed()
-    var cellWidthDp by remember { mutableFloatStateOf(32f) }
+    var cellWidthDp by remember { mutableFloatStateOf(30f) }
+    var cellHeightDp by remember { mutableFloatStateOf(28f) }
     var noteDurationSteps by remember { mutableIntStateOf(2) }
-    val stepCount = project.sequencerStepCount.coerceIn(16, 32)
+    var sensitivity by remember { mutableFloatStateOf(0.55f) }
+    var confidenceThreshold by remember { mutableFloatStateOf(0.45f) }
+    var quantizeDetectedKey by remember { mutableStateOf(true) }
+    val stepCount = project.sequencerStepCount.coerceIn(16, 64)
+
+    val audioPicker = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.OpenDocument(),
+    ) { uri: Uri? ->
+        if (uri != null) {
+            onPickAudioToTranscribe(uri, sensitivity, confidenceThreshold, quantizeDetectedKey)
+        }
+    }
 
     Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
         // Track selector
@@ -105,13 +130,51 @@ fun PianoRollV2Section(
                     Text("Scale Snap: ${project.rootKey.displayName} ${project.scale.displayName}", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.primary)
                 }
                 Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Text("Zoom", style = MaterialTheme.typography.labelSmall)
+                    Text("Zoom X", style = MaterialTheme.typography.labelSmall)
                     Slider(
                         value = cellWidthDp,
                         onValueChange = { cellWidthDp = it },
-                        valueRange = 26f..54f,
+                        valueRange = 22f..54f,
                         modifier = Modifier.weight(1f),
                     )
+                    Text("Y", style = MaterialTheme.typography.labelSmall)
+                    Slider(
+                        value = cellHeightDp,
+                        onValueChange = { cellHeightDp = it },
+                        valueRange = 22f..44f,
+                        modifier = Modifier.weight(0.7f),
+                    )
+                }
+                Row(
+                    modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Text("Loop ($stepCount st):", style = MaterialTheme.typography.labelSmall)
+                    FilterChip(
+                        selected = project.loopStartStep == 0 && project.loopEndStep >= stepCount,
+                        onClick = { onSetLoopRegion(0, stepCount) },
+                        label = { Text("Full") },
+                    )
+                    FilterChip(
+                        selected = project.loopStartStep == 0 && project.loopEndStep == 16,
+                        onClick = { onSetLoopRegion(0, 16) },
+                        label = { Text("Bar 1") },
+                    )
+                    if (stepCount >= 32) {
+                        FilterChip(
+                            selected = project.loopStartStep == 16 && project.loopEndStep == 32,
+                            onClick = { onSetLoopRegion(16, 32) },
+                            label = { Text("Bar 2") },
+                        )
+                    }
+                    if (stepCount >= 64) {
+                        FilterChip(
+                            selected = project.loopStartStep == 32 && project.loopEndStep == 64,
+                            onClick = { onSetLoopRegion(32, 64) },
+                            label = { Text("Bars 3-4") },
+                        )
+                    }
                 }
             }
         }
@@ -146,17 +209,19 @@ fun PianoRollV2Section(
                             }
                             val active = hit != null
                             val isHead = isPlaying && (currentStep % stepCount) == step
+                            val inLoop = step in project.loopStartStep until project.loopEndStep.coerceAtLeast(stepCount.coerceAtMost(1))
                             Box(
                                 modifier = Modifier
                                     .minimumInteractiveComponentSize()
-                                    .size(width = cellW, height = 28.dp)
+                                    .size(width = cellW, height = cellHeightDp.dp)
                                     .clip(RoundedCornerShape(5.dp))
                                     .background(
                                         when {
                                             active && isHead -> MaterialTheme.colorScheme.secondary
                                             active -> MaterialTheme.colorScheme.primary.copy(alpha = (0.45f + (hit?.velocity ?: 0.8f) * 0.55f).coerceIn(0.45f, 1f))
-                                            step % 4 == 0 -> MaterialTheme.colorScheme.surfaceContainerHigh
-                                            else -> MaterialTheme.colorScheme.surfaceContainerLowest
+                                            step % 4 == 0 && inLoop -> MaterialTheme.colorScheme.surfaceContainerHigh
+                                            inLoop -> MaterialTheme.colorScheme.surfaceContainerLowest
+                                            else -> MaterialTheme.colorScheme.surfaceContainerLowest.copy(alpha = 0.45f)
                                         }
                                     )
                                     .border(
@@ -212,7 +277,7 @@ fun PianoRollV2Section(
             }
         }
 
-        // Honest Monophonic Audio-to-MIDI Analyzer Card
+        // Real SAF Audio-to-MIDI Analyzer Card (Monophonic Only)
         Surface(
             shape = RoundedCornerShape(16.dp),
             color = MaterialTheme.colorScheme.surfaceContainerLow,
@@ -221,19 +286,60 @@ fun PianoRollV2Section(
             Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     Icon(Icons.Rounded.GraphicEq, contentDescription = null, tint = MaterialTheme.colorScheme.primary)
-                    Text("Monophonic Audio-to-MIDI (Autocorrelation)", style = MaterialTheme.typography.titleSmall)
+                    Text("Real Audio-to-MIDI (Monophonic Only)", style = MaterialTheme.typography.titleSmall)
                 }
                 Text(
-                    "Lightweight offline pitch/onset detector for monophonic leads, basslines, or humming. Polyphonic chord transcription (e.g., Basic Pitch ML) is not bundled.",
+                    "Select a local audio file (WAV/MP3/AAC/M4A/FLAC) via zero-permission Android SAF. Decodes PCM offline with MediaExtractor/MediaCodec, detects BPM & Key (Krumhansl-Schmuckler), and transcribes monophonic pitch/onsets. Polyphonic chord ML (Basic Pitch) is NOT bundled.",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text("Sens ${(sensitivity * 100).toInt()}%", style = MaterialTheme.typography.labelSmall)
+                    Slider(
+                        value = sensitivity,
+                        onValueChange = { sensitivity = it },
+                        valueRange = 0.1f..0.95f,
+                        modifier = Modifier.weight(1f),
+                    )
+                    Text("Conf ${(confidenceThreshold * 100).toInt()}%", style = MaterialTheme.typography.labelSmall)
+                    Slider(
+                        value = confidenceThreshold,
+                        onValueChange = { confidenceThreshold = it },
+                        valueRange = 0.25f..0.9f,
+                        modifier = Modifier.weight(1f),
+                    )
+                }
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Text("Quantize to detected key", style = MaterialTheme.typography.labelSmall)
+                    Switch(checked = quantizeDetectedKey, onCheckedChange = { quantizeDetectedKey = it })
+                }
+                Row(
+                    modifier = Modifier.horizontalScroll(rememberScrollState()),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Button(
+                        onClick = { audioPicker.launch(arrayOf("audio/*")) },
+                        enabled = !isTranscribingAudio,
+                        modifier = Modifier.testTag("audio_to_midi_pick_btn"),
+                    ) {
+                        if (isTranscribingAudio) {
+                            CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp)
+                        } else {
+                            Icon(Icons.Rounded.FolderOpen, contentDescription = null, modifier = Modifier.size(16.dp))
+                        }
+                        Spacer(Modifier.width(6.dp))
+                        Text(if (isTranscribingAudio) "Decoding..." else "Import Audio File")
+                    }
                     OutlinedButton(
-                        onClick = onAnalyzeMonophonicAudio,
+                        onClick = onRunSelfTestPhrase,
                         modifier = Modifier.testTag("audio_to_midi_analyze_btn"),
                     ) {
-                        Text("Analyze Demo Phrase")
+                        Text("Self-Test Sine")
                     }
                     if (transcribedNotes.isNotEmpty()) {
                         Button(
@@ -243,6 +349,23 @@ fun PianoRollV2Section(
                             Icon(Icons.Rounded.Input, contentDescription = null, modifier = Modifier.size(16.dp))
                             Spacer(Modifier.width(4.dp))
                             Text("Send ${transcribedNotes.size} Notes")
+                        }
+                    }
+                }
+                audioAnalysisReport?.let { rep ->
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Text(
+                            "${rep.modeLabel} • ${rep.detectedBpm} BPM • ${rep.detectedKey.displayName} ${rep.detectedScale.displayName}",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.secondary,
+                            modifier = Modifier.weight(1f),
+                        )
+                        OutlinedButton(onClick = onApplyDetectedTempoAndKey) {
+                            Text("Apply BPM/Key")
                         }
                     }
                 }

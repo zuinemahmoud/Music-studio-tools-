@@ -4,6 +4,9 @@ import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
 import android.content.Intent
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.PickVisualMediaRequest
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
@@ -33,10 +36,14 @@ import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material.icons.rounded.Casino
 import androidx.compose.material.icons.rounded.ContentCopy
 import androidx.compose.material.icons.rounded.Download
+import androidx.compose.material.icons.rounded.Image
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Save
 import androidx.compose.material.icons.rounded.Share
+import androidx.compose.material.icons.rounded.Star
+import androidx.compose.material.icons.rounded.StarOutline
 import androidx.compose.material3.Button
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
@@ -47,6 +54,7 @@ import androidx.compose.material3.SegmentedButtonDefaults
 import androidx.compose.material3.SingleChoiceSegmentedButtonRow
 import androidx.compose.material3.Slider
 import androidx.compose.material3.Surface
+import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -93,13 +101,15 @@ fun CreativeStudioScreen(
     savedLyrics: List<LyricsDocument>,
     activeCover: CoverDesign,
     scriptBundle: MusicScriptBundle,
-    onGenerateLyrics: (language: String, topic: String, emotion: String, rhymeScheme: String, verses: Int) -> Unit,
+    isGeneratingCreativeAi: Boolean = false,
+    onGenerateLyrics: (language: String, topic: String, emotion: String, rhymeScheme: String, verses: Int, useAi: Boolean) -> Unit,
     onRegenerateLyricsSection: (String) -> Unit,
     onUpdateLyricsLine: (sectionId: String, lineIndex: Int, newText: String) -> Unit,
     onSaveLyrics: () -> Unit,
     onSelectSavedLyrics: (LyricsDocument) -> Unit,
-    onRebuildScript: (subGenre: String, mood: String, negativePrompt: String) -> Unit,
+    onRebuildScript: (subGenre: String, mood: String, negativePrompt: String, useAi: Boolean) -> Unit,
     onUpdateCover: (CoverDesign) -> Unit,
+    onToggleCoverFavorite: () -> Unit = {},
     onExportCoverSvg: () -> Unit,
     onExportCoverPng: (Int) -> Unit,
     onNotify: (String) -> Unit,
@@ -122,6 +132,17 @@ fun CreativeStudioScreen(
     var scriptMood by remember { mutableStateOf("Hypnotic") }
     var negativePrompt by remember { mutableStateOf("harsh clipping, muddy sub, off-key leads, robotic flat velocities") }
     var scriptFormat by remember { mutableStateOf("Structured") }
+    var useAiLyrics by remember { mutableStateOf(false) }
+    var useAiScript by remember { mutableStateOf(false) }
+
+    val coverPhotoPicker = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.PickVisualMedia(),
+    ) { uri ->
+        if (uri != null) {
+            onUpdateCover(activeCover.copy(backgroundPhotoUri = uri.toString()))
+            onNotify("Attached background photo URI to cover design.")
+        }
+    }
 
     fun copyToClipboard(label: String, text: String) {
         val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
@@ -219,15 +240,28 @@ fun CreativeStudioScreen(
                                 valueRange = 1f..4f,
                                 steps = 2,
                             )
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                Text("Use configured Custom AI API (fallback offline)", style = MaterialTheme.typography.labelSmall, modifier = Modifier.weight(1f))
+                                Switch(checked = useAiLyrics, onCheckedChange = { useAiLyrics = it })
+                            }
                             Button(
-                                onClick = { onGenerateLyrics(language, topic, emotion, rhymeScheme, verseCount) },
+                                onClick = { onGenerateLyrics(language, topic, emotion, rhymeScheme, verseCount, useAiLyrics) },
+                                enabled = !isGeneratingCreativeAi,
                                 modifier = Modifier
                                     .fillMaxWidth()
                                     .testTag("generate_lyrics_button"),
                             ) {
-                                Icon(Icons.Rounded.AutoAwesome, contentDescription = null, modifier = Modifier.size(18.dp))
+                                if (isGeneratingCreativeAi) {
+                                    CircularProgressIndicator(modifier = Modifier.size(18.dp), strokeWidth = 2.dp)
+                                } else {
+                                    Icon(Icons.Rounded.AutoAwesome, contentDescription = null, modifier = Modifier.size(18.dp))
+                                }
                                 Spacer(Modifier.width(8.dp))
-                                Text("Generate Original Lyrics")
+                                Text(if (useAiLyrics) "Generate Lyrics (AI / Fallback)" else "Generate Original Lyrics (Offline)")
                             }
                         }
                     }
@@ -376,13 +410,22 @@ fun CreativeStudioScreen(
                                 label = { Text("Negative Prompt (avoid)") },
                                 modifier = Modifier.fillMaxWidth(),
                             )
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                Text("Refine prompt via Custom AI API", style = MaterialTheme.typography.labelSmall, modifier = Modifier.weight(1f))
+                                Switch(checked = useAiScript, onCheckedChange = { useAiScript = it })
+                            }
                             Button(
-                                onClick = { onRebuildScript(subGenre, scriptMood, negativePrompt) },
+                                onClick = { onRebuildScript(subGenre, scriptMood, negativePrompt, useAiScript) },
+                                enabled = !isGeneratingCreativeAi,
                                 modifier = Modifier
                                     .fillMaxWidth()
                                     .testTag("rebuild_script_button"),
                             ) {
-                                Text("Generate Script Bundle")
+                                Text(if (useAiScript) "Generate & Refine Script" else "Generate Script Bundle")
                             }
                         }
                     }
@@ -465,7 +508,49 @@ fun CreativeStudioScreen(
                         border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
                     ) {
                         Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                            Text("SVG Vector Cover Editor", style = MaterialTheme.typography.titleMedium)
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                Text("SVG Vector Cover Editor", style = MaterialTheme.typography.titleMedium)
+                                FilterChip(
+                                    selected = activeCover.isFavorite,
+                                    onClick = onToggleCoverFavorite,
+                                    label = { Text(if (activeCover.isFavorite) "Favorite" else "Pin") },
+                                    leadingIcon = {
+                                        Icon(
+                                            if (activeCover.isFavorite) Icons.Rounded.Star else Icons.Rounded.StarOutline,
+                                            contentDescription = null,
+                                            modifier = Modifier.size(16.dp),
+                                        )
+                                    },
+                                )
+                            }
+                            Text(
+                                "Procedural SVG vector composer (NOT generative AI image synthesis). Optionally attach a local photo via zero-permission Android Photo Picker.",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                OutlinedButton(
+                                    onClick = {
+                                        coverPhotoPicker.launch(
+                                            PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)
+                                        )
+                                    },
+                                    modifier = Modifier.testTag("pick_cover_photo_button"),
+                                ) {
+                                    Icon(Icons.Rounded.Image, contentDescription = null, modifier = Modifier.size(16.dp))
+                                    Spacer(Modifier.width(4.dp))
+                                    Text(if (activeCover.backgroundPhotoUri != null) "Change Photo" else "Attach Photo")
+                                }
+                                if (activeCover.backgroundPhotoUri != null) {
+                                    TextButton(onClick = { onUpdateCover(activeCover.copy(backgroundPhotoUri = null)) }) {
+                                        Text("Clear Photo")
+                                    }
+                                }
+                            }
                             OutlinedTextField(
                                 value = activeCover.title,
                                 onValueChange = { onUpdateCover(activeCover.copy(title = it)) },

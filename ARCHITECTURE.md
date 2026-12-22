@@ -1,16 +1,15 @@
-# Architecture — Melody Lab Studio V2
+# Architecture — Melody Lab Studio V2.1
 
-- **UI Layer (`com.example.ui`)**: Jetpack Compose + Material 3, dynamic Light/Dark/System themes + 4 accent palettes, `NavigationBar`/`NavigationRail`, adaptive `BoxWithConstraints`.
-  - Screens: `HomeScreen`, `AiDirectorScreen`, `StudioWorkspaceScreen` (+ `workspace/DrumSequencerV2Section`, `workspace/PianoRollV2Section`), `CreativeStudioScreen`, `LocalAiSettingsScreen`.
-  - State: `MainViewModel` (`StateFlow<StudioUiState>`, 25-step Undo/Redo `ArrayDeque<MusicProject>`).
-- **Domain Layer (`com.example.domain`)**:
-  - `model`: `MusicProject` (schema v2, 13 `DrumVoice`, `DrumPatternBank` A–D, `DrumStepDetail`), `CreativeModels` (`LyricsDocument`, `CoverDesign`, `CustomAiProvider`, `AiRoutingMode`, `MusicScriptBundle`, `TranscribedMidiNote`).
-  - `music`: `MusicTheory`, `AlgorithmicMusicEngine`, `SequencerEngine` (16/32/64 steps, Euclidean, grooves, fills, humanize).
-  - `audio`: `DspAudioEngine` (`AudioTrack` PCM 16-bit, 13 drum voices, ratchet/flam/probability), `AudioAndMidiExporter` (`.mid`/`.wav`), `AudioToMidiAnalyzer` (monophonic autocorrelation).
-  - `creative`: `LyricsGenerator` (FR/EN/AR), `MusicScriptGenerator`, `SvgCoverGenerator` (XML-escaped `.svg` + `Canvas` PNG up to `3000×3000`).
-  - `ai`: `AiMusicDirector`, `BriefParser`, `PlanSchemaValidator` (zero-trust, accepts schema v1–2), `MusicDirectorCommand`, `LocalModelCatalog` (<=900 MB target / 1 GB hard cap), `LocalModelManager`, `CloudAiService` (Firebase AI Logic + App Check), `CustomApiProviderService` (OpenAI-compatible HTTP + failover).
-  - `security`: `KeystoreSecretVault` (hardware-backed Android Keystore `AES/GCM/NoPadding`).
-- **Data Layer (`com.example.data`)**:
-  - `MelodyLabDatabase` (Room v2 with `MIGRATION_1_2` adding `lyrics_entries`, `cover_designs`, `ai_providers`, `drum_presets`).
-  - `StudioRepository` (typed Moshi serialization + reactive `Flow`).
-  - `StudioPreferences` (DataStore: theme, accent, preferred provider, routing mode, low-RAM guard, AI memory toggle).
+- **UI Layer (`com.example.ui`)**: Jetpack Compose + Material 3, adaptive Compact bottom bar / Medium & Expanded navigation rail, 5 routes (`home`, `director`, `workspace`, `create`, `settings`). State held in `MainViewModel` via `StateFlow`.
+- **Domain Audio (`com.example.domain.audio`)**:
+  - `DspAudioEngine`: True interleaved Stereo 16-bit PCM synthesizer (`CHANNEL_OUT_STEREO`), equal-power pan law, micro-timing sample offset, probability/ratchet/flam/accent, pattern chain repeats, arrangement section energy/activeTracks, loop region, master gain, clipping telemetry.
+  - `AudioAndMidiExporter`: 2-channel stereo WAV writer & multi-voice MIDI exporter.
+  - `AudioFileDecoder`: Offline SAF URI → `MediaExtractor` + `MediaCodec` → mono 16-bit PCM (30s cap for RAM safety).
+  - `AudioToMidiAnalyzer`: Monophonic autocorrelation pitch tracker + RMS onset BPM estimator + Krumhansl-Schmuckler key/scale detector.
+- **Domain AI (`com.example.domain.ai`)**:
+  - `AiMusicDirector`: Routes across `OFFLINE` (deterministic or bundled native local runtime), `ONLINE` (Custom APIs / Gemini), and `HYBRID` (Custom API failover → Gemini → deterministic fallback). All plans pass zero-trust `PlanSchemaValidator`.
+  - `CustomApiProviderService`: Pure-Kotlin Moshi OpenAI-compatible client with TLS-by-default / LAN-only HTTP guard, 256 KB response cap, priority failover, and structured `MusicProjectPlan` connection testing.
+  - `LocalModelCatalog` & `LocalModelManager`: Resumable downloader, 1 GB hard cap, strict digest verifier (no fake hashes, no automatic verified flags), native runtime gatekeeper (`NATIVE_LLAMA_RUNTIME_AVAILABLE = false`).
+- **Domain Security (`com.example.domain.security`)**: `KeystoreSecretVault` (`AES/GCM/NoPadding`) for API keys; keys never logged or stored in Room.
+- **Domain Creative (`com.example.domain.creative`)**: `LyricsGenerator`, `MusicScriptGenerator`, `SvgCoverGenerator`.
+- **Data Layer (`com.example.data`)**: Room v2 (`MelodyLabDatabase`, `MIGRATION_1_2`) + DataStore (`StudioPreferences`).

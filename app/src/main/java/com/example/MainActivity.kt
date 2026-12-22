@@ -123,6 +123,10 @@ private fun MelodyLabRootApp(vm: MainViewModel) {
     val memoryTelemetry by vm.memoryTelemetry.collectAsStateWithLifecycle()
     val isPlaying by vm.isPlaying.collectAsStateWithLifecycle()
     val currentStep by vm.currentStep.collectAsStateWithLifecycle()
+    val activeChainSlot by vm.activeChainSlot.collectAsStateWithLifecycle()
+    val activeArrangementLabel by vm.activeArrangementLabel.collectAsStateWithLifecycle()
+    val peakLevel by vm.peakLevel.collectAsStateWithLifecycle()
+    val isClipping by vm.isClipping.collectAsStateWithLifecycle()
     val waveform by vm.waveform.collectAsStateWithLifecycle()
 
     val snackbarHostState = remember { SnackbarHostState() }
@@ -266,6 +270,10 @@ private fun MelodyLabRootApp(vm: MainViewModel) {
                                 uiState = uiState,
                                 isPlaying = isPlaying,
                                 currentStep = currentStep,
+                                activeChainSlot = activeChainSlot,
+                                activeArrangementLabel = activeArrangementLabel,
+                                peakLevel = peakLevel,
+                                isClipping = isClipping,
                                 waveform = waveform,
                                 onTogglePlay = vm::togglePlayback,
                                 onUndo = vm::undo,
@@ -291,9 +299,18 @@ private fun MelodyLabRootApp(vm: MainViewModel) {
                                 onSaveDrumPreset = vm::saveCurrentDrumPreset,
                                 onAuditionDrum = { voice -> vm.auditionDrum(voice) },
                                 onUpdatePatternChain = vm::updatePatternChain,
+                                onSetPatternChainEnabled = vm::setPatternChainEnabled,
+                                onSetPatternChainRepeats = vm::setPatternChainRepeats,
+                                onSetArrangementMode = vm::setArrangementPlaybackEnabled,
+                                onSetMasterGain = vm::setMasterGain,
+                                onCopySlot = vm::copyCurrentPatternSlot,
+                                onPasteSlot = vm::pasteClipboardToCurrentSlot,
                                 onTogglePianoRollNote = vm::togglePianoRollNote,
                                 onUpdateNoteVelocity = vm::updateNoteVelocityAtStep,
-                                onAnalyzeMonophonicAudio = vm::analyzeDemoMonophonicAudioToMidi,
+                                onSetLoopRegion = vm::setLoopRegion,
+                                onPickAudioToTranscribe = vm::transcribeAudioUri,
+                                onApplyDetectedTempoAndKey = vm::applyDetectedTempoAndKey,
+                                onRunSelfTestPhrase = vm::runSyntheticAudioToMidiSelfTest,
                                 onSendTranscribedToMelody = vm::sendTranscribedNotesToMelody,
                                 onAuditionNote = vm::auditionNote,
                                 onUpdateWaveform = vm::updateTrackWaveform,
@@ -320,6 +337,7 @@ private fun MelodyLabRootApp(vm: MainViewModel) {
                                 savedLyrics = savedLyrics,
                                 activeCover = uiState.activeCover,
                                 scriptBundle = uiState.scriptBundle,
+                                isGeneratingCreativeAi = uiState.isGeneratingCreativeAi,
                                 onGenerateLyrics = vm::generateLyrics,
                                 onRegenerateLyricsSection = vm::regenerateLyricsSection,
                                 onUpdateLyricsLine = vm::updateLyricsLine,
@@ -327,6 +345,7 @@ private fun MelodyLabRootApp(vm: MainViewModel) {
                                 onSelectSavedLyrics = vm::selectSavedLyrics,
                                 onRebuildScript = vm::rebuildScriptBundle,
                                 onUpdateCover = vm::updateCover,
+                                onToggleCoverFavorite = vm::toggleCoverFavorite,
                                 onExportCoverSvg = vm::exportCoverSvg,
                                 onExportCoverPng = vm::exportCoverPng,
                                 onNotify = { msg -> vm.showBanner(msg) },

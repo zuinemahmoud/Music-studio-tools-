@@ -149,5 +149,37 @@ class MelodyLabRobolectricTest {
         assertTrue(artifact.sizeBytes > 200L)
         assertEquals(64, artifact.sha256.length)
     }
+
+    @Test
+    fun `room persists v2_1 pattern chain arrangement and loop fields`() = runBlocking {
+        val base = AlgorithmicMusicEngine.buildDefaultProject()
+        val updated = base.copy(
+            sequencerStepCount = 64,
+            patternChainEnabled = true,
+            patternChainRepeats = 3,
+            arrangementPlaybackEnabled = true,
+            loopStartStep = 16,
+            loopEndStep = 48,
+            masterGain = 1.15f,
+        )
+        repo.saveProject(updated)
+        val loaded = repo.projectsFlow.first().first()
+        assertEquals(64, loaded.sequencerStepCount)
+        assertTrue(loaded.patternChainEnabled)
+        assertEquals(3, loaded.patternChainRepeats)
+        assertTrue(loaded.arrangementPlaybackEnabled)
+        assertEquals(16, loaded.loopStartStep)
+        assertEquals(48, loaded.loopEndStep)
+        assertEquals(1.15f, loaded.masterGain, 0.001f)
+    }
+
+    @Test
+    fun `local model manager refuses activation when native llama runtime is not bundled`() {
+        val mgr = com.example.domain.ai.LocalModelManager(context)
+        val firstId = mgr.models.value.first().spec.id
+        val (ok, msg) = mgr.activateModel(firstId)
+        assertTrue("Activation must be refused when llama.cpp runtime is absent", !ok)
+        assertTrue("Message must explain missing runtime: $msg", msg.contains("llama.cpp", ignoreCase = true))
+    }
 }
 

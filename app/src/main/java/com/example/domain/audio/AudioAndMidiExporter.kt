@@ -44,22 +44,25 @@ object AudioAndMidiExporter {
     fun exportWavLoop(context: Context, project: MusicProject, engine: DspAudioEngine, loops: Int = 2): ExportArtifact {
         val stepDurationSec = (60.0 / project.bpm.coerceIn(60, 200)) / 4.0
         val samplesPerStep = (DspAudioEngine.SAMPLE_RATE * stepDurationSec).toInt().coerceAtLeast(512)
+        val totalSteps = project.sequencerStepCount.coerceIn(16, 64)
         val allSamples = ByteArrayOutputStream()
-        repeat(loops.coerceIn(1, 4)) {
-            for (step in 0 until 16) {
-                val pcm = engine.renderStepPcm(project, step, samplesPerStep)
-                val bb = ByteBuffer.allocate(pcm.size * 2).order(ByteOrder.LITTLE_ENDIAN)
-                pcm.forEach { bb.putShort(it) }
+        val chain = if (project.patternChainEnabled && project.patternChain.isNotEmpty()) project.patternChain else listOf(project.activePatternSlot)
+        repeat(loops.coerceIn(1, 4)) { loopIdx ->
+            val slot = chain[loopIdx % chain.size]
+            for (step in 0 until totalSteps) {
+                val stereoPcm = engine.renderStepStereoPcm(project, step, samplesPerStep, overrideSlot = slot)
+                val bb = ByteBuffer.allocate(stereoPcm.size * 2).order(ByteOrder.LITTLE_ENDIAN)
+                stereoPcm.forEach { bb.putShort(it) }
                 allSamples.write(bb.array())
             }
         }
         val pcmBytes = allSamples.toByteArray()
-        val wavBytes = wrapPcmAsWav(pcmBytes, DspAudioEngine.SAMPLE_RATE, 1, 16)
+        val wavBytes = wrapPcmAsWav(pcmBytes, DspAudioEngine.SAMPLE_RATE, 2, 16)
         val safeName = project.title.lowercase().replace(Regex("[^a-z0-9]+"), "_").trim('_').ifBlank { "track" }
-        val outFile = File(exportsDir(context), "${safeName}_v${project.versionNumber}.wav")
+        val outFile = File(exportsDir(context), "${safeName}_v${project.versionNumber}_stereo.wav")
         outFile.writeBytes(wavBytes)
         return ExportArtifact(
-            format = "WAV (16-bit PCM)",
+            format = "WAV (Stereo 16-bit PCM)",
             fileName = outFile.name,
             absolutePath = outFile.absolutePath,
             sizeBytes = outFile.length(),
@@ -82,15 +85,19 @@ object AudioAndMidiExporter {
         tracks.add(tempoBytes.toByteArray())
 
         // Musical tracks
+        val activeBank = project.patternBanks.firstOrNull { it.slot == project.activePatternSlot }
         project.tracks.forEachIndexed { idx, track ->
             val channel = if (track.type.isPercussive) 9 else (idx % 9).let { if (it >= 9) 0 else it }
             data class MidiEvent(val tick: Int, val order: Int, val data: ByteArray)
             val events = mutableListOf<MidiEvent>()
             if (track.type.isPercussive) {
-                track.drumRows.forEach { row ->
-                    row.steps.forEachIndexed { step, active ->
-                        if (active) {
-                            val vel = (row.accentVelocity.getOrElse(step) { 0.8f } * 127).toInt().coerceIn(1, 127)
+                val rows = if (track.type == com.example.domain.model.TrackType.DRUMS && activeBank != null) activeBank.rows
+                else if (activeBank != null) emptyList()
+                else track.drumRows
+                rows.forEach { row ->
+                    row.normalizedDetails(project.sequencerStepCount).forEachIndexed { step, d ->
+                        if (d.active) {
+                            val vel = (d.velocity * 127).toInt().coerceIn(1, 127)
                             val start = step * ticksPerStep
                             events.add(MidiEvent(start, 1, byteArrayOf((0x90 or channel).toByte(), row.voice.midiNote.toByte(), vel.toByte())))
                             events.add(MidiEvent(start + ticksPerStep / 2, 0, byteArrayOf((0x80 or channel).toByte(), row.voice.midiNote.toByte(), 0)))

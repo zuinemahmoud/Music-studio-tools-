@@ -5,8 +5,10 @@ import com.example.domain.model.AiActivityEntry
 import com.example.domain.model.AiEngineStatus
 import com.example.domain.model.AiMemoryPreference
 import com.example.domain.model.AiRole
+import com.example.domain.model.AiRoutingMode
 import com.example.domain.model.AutopilotStep
 import com.example.domain.model.CopilotSuggestion
+import com.example.domain.model.CustomAiProvider
 import com.example.domain.model.MusicProject
 import com.example.domain.model.PlanValidationReport
 import com.example.domain.music.AlgorithmicMusicEngine
@@ -33,6 +35,7 @@ data class PlanningOutcome(
 class AiMusicDirector(
     val validator: PlanSchemaValidator = PlanSchemaValidator(),
     private val cloudAiService: CloudAiService = CloudAiService(),
+    private val customApiService: CustomApiProviderService = CustomApiProviderService(),
 ) {
 
     fun defaultAutopilotSteps(): List<AutopilotStep> = listOf(
@@ -58,7 +61,11 @@ class AiMusicDirector(
     suspend fun orchestrateFromBrief(
         brief: String,
         preferredProvider: PreferredAiProvider,
+        routingMode: AiRoutingMode = AiRoutingMode.HYBRID,
         activeLocalModelName: String?,
+        nativeLocalRuntimeActive: Boolean = false,
+        customProviders: List<CustomAiProvider> = emptyList(),
+        keyLookup: (String) -> String? = { null },
         memories: List<AiMemoryPreference>,
         seed: Long,
         randomnessPercent: Int,
@@ -67,11 +74,99 @@ class AiMusicDirector(
         onActivity: (AiActivityEntry) -> Unit,
     ): PlanningOutcome {
         val memorySummary = memories.take(6).joinToString("; ") { "${it.key}=${it.value}" }
+        val enabledCustom = customProviders.filter { it.enabled }
         var engineStatus: AiEngineStatus = AiEngineStatus.OFFLINE_MODE
         var sourceLabel = "Offline BriefParser + DSP Rules"
         var errorBanner: String? = null
 
         val rawPlanJson: String = when {
+            routingMode == AiRoutingMode.OFFLINE || preferredProvider == PreferredAiProvider.ALGORITHMIC_ONLY -> {
+                if (nativeLocalRuntimeActive && activeLocalModelName != null) {
+                    engineStatus = AiEngineStatus.LOCAL_AI_ACTIVE
+                    sourceLabel = "Local LLM ($activeLocalModelName)"
+                    onActivity(
+                        activity(
+                            AiRole.MUSIC_PLANNER,
+                            "Planning offline with $activeLocalModelName",
+                            "Native on-device inference (no network)",
+                            sourceLabel,
+                        )
+                    )
+                } else {
+                    engineStatus = AiEngineStatus.OFFLINE_MODE
+                    sourceLabel = "Deterministic Offline Engine"
+                    onActivity(
+                        activity(
+                            AiRole.MUSIC_PLANNER,
+                            "Analyzing musical brief offline",
+                            "Zero network required; deterministic rules active",
+                            sourceLabel,
+                        )
+                    )
+                }
+                validator.serializePlan(BriefParser.parseToPlan(brief))
+            }
+
+            // Try Custom OpenAI-compatible APIs first when enabled in ONLINE or HYBRID mode
+            enabledCustom.isNotEmpty() && (routingMode == AiRoutingMode.ONLINE || routingMode == AiRoutingMode.HYBRID) -> {
+                onActivity(
+                    activity(
+                        AiRole.MUSIC_PLANNER,
+                        "Calling Custom API provider (${enabledCustom.first().name})",
+                        "Routing mode: ${routingMode.label} • Failover chain: ${enabledCustom.size}",
+                        "Custom API",
+                    )
+                )
+                val customRes = customApiService.generatePlanJsonWithFailover(
+                    providers = enabledCustom,
+                    keyLookup = keyLookup,
+                    brief = brief,
+                    memorySummary = memorySummary,
+                )
+                if (customRes.ok) {
+                    engineStatus = AiEngineStatus.CLOUD_AI_ACTIVE
+                    sourceLabel = "Custom API (${customRes.providerName})"
+                    onActivity(
+                        activity(
+                            AiRole.MUSIC_PLANNER,
+                            "Received plan from ${customRes.providerName} (${customRes.latencyMs}ms)",
+                            "Passing raw output to zero-trust schema validator",
+                            sourceLabel,
+                        )
+                    )
+                    customRes.content
+                } else {
+                    val customErr = customRes.errorMessage ?: "Custom API error"
+                    onActivity(
+                        activity(
+                            AiRole.DECISION_ENGINE,
+                            "Custom API failed — attempting fallback",
+                            customErr,
+                            "Failover",
+                            isWarning = true,
+                        )
+                    )
+                    if (routingMode == AiRoutingMode.HYBRID && preferredProvider == PreferredAiProvider.CLOUD_GEMINI) {
+                        val cloudResult = cloudAiService.generatePlanJson(brief, memorySummary)
+                        if (cloudResult.isSuccess) {
+                            engineStatus = AiEngineStatus.CLOUD_AI_ACTIVE
+                            sourceLabel = "Cloud AI (Gemini fallback)"
+                            cloudResult.getOrThrow()
+                        } else {
+                            errorBanner = "Custom API ($customErr) and Cloud AI unavailable. Used deterministic offline engine."
+                            engineStatus = AiEngineStatus.AI_UNAVAILABLE
+                            sourceLabel = "Offline Fallback"
+                            validator.serializePlan(BriefParser.parseToPlan(brief))
+                        }
+                    } else {
+                        errorBanner = "Custom API unavailable: $customErr. Used deterministic offline engine."
+                        engineStatus = AiEngineStatus.AI_UNAVAILABLE
+                        sourceLabel = "Offline Fallback (after Custom API error)"
+                        validator.serializePlan(BriefParser.parseToPlan(brief))
+                    }
+                }
+            }
+
             preferredProvider == PreferredAiProvider.CLOUD_GEMINI -> {
                 onActivity(
                     activity(
@@ -103,29 +198,27 @@ class AiMusicDirector(
                     validator.serializePlan(BriefParser.parseToPlan(brief))
                 }
             }
-            activeLocalModelName != null && preferredProvider != PreferredAiProvider.ALGORITHMIC_ONLY -> {
-                engineStatus = AiEngineStatus.LOCAL_AI_ACTIVE
-                sourceLabel = "Local LLM ($activeLocalModelName) + Rules"
-                onActivity(
-                    activity(
-                        AiRole.MUSIC_PLANNER,
-                        "Planning locally with $activeLocalModelName",
-                        "Hybrid inference: structured constraint parsing on-device (offline)",
-                        sourceLabel,
-                    )
-                )
-                // Hybrid local planner: combines installed local LLM profile with deterministic constraint synthesis
-                val plan = BriefParser.parseToPlan(brief)
-                validator.serializePlan(plan)
-            }
+
             else -> {
-                engineStatus = AiEngineStatus.OFFLINE_MODE
-                sourceLabel = "Deterministic Offline Engine"
+                engineStatus = if (nativeLocalRuntimeActive && activeLocalModelName != null) {
+                    AiEngineStatus.LOCAL_AI_ACTIVE
+                } else {
+                    AiEngineStatus.OFFLINE_MODE
+                }
+                sourceLabel = if (nativeLocalRuntimeActive && activeLocalModelName != null) {
+                    "Local LLM ($activeLocalModelName)"
+                } else {
+                    "Deterministic Offline Engine"
+                }
                 onActivity(
                     activity(
                         AiRole.MUSIC_PLANNER,
                         "Analyzing musical brief offline",
-                        "Zero network required; deterministic rules active",
+                        if (activeLocalModelName != null && !nativeLocalRuntimeActive) {
+                            "Native llama.cpp runtime not bundled; deterministic rules active"
+                        } else {
+                            "Zero network required; deterministic rules active"
+                        },
                         sourceLabel,
                     )
                 )

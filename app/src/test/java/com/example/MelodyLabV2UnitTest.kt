@@ -156,4 +156,161 @@ class MelodyLabV2UnitTest {
         assertEquals(69, notes.first().midiNote)
         assertTrue(notes.first().confidence > 0.7f)
     }
+
+    @Test
+    fun `dsp engine renders true stereo pan left vs right energy difference`() {
+        val base = AlgorithmicMusicEngine.buildDefaultProject()
+        val bank = SequencerEngine.buildPresetBank("Deep House", PatternSlot.A, 16)
+        val kickLeftRows = bank.rows.map { row ->
+            if (row.voice == DrumVoice.KICK) {
+                row.copy(stepDetails = row.normalizedDetails(16).mapIndexed { i, d ->
+                    if (i == 0) d.copy(active = true, velocity = 1f, pan = -1f, probability = 100)
+                    else d.copy(active = false)
+                }, steps = List(16) { it == 0 })
+            } else row.copy(muted = true)
+        }
+        val leftProject = base.copy(
+            patternBanks = listOf(bank.copy(rows = kickLeftRows)),
+            tracks = base.tracks.map { if (it.type == com.example.domain.model.TrackType.DRUMS) it.copy(muted = false, pan = 0f, volume = 1f) else it.copy(muted = true) },
+        )
+        val engine = com.example.domain.audio.DspAudioEngine()
+        val stereoLeft = engine.renderStepStereoPcm(leftProject, 0, 2048, PatternSlot.A)
+        var energyL = 0.0
+        var energyR = 0.0
+        for (i in 0 until 2048) {
+            energyL += kotlin.math.abs(stereoLeft[i * 2].toDouble())
+            energyR += kotlin.math.abs(stereoLeft[i * 2 + 1].toDouble())
+        }
+        assertTrue("Hard-left pan should be significantly louder on L ($energyL) than R ($energyR)", energyL > energyR * 5.0)
+
+        // Now hard right
+        val kickRightRows = kickLeftRows.map { row ->
+            if (row.voice == DrumVoice.KICK) {
+                row.copy(stepDetails = row.stepDetails.mapIndexed { i, d -> if (i == 0) d.copy(pan = 1f) else d })
+            } else row
+        }
+        val rightProject = leftProject.copy(patternBanks = listOf(bank.copy(rows = kickRightRows)))
+        val stereoRight = engine.renderStepStereoPcm(rightProject, 0, 2048, PatternSlot.A)
+        var rEnergyL = 0.0
+        var rEnergyR = 0.0
+        for (i in 0 until 2048) {
+            rEnergyL += kotlin.math.abs(stereoRight[i * 2].toDouble())
+            rEnergyR += kotlin.math.abs(stereoRight[i * 2 + 1].toDouble())
+        }
+        assertTrue("Hard-right pan should be significantly louder on R ($rEnergyR) than L ($rEnergyL)", rEnergyR > rEnergyL * 5.0)
+    }
+
+    @Test
+    fun `dsp engine micro-timing shifts onset forward and probability 0 mutes hit`() {
+        val base = AlgorithmicMusicEngine.buildDefaultProject()
+        val bank = SequencerEngine.buildPresetBank("Deep House", PatternSlot.A, 16)
+        fun projectWithDetail(ms: Int, prob: Int) = base.copy(
+            patternBanks = listOf(
+                bank.copy(rows = bank.rows.map { row ->
+                    if (row.voice == DrumVoice.KICK) {
+                        row.copy(
+                            steps = List(16) { it == 0 },
+                            stepDetails = List(16) { i ->
+                                com.example.domain.model.DrumStepDetail(active = i == 0, velocity = 1f, probability = prob, microTimingMs = ms)
+                            }
+                        )
+                    } else row.copy(muted = true)
+                })
+            ),
+            tracks = base.tracks.map { if (it.type == com.example.domain.model.TrackType.DRUMS) it.copy(muted = false, volume = 1f) else it.copy(muted = true) },
+        )
+
+        val engine = com.example.domain.audio.DspAudioEngine()
+        val onTime = engine.renderStepStereoPcm(projectWithDetail(0, 100), 0, 2048, PatternSlot.A)
+        val delayed = engine.renderStepStereoPcm(projectWithDetail(20, 100), 0, 2048, PatternSlot.A)
+        val firstNonZeroOnTime = (0 until 2048).first { kotlin.math.abs(onTime[it * 2].toInt()) > 50 }
+        val firstNonZeroDelayed = (0 until 2048).first { kotlin.math.abs(delayed[it * 2].toInt()) > 50 }
+        assertTrue("20ms micro-timing should delay onset ($firstNonZeroDelayed > $firstNonZeroOnTime)", firstNonZeroDelayed > firstNonZeroOnTime + 200)
+
+        val mutedProb = engine.renderStepStereoPcm(projectWithDetail(0, 0), 0, 1024, PatternSlot.A)
+        assertTrue("Probability 0 should produce silence", mutedProb.all { it == 0.toShort() })
+    }
+
+    @Test
+    fun `audio to midi full report estimates bpm and key with sensitivity`() {
+        val sr = 16000
+        val bpm = 120
+        val stepSamples = ((60.0 / bpm) / 4.0 * sr).toInt()
+        // A minor motif (A4=69, C5=72, E5=76, D5=74)
+        val freqs = listOf(440.0, 523.25, 659.25, 587.33, 440.0, 523.25, 659.25, 440.0)
+        val pcm = ShortArray(stepSamples * freqs.size)
+        freqs.forEachIndexed { idx, f ->
+            val off = idx * stepSamples
+            for (i in 0 until stepSamples) {
+                val env = if (i < stepSamples * 0.8) 0.7 else 0.0
+                pcm[off + i] = (sin(2.0 * PI * f * i / sr) * env * 25000).toInt().toShort()
+            }
+        }
+        val report = AudioToMidiAnalyzer.analyzeFullReport(pcm, sr, fallbackBpm = 120, sensitivity = 0.6f, confidenceThreshold = 0.45f)
+        assertTrue("Expected detected notes", report.notes.isNotEmpty())
+        assertTrue("Estimated BPM should be in valid range", report.detectedBpm in 60..200)
+    }
+
+    @Test
+    fun `local model catalog has no fake hashes and strict sha256 verification works`() {
+        val models = com.example.domain.ai.LocalModelCatalog.downloadableModels()
+        assertTrue(models.isNotEmpty())
+        assertTrue(
+            "Catalog must not ship fake placeholder SHA-256 digests",
+            models.all { it.expectedSha256.isBlank() && !it.hasVerifiedOfficialSha256 },
+        )
+
+        val validDigest = "a".repeat(64)
+        assertEquals(
+            com.example.domain.ai.DigestVerificationResult.MATCH,
+            com.example.domain.ai.LocalModelManager.verifyDigestMatch(validDigest, validDigest),
+        )
+        assertEquals(
+            com.example.domain.ai.DigestVerificationResult.MISMATCH,
+            com.example.domain.ai.LocalModelManager.verifyDigestMatch("b".repeat(64), validDigest),
+        )
+        assertEquals(
+            com.example.domain.ai.DigestVerificationResult.OFFICIAL_HASH_UNAVAILABLE,
+            com.example.domain.ai.LocalModelManager.verifyDigestMatch(validDigest, ""),
+        )
+    }
+
+    @Test
+    fun `custom api enforces tls by default allowing http only for LAN hosts`() {
+        assertTrue(CustomApiProviderService.isUrlAllowed("https://api.openai.com/v1/chat/completions").first)
+        assertTrue(CustomApiProviderService.isUrlAllowed("http://192.168.1.42:11434/v1/chat/completions").first)
+        assertTrue(CustomApiProviderService.isUrlAllowed("http://127.0.0.1:1234/v1/chat/completions").first)
+        assertTrue(CustomApiProviderService.isUrlAllowed("http://localhost:8080/v1/chat/completions").first)
+        assertFalse(CustomApiProviderService.isUrlAllowed("http://api.openai.com/v1/chat/completions").first)
+        assertFalse(CustomApiProviderService.isUrlAllowed("ftp://example.com").first)
+    }
+
+    @Test
+    fun `custom api structured testConnection accepts valid plan json and rejects plain OK`() = runBlocking {
+        val validPlanJson = """{"schemaVersion":1,"title":"Health","genre":"Deep House","bpm":124,"key":"F#","scale":"MINOR","swing":0.14,"mood":"Hypnotic","chordProgression":["F#m7","Dmaj7","Bm7","C#m7"],"activeTracks":["DRUMS","MAIN_BASS","CHORDS","MAIN_MELODY"],"drumPatternKick":[0,4,8,12],"drumPatternSnare":[4,12],"drumPatternHiHat":[2,6,10,14],"drumPatternPerc":[3,11],"arrangementOrder":["INTRO","GROOVE","DROP","OUTRO"],"allowedCommands":["SET_TEMPO","SET_KEY_SCALE","UPDATE_CHORDS"]}"""
+        val mockInterceptor = Interceptor { chain ->
+            val url = chain.request().url.toString()
+            val payload = if (url.contains("valid")) {
+                """{"choices":[{"message":{"content":${com.squareup.moshi.Moshi.Builder().build().adapter(String::class.java).toJson(validPlanJson)}}}]}"""
+            } else {
+                """{"choices":[{"message":{"content":"OK"}}]}"""
+            }
+            Response.Builder()
+                .request(chain.request())
+                .protocol(Protocol.HTTP_1_1)
+                .code(200)
+                .message("OK")
+                .body(payload.toResponseBody("application/json".toMediaType()))
+                .build()
+        }
+        val svc = CustomApiProviderService(OkHttpClient.Builder().addInterceptor(mockInterceptor).build())
+        val goodProvider = CustomAiProvider("g", "Good", "https://valid.test", "/v1/chat/completions", "m1")
+        val plainProvider = CustomAiProvider("b", "Plain", "https://plain.test", "/v1/chat/completions", "m1")
+
+        val goodRes = svc.testConnection(goodProvider, "k")
+        assertTrue("Expected schema-validated pass: ${goodRes.errorMessage}", goodRes.ok && goodRes.schemaValidated)
+
+        val badRes = svc.testConnection(plainProvider, "k")
+        assertFalse("Plain 'OK' should fail structured plan validation", badRes.ok)
+    }
 }

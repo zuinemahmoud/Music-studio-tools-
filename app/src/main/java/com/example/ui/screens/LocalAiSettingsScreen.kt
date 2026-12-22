@@ -268,7 +268,7 @@ fun LocalAiSettingsScreen(
                         }
                     }
                     Text(
-                        "Connect OpenAI-compatible endpoints (OpenRouter, Groq, Ollama LAN, Together, custom). API keys are encrypted via Android Keystore (AES-256-GCM) and never stored in plaintext or Git.",
+                        "Connect OpenAI-compatible endpoints (OpenRouter, Groq, Ollama LAN, Together, custom). HTTPS enforced by default; cleartext http:// allowed ONLY for private LAN/localhost IPs. API keys are encrypted via Android Keystore (AES-256-GCM) and Test validates a structured MusicProjectPlan JSON response.",
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
@@ -360,7 +360,7 @@ fun LocalAiSettingsScreen(
                 ) {
                     Icon(Icons.Rounded.Info, contentDescription = null, tint = MaterialTheme.colorScheme.secondary, modifier = Modifier.size(18.dp))
                     Text(
-                        "Honest Runtime Status: Local GGUF downloads, Resume, SHA-256 verification, and the 1 GB hard cap are fully operational. Native C++ llama.cpp tensor inference is NOT yet bundled in this APK — verified models are staged as 'SHA-256 Verified (Native Runtime Pending)' alongside the deterministic planner.",
+                        "Honest Runtime Status: Local GGUF downloads, Resume, strict SHA-256 verification, and the 1 GB hard cap are operational. Official SHA-256 digests are NOT yet pinned in the catalog, and native C++ llama.cpp ARM64 inference is NOT bundled in this APK — activation is blocked honestly until both are present.",
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
@@ -409,7 +409,7 @@ fun LocalAiSettingsScreen(
                             color = MaterialTheme.colorScheme.surfaceContainerHigh,
                         ) {
                             Text(
-                                text = if (modelState.status == LocalModelDownloadStatus.ACTIVE) "Verified (Runtime Pending)" else modelState.deviceCompatibility,
+                                text = modelState.integrityStatusLabel,
                                 style = MaterialTheme.typography.labelSmall,
                                 modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
                             )
@@ -607,7 +607,7 @@ private fun AddCustomProviderDialog(
         text = {
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 OutlinedTextField(value = name, onValueChange = { name = it }, label = { Text("Provider Name") }, singleLine = true)
-                OutlinedTextField(value = baseUrl, onValueChange = { baseUrl = it }, label = { Text("Base URL") }, singleLine = true)
+                OutlinedTextField(value = baseUrl, onValueChange = { baseUrl = it }, label = { Text("Base URL (HTTPS, or HTTP for LAN)") }, singleLine = true)
                 OutlinedTextField(value = endpoint, onValueChange = { endpoint = it }, label = { Text("Endpoint") }, singleLine = true)
                 OutlinedTextField(value = modelId, onValueChange = { modelId = it }, label = { Text("Model ID") }, singleLine = true)
                 OutlinedTextField(

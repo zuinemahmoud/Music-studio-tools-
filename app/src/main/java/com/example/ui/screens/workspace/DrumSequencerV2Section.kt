@@ -72,6 +72,11 @@ fun DrumSequencerV2Section(
     project: MusicProject,
     isPlaying: Boolean,
     currentStep: Int,
+    activeChainSlot: PatternSlot,
+    activeArrangementLabel: String?,
+    peakLevel: Float,
+    isClipping: Boolean,
+    patternClipboardLabel: String?,
     onSetStepCount: (Int) -> Unit,
     onSelectPatternSlot: (PatternSlot) -> Unit,
     onApplyGroovePreset: (String) -> Unit,
@@ -90,6 +95,12 @@ fun DrumSequencerV2Section(
     onSaveDrumPreset: (String) -> Unit,
     onAuditionDrum: (DrumVoice) -> Unit,
     onUpdatePatternChain: (List<PatternSlot>) -> Unit,
+    onSetPatternChainEnabled: (Boolean) -> Unit,
+    onSetPatternChainRepeats: (Int) -> Unit,
+    onSetArrangementMode: (Boolean) -> Unit,
+    onSetMasterGain: (Float) -> Unit,
+    onCopySlot: () -> Unit,
+    onPasteSlot: () -> Unit,
 ) {
     val activeBank: DrumPatternBank = remember(project.patternBanks, project.activePatternSlot, project.sequencerStepCount) {
         project.patternBanks.firstOrNull { it.slot == project.activePatternSlot }
@@ -102,6 +113,11 @@ fun DrumSequencerV2Section(
     var euclideanPulses by remember { mutableIntStateOf(5) }
     var euclideanRotation by remember { mutableIntStateOf(0) }
     var presetNameInput by remember { mutableStateOf("My ${project.genre} Groove") }
+    var presetSearchQuery by remember { mutableStateOf("") }
+    val filteredPresets = remember(presetSearchQuery) {
+        if (presetSearchQuery.isBlank()) SequencerEngine.groovePresetNames
+        else SequencerEngine.groovePresetNames.filter { it.contains(presetSearchQuery.trim(), ignoreCase = true) }
+    }
 
     Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
         // Controls: 16/32/64 Steps + Pattern A/B/C/D + Actions
@@ -149,27 +165,88 @@ fun DrumSequencerV2Section(
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
                     PatternSlot.entries.forEach { slot ->
+                        val isActiveChain = isPlaying && project.patternChainEnabled && activeChainSlot == slot
                         FilterChip(
-                            selected = project.activePatternSlot == slot,
+                            selected = project.activePatternSlot == slot || isActiveChain,
                             onClick = { onSelectPatternSlot(slot) },
-                            label = { Text(slot.label) },
+                            label = { Text(if (isActiveChain) "${slot.label}*" else slot.label) },
                             modifier = Modifier.testTag("pattern_slot_${slot.label.lowercase()}"),
                         )
                     }
                     Spacer(Modifier.weight(1f))
                     Text(
-                        "Chain: ${project.patternChain.joinToString("-") { it.label }}",
+                        if (isPlaying && project.patternChainEnabled) "Playing: ${activeChainSlot.label}"
+                        else "Chain: ${project.patternChain.joinToString("-") { it.label }}",
                         style = MaterialTheme.typography.labelSmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        color = if (isPlaying && project.patternChainEnabled) MaterialTheme.colorScheme.secondary else MaterialTheme.colorScheme.onSurfaceVariant,
                     )
                 }
 
-                // Groove Presets
+                // Chain & Arrangement execution toggles + Repeats
+                Row(
+                    modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    FilterChip(
+                        selected = project.patternChainEnabled,
+                        onClick = { onSetPatternChainEnabled(!project.patternChainEnabled) },
+                        label = { Text("Chain Play") },
+                        modifier = Modifier.testTag("seq_chain_toggle"),
+                    )
+                    FilterChip(
+                        selected = project.arrangementPlaybackEnabled,
+                        onClick = { onSetArrangementMode(!project.arrangementPlaybackEnabled) },
+                        label = { Text(activeArrangementLabel ?: "Arrange Mode") },
+                        modifier = Modifier.testTag("seq_arrangement_toggle"),
+                    )
+                    if (project.patternChainEnabled) {
+                        Text("×${project.patternChainRepeats}", style = MaterialTheme.typography.labelMedium)
+                        OutlinedButton(onClick = { onSetPatternChainRepeats(if (project.patternChainRepeats >= 4) 1 else project.patternChainRepeats + 1) }) {
+                            Text("Repeats")
+                        }
+                    }
+                }
+
+                // Master Gain & Live Stereo Peak/Clipping Telemetry
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    Text("Gain ${(project.masterGain * 100).toInt()}%", style = MaterialTheme.typography.labelSmall)
+                    Slider(
+                        value = project.masterGain,
+                        onValueChange = onSetMasterGain,
+                        valueRange = 0.2f..1.6f,
+                        modifier = Modifier.weight(1f).testTag("seq_master_gain_slider"),
+                    )
+                    Surface(
+                        shape = RoundedCornerShape(8.dp),
+                        color = if (isClipping) MaterialTheme.colorScheme.errorContainer else MaterialTheme.colorScheme.surfaceContainerHigh,
+                    ) {
+                        Text(
+                            text = if (isClipping) "CLIP!" else "Pk ${(peakLevel * 100).toInt()}%",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = if (isClipping) MaterialTheme.colorScheme.onErrorContainer else MaterialTheme.colorScheme.onSurface,
+                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
+                        )
+                    }
+                }
+
+                // Groove Presets Search & Chips
+                OutlinedTextField(
+                    value = presetSearchQuery,
+                    onValueChange = { presetSearchQuery = it },
+                    label = { Text("Search groove presets") },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth().testTag("groove_preset_search"),
+                )
                 Row(
                     modifier = Modifier.horizontalScroll(rememberScrollState()),
                     horizontalArrangement = Arrangement.spacedBy(6.dp),
                 ) {
-                    SequencerEngine.groovePresetNames.forEach { preset ->
+                    filteredPresets.forEach { preset ->
                         FilterChip(
                             selected = false,
                             onClick = { onApplyGroovePreset(preset) },
@@ -179,7 +256,7 @@ fun DrumSequencerV2Section(
                     }
                 }
 
-                // Bank Actions: Humanize, Fill, Chain rotate, Save Kit
+                // Bank Actions: Humanize, Fill, Copy/Paste Slot, Chain rotate, Save Kit
                 Row(
                     modifier = Modifier.horizontalScroll(rememberScrollState()),
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -193,6 +270,18 @@ fun DrumSequencerV2Section(
                         Icon(Icons.Rounded.Bolt, contentDescription = null, modifier = Modifier.size(16.dp))
                         Spacer(Modifier.width(4.dp))
                         Text("Add Fill")
+                    }
+                    OutlinedButton(onClick = onCopySlot, modifier = Modifier.testTag("seq_copy_slot_btn")) {
+                        Icon(Icons.Rounded.ContentCopy, contentDescription = null, modifier = Modifier.size(16.dp))
+                        Spacer(Modifier.width(4.dp))
+                        Text("Copy ${project.activePatternSlot.label}")
+                    }
+                    OutlinedButton(
+                        onClick = onPasteSlot,
+                        enabled = patternClipboardLabel != null,
+                        modifier = Modifier.testTag("seq_paste_slot_btn"),
+                    ) {
+                        Text(if (patternClipboardLabel != null) "Paste" else "Paste")
                     }
                     OutlinedButton(
                         onClick = {
@@ -364,6 +453,16 @@ fun DrumSequencerV2Section(
                                     )
                                     detail.active && detail.probability < 100 -> Text(
                                         "${detail.probability}",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = MaterialTheme.colorScheme.onPrimary,
+                                    )
+                                    detail.active && kotlin.math.abs(detail.pan) > 0.25f -> Text(
+                                        if (detail.pan < 0f) "L" else "R",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = MaterialTheme.colorScheme.onPrimary,
+                                    )
+                                    detail.active && detail.microTimingMs != 0 -> Text(
+                                        if (detail.microTimingMs > 0) ">" else "<",
                                         style = MaterialTheme.typography.labelSmall,
                                         color = MaterialTheme.colorScheme.onPrimary,
                                     )

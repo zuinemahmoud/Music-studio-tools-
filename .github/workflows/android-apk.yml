@@ -29,6 +29,46 @@ jobs:
           chmod +x gradlew
           ./gradlew --version
 
+      - name: Prepare Debug Keystore for CI signing
+        id: keystore
+        env:
+          DEBUG_KEYSTORE_BASE64: ${{ secrets.DEBUG_KEYSTORE_BASE64 }}
+        run: |
+          if [ -n "$DEBUG_KEYSTORE_BASE64" ]; then
+            echo "$DEBUG_KEYSTORE_BASE64" | base64 -d > debug.keystore
+            echo "mode=secret" >> "$GITHUB_OUTPUT"
+            echo "Loaded reproducible debug.keystore from GitHub Actions Secret."
+          elif [ ! -f debug.keystore ]; then
+            keytool -genkeypair -v \
+              -keystore debug.keystore \
+              -storepass android \
+              -alias androiddebugkey \
+              -keypass android \
+              -keyalg RSA \
+              -keysize 2048 \
+              -validity 10000 \
+              -dname "CN=Android Debug,O=MelodyLabStudioCI,C=US"
+            echo "mode=ephemeral" >> "$GITHUB_OUTPUT"
+            echo "::warning::Generated ephemeral CI debug.keystore (no DEBUG_KEYSTORE_BASE64 secret set). APKs signed with different keys may not update an existing installation without uninstalling first."
+          else
+            echo "mode=existing" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Check optional Firebase configuration
+        id: firebase
+        env:
+          GOOGLE_SERVICES_JSON_BASE64: ${{ secrets.GOOGLE_SERVICES_JSON_BASE64 }}
+        run: |
+          if [ -n "$GOOGLE_SERVICES_JSON_BASE64" ]; then
+            echo "$GOOGLE_SERVICES_JSON_BASE64" | base64 -d > app/google-services.json
+            echo "status=configured_from_secret" >> "$GITHUB_OUTPUT"
+          elif [ -f app/google-services.json ]; then
+            echo "status=present" >> "$GITHUB_OUTPUT"
+          else
+            echo "status=absent" >> "$GITHUB_OUTPUT"
+            echo "::warning::app/google-services.json not found. Build proceeds cleanly; Firebase Cloud AI will report unavailability at runtime while offline DSP and custom APIs remain fully functional."
+          fi
+
       - name: Setup Gradle cache
         uses: gradle/actions/setup-gradle@v4
 
@@ -50,7 +90,7 @@ jobs:
         if: steps.build_apk.outcome == 'success'
         uses: actions/upload-artifact@v4
         with:
-          name: melody-lab-studio-v2-debug-apk
+          name: melody-lab-studio-v2.1-debug-apk
           if-no-files-found: error
           path: |
             app/build/outputs/apk/debug/app-debug.apk
@@ -72,11 +112,19 @@ jobs:
       - name: Build Summary & Final Gate
         if: always()
         run: |
-          echo "### Melody Lab Studio V2 CI Summary" >> "$GITHUB_STEP_SUMMARY"
+          echo "### Melody Lab Studio V2.1 CI Summary" >> "$GITHUB_STEP_SUMMARY"
+          echo "- Debug Keystore Mode: \`${{ steps.keystore.outputs.mode }}\`" >> "$GITHUB_STEP_SUMMARY"
+          echo "- Firebase Config: \`${{ steps.firebase.outputs.status }}\`" >> "$GITHUB_STEP_SUMMARY"
           echo "- APK Build: ${{ steps.build_apk.outcome }}" >> "$GITHUB_STEP_SUMMARY"
           echo "- APK Size (bytes): ${{ steps.build_apk.outputs.apk_size }}" >> "$GITHUB_STEP_SUMMARY"
           echo "- APK SHA-256: \`${{ steps.build_apk.outputs.apk_sha256 }}\`" >> "$GITHUB_STEP_SUMMARY"
           echo "- Unit & Robolectric Tests: ${{ steps.tests.outcome }}" >> "$GITHUB_STEP_SUMMARY"
+          if [ "${{ steps.keystore.outputs.mode }}" = "ephemeral" ]; then
+            echo "> **Note:** This APK was signed with an ephemeral CI debug key. Add \`DEBUG_KEYSTORE_BASE64\` to GitHub Secrets for reproducible in-place updates." >> "$GITHUB_STEP_SUMMARY"
+          fi
+          if [ "${{ steps.firebase.outputs.status }}" = "absent" ]; then
+            echo "> **Note:** \`app/google-services.json\` is absent; optional Firebase Cloud AI features will show unavailable while offline DSP and custom APIs work normally." >> "$GITHUB_STEP_SUMMARY"
+          fi
           if [ "${{ steps.build_apk.outcome }}" != "success" ] || [ "${{ steps.tests.outcome }}" != "success" ]; then
             exit 1
           fi

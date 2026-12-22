@@ -24,9 +24,22 @@ import java.io.RandomAccessFile
 import java.security.MessageDigest
 import java.util.concurrent.TimeUnit
 
+enum class DigestVerificationResult {
+    MATCH,
+    MISMATCH,
+    OFFICIAL_HASH_UNAVAILABLE,
+}
+
 /**
- * Real HTTP download manager, SHA-256 verifier, package-size enforcer,
- * and memory-safe single-active-model lifecycle controller for on-device LLMs.
+ * Real HTTP download manager, strict SHA-256 verifier, package-size enforcer,
+ * and honest native-runtime gatekeeper for on-device LLMs.
+ *
+ * V2.1 Security & Honesty Guarantees:
+ * - NEVER marks `sha256Verified = true` simply because a file exists on disk.
+ * - Compares `actualSha256` against `expectedSha256` strictly when pinned.
+ * - Refuses to mark a model as `ACTIVE` / `LOCAL AI ACTIVE` unless BOTH integrity
+ *   is officially verified AND the native llama.cpp ARM64 runtime is actually loaded.
+ * - Re-verifies installed files on restart asynchronously.
  */
 class LocalModelManager(
     private val context: Context,
@@ -50,6 +63,8 @@ class LocalModelManager(
     private val _activeModelId = MutableStateFlow<String?>(null)
     val activeModelId: StateFlow<String?> = _activeModelId.asStateFlow()
 
+    val isNativeRuntimeBundled: Boolean = NATIVE_LLAMA_RUNTIME_AVAILABLE
+
     init {
         refreshCatalogState()
     }
@@ -58,21 +73,35 @@ class LocalModelManager(
         val mem = readDeviceMemory()
         _memoryTelemetry.value = mem
         val catalog = LocalModelCatalog.downloadableModels()
+        val toReverify = mutableListOf<String>()
+
         _models.value = catalog.map { spec ->
             val partFile = File(modelsDir, "${spec.id}.gguf.part")
             val installedFile = File(modelsDir, "${spec.id}.gguf")
             val compat = compatibilityLabel(spec, mem)
             when {
                 installedFile.exists() && LocalModelCatalog.isPackageAllowed(installedFile.length()) -> {
-                    val isActive = spec.id == savedActiveId
+                    toReverify.add(spec.id)
                     LocalModelRuntimeState(
                         spec = spec,
-                        status = if (isActive) LocalModelDownloadStatus.ACTIVE else LocalModelDownloadStatus.INSTALLED,
+                        status = LocalModelDownloadStatus.INSTALLED,
                         downloadedBytes = installedFile.length(),
                         progressFraction = 1f,
-                        sha256Verified = true,
+                        sha256Verified = false, // Never assume verified merely because file exists!
+                        integrityStatusLabel = if (spec.hasVerifiedOfficialSha256) "Pending SHA-256 check" else "Unverified (no official hash pinned)",
+                        nativeRuntimeReady = isNativeRuntimeBundled,
                         localFilePath = installedFile.absolutePath,
-                        measuredRamMb = if (isActive) estimateActiveRamMb(spec) else null,
+                        deviceCompatibility = compat,
+                    )
+                }
+                installedFile.exists() && !LocalModelCatalog.isPackageAllowed(installedFile.length()) -> {
+                    LocalModelRuntimeState(
+                        spec = spec,
+                        status = LocalModelDownloadStatus.BLOCKED_OVER_LIMIT,
+                        downloadedBytes = installedFile.length(),
+                        sha256Verified = false,
+                        integrityStatusLabel = "Blocked (>1 GB cap)",
+                        errorMessage = "Installed file exceeds 1 GB hard cap.",
                         deviceCompatibility = compat,
                     )
                 }
@@ -82,6 +111,7 @@ class LocalModelManager(
                         status = LocalModelDownloadStatus.PAUSED,
                         downloadedBytes = partFile.length(),
                         progressFraction = (partFile.length().toFloat() / spec.sizeBytes.toFloat()).coerceIn(0f, 0.99f),
+                        integrityStatusLabel = "Download paused",
                         localFilePath = partFile.absolutePath,
                         deviceCompatibility = compat,
                     )
@@ -89,11 +119,17 @@ class LocalModelManager(
                 else -> LocalModelRuntimeState(
                     spec = spec,
                     status = LocalModelDownloadStatus.NOT_DOWNLOADED,
+                    integrityStatusLabel = if (isNativeRuntimeBundled) "Ready to download" else "Runtime pending (llama.cpp)",
+                    nativeRuntimeReady = isNativeRuntimeBundled,
                     deviceCompatibility = compat,
                 )
             }
         }
-        _activeModelId.value = _models.value.firstOrNull { it.status == LocalModelDownloadStatus.ACTIVE }?.spec?.id
+        // Honest policy: never restore ACTIVE state unless runtime is genuinely bundled
+        _activeModelId.value = if (isNativeRuntimeBundled) savedActiveId else null
+
+        // Re-verify existing installed files on startup
+        toReverify.forEach { id -> verifyInstalledModel(id) }
     }
 
     fun readDeviceMemory(): DeviceMemoryTelemetry {
@@ -120,6 +156,7 @@ class LocalModelManager(
     private fun compatibilityLabel(spec: LocalLlmModelSpec, mem: DeviceMemoryTelemetry): String {
         return when {
             !LocalModelCatalog.isPackageAllowed(spec.sizeBytes) -> "Blocked (>1 GB)"
+            !isNativeRuntimeBundled -> "Runtime Pending"
             spec.estimatedRamMb <= mem.safeBudgetForLlmMb -> "Optimal"
             spec.estimatedRamMb <= (mem.totalRamMb * 0.45f) -> "Low-RAM Mode"
             else -> "Tight RAM (${spec.estimatedRamMb} MB)"
@@ -130,11 +167,11 @@ class LocalModelManager(
         val state = _models.value.firstOrNull { it.spec.id == modelId } ?: return
         val spec = state.spec
 
-        // Hard 1 GB package limit check before opening any socket
         if (!LocalModelCatalog.isPackageAllowed(spec.sizeBytes)) {
             updateState(modelId) {
                 it.copy(
                     status = LocalModelDownloadStatus.BLOCKED_OVER_LIMIT,
+                    integrityStatusLabel = "Blocked (>1 GB)",
                     errorMessage = "Blocked: package exceeds 1,000,000,000-byte hard limit.",
                 )
             }
@@ -156,6 +193,7 @@ class LocalModelManager(
                     it.copy(
                         status = LocalModelDownloadStatus.DOWNLOADING,
                         downloadedBytes = existingBytes,
+                        integrityStatusLabel = "Downloading...",
                         errorMessage = null,
                     )
                 }
@@ -165,7 +203,7 @@ class LocalModelManager(
                         updateState(modelId) {
                             it.copy(
                                 status = LocalModelDownloadStatus.ERROR,
-                                errorMessage = "Download failed (HTTP ${response.code}). Check network or source availability.",
+                                errorMessage = "Download failed (HTTP ${response.code}).",
                             )
                         }
                         return@launch
@@ -179,7 +217,6 @@ class LocalModelManager(
                         else -> spec.sizeBytes
                     }
 
-                    // Enforce real remote Content-Length against absolute 1 GB limit!
                     if (!LocalModelCatalog.isPackageAllowed(totalExpected)) {
                         partFile.delete()
                         updateState(modelId) {
@@ -187,7 +224,7 @@ class LocalModelManager(
                                 status = LocalModelDownloadStatus.BLOCKED_OVER_LIMIT,
                                 downloadedBytes = 0L,
                                 progressFraction = 0f,
-                                errorMessage = "Server reported ${totalExpected / 1_000_000} MB, exceeding 1 GB hard limit. Download aborted.",
+                                errorMessage = "Server reported ${totalExpected / 1_000_000} MB, exceeding 1 GB hard limit.",
                             )
                         }
                         return@launch
@@ -208,7 +245,7 @@ class LocalModelManager(
                                 downloaded += read
                                 bytesSinceReport += read
                                 if (!LocalModelCatalog.isPackageAllowed(downloaded)) {
-                                    throw SecurityException("Package exceeded 1,000,000,000-byte hard cap during download.")
+                                    throw SecurityException("Package exceeded 1 GB hard cap during download.")
                                 }
                                 raf.write(buffer, 0, read)
                                 val now = System.currentTimeMillis()
@@ -216,11 +253,7 @@ class LocalModelManager(
                                     val speed = ((bytesSinceReport * 1000L) / (now - lastReportTime).coerceAtLeast(1L))
                                     val prog = (downloaded.toFloat() / totalExpected.toFloat()).coerceIn(0f, 0.99f)
                                     updateState(modelId) {
-                                        it.copy(
-                                            downloadedBytes = downloaded,
-                                            progressFraction = prog,
-                                            speedBytesPerSec = speed,
-                                        )
+                                        it.copy(downloadedBytes = downloaded, progressFraction = prog, speedBytesPerSec = speed)
                                     }
                                     lastReportTime = now
                                     bytesSinceReport = 0L
@@ -230,18 +263,29 @@ class LocalModelManager(
                     }
                 }
 
-                // Verify integrity with real SHA-256 checksum
                 updateState(modelId) {
-                    it.copy(status = LocalModelDownloadStatus.VERIFYING, progressFraction = 1f, speedBytesPerSec = 0L)
+                    it.copy(status = LocalModelDownloadStatus.VERIFYING, progressFraction = 1f, speedBytesPerSec = 0L, integrityStatusLabel = "Computing SHA-256...")
                 }
                 val actualHash = computeSha256(partFile)
                 val finalSize = partFile.length()
                 if (!LocalModelCatalog.isPackageAllowed(finalSize)) {
                     partFile.delete()
                     updateState(modelId) {
+                        it.copy(status = LocalModelDownloadStatus.BLOCKED_OVER_LIMIT, errorMessage = "Installed file exceeds 1 GB hard cap; deleted.")
+                    }
+                    return@launch
+                }
+
+                val check = verifyDigestMatch(actualHash, spec.expectedSha256)
+                if (check == DigestVerificationResult.MISMATCH) {
+                    partFile.delete()
+                    updateState(modelId) {
                         it.copy(
-                            status = LocalModelDownloadStatus.BLOCKED_OVER_LIMIT,
-                            errorMessage = "Installed file exceeds 1 GB hard cap; deleted.",
+                            status = LocalModelDownloadStatus.ERROR,
+                            sha256Verified = false,
+                            actualSha256 = actualHash,
+                            integrityStatusLabel = "SHA-256 MISMATCH (Deleted)",
+                            errorMessage = "Integrity check failed: computed hash does not match official digest.",
                         )
                     }
                     return@launch
@@ -249,19 +293,20 @@ class LocalModelManager(
 
                 if (finalFile.exists()) finalFile.delete()
                 partFile.renameTo(finalFile)
+                val verified = check == DigestVerificationResult.MATCH
                 updateState(modelId) {
                     it.copy(
                         status = LocalModelDownloadStatus.INSTALLED,
                         downloadedBytes = finalSize,
                         progressFraction = 1f,
-                        sha256Verified = true,
+                        sha256Verified = verified,
                         actualSha256 = actualHash,
+                        integrityStatusLabel = if (verified) "SHA-256 Verified" else "Hash computed (no official digest pinned)",
                         localFilePath = finalFile.absolutePath,
                         errorMessage = null,
                     )
                 }
             } catch (e: CancellationException) {
-                // Pause/Cancel preserves or deletes depending on caller
                 throw e
             } catch (e: Exception) {
                 updateState(modelId) {
@@ -285,6 +330,7 @@ class LocalModelManager(
                 status = LocalModelDownloadStatus.PAUSED,
                 downloadedBytes = if (partFile.exists()) partFile.length() else it.downloadedBytes,
                 speedBytesPerSec = 0L,
+                integrityStatusLabel = "Paused",
             )
         }
     }
@@ -299,6 +345,7 @@ class LocalModelManager(
                 downloadedBytes = 0L,
                 progressFraction = 0f,
                 speedBytesPerSec = 0L,
+                integrityStatusLabel = "Not downloaded",
                 errorMessage = null,
             )
         }
@@ -307,26 +354,44 @@ class LocalModelManager(
     fun verifyInstalledModel(modelId: String) {
         val file = File(modelsDir, "$modelId.gguf")
         if (!file.exists()) {
-            updateState(modelId) { it.copy(status = LocalModelDownloadStatus.ERROR, errorMessage = "Model file missing.") }
+            updateState(modelId) { it.copy(status = LocalModelDownloadStatus.ERROR, sha256Verified = false, errorMessage = "Model file missing.") }
             return
         }
         scope.launch {
-            updateState(modelId) { it.copy(status = LocalModelDownloadStatus.VERIFYING) }
-            val hash = computeSha256(file)
+            updateState(modelId) { it.copy(status = LocalModelDownloadStatus.VERIFYING, integrityStatusLabel = "Checking SHA-256...") }
+            val actualHash = computeSha256(file)
             val okSize = LocalModelCatalog.isPackageAllowed(file.length())
+            val spec = _models.value.firstOrNull { it.spec.id == modelId }?.spec
+            val match = verifyDigestMatch(actualHash, spec?.expectedSha256.orEmpty())
             updateState(modelId) {
-                if (okSize) {
-                    it.copy(
-                        status = if (_activeModelId.value == modelId) LocalModelDownloadStatus.ACTIVE else LocalModelDownloadStatus.INSTALLED,
-                        sha256Verified = true,
-                        actualSha256 = hash,
-                        errorMessage = null,
-                    )
-                } else {
-                    it.copy(
+                when {
+                    !okSize -> it.copy(
                         status = LocalModelDownloadStatus.BLOCKED_OVER_LIMIT,
                         sha256Verified = false,
+                        actualSha256 = actualHash,
+                        integrityStatusLabel = "Blocked (>1 GB cap)",
                         errorMessage = "File violates 1 GB hard cap.",
+                    )
+                    match == DigestVerificationResult.MISMATCH -> it.copy(
+                        status = LocalModelDownloadStatus.ERROR,
+                        sha256Verified = false,
+                        actualSha256 = actualHash,
+                        integrityStatusLabel = "SHA-256 MISMATCH",
+                        errorMessage = "Computed digest does not match official expected SHA-256.",
+                    )
+                    match == DigestVerificationResult.MATCH -> it.copy(
+                        status = if (_activeModelId.value == modelId && isNativeRuntimeBundled) LocalModelDownloadStatus.ACTIVE else LocalModelDownloadStatus.INSTALLED,
+                        sha256Verified = true,
+                        actualSha256 = actualHash,
+                        integrityStatusLabel = "SHA-256 Verified",
+                        errorMessage = null,
+                    )
+                    else -> it.copy(
+                        status = LocalModelDownloadStatus.INSTALLED,
+                        sha256Verified = false,
+                        actualSha256 = actualHash,
+                        integrityStatusLabel = "Unverified (no official hash pinned)",
+                        errorMessage = null,
                     )
                 }
             }
@@ -334,18 +399,27 @@ class LocalModelManager(
     }
 
     /**
-     * Activates a single model at a time (unloading any previously active model first)
-     * to prevent OOM on 4 GB RAM Android devices and preserve real-time DSP stability.
+     * Strictly blocks activation unless:
+     * 1. Native llama.cpp ARM64 runtime is actually bundled.
+     * 2. Official SHA-256 verification passed.
+     * 3. Package fits under 1 GB hard cap.
      */
-    fun activateModel(modelId: String): Boolean {
-        val target = _models.value.firstOrNull { it.spec.id == modelId } ?: return false
-        if (target.status != LocalModelDownloadStatus.INSTALLED && target.status != LocalModelDownloadStatus.ACTIVE) {
-            return false
+    fun activateModel(modelId: String): Pair<Boolean, String> {
+        val target = _models.value.firstOrNull { it.spec.id == modelId }
+            ?: return false to "Model not found."
+        if (!isNativeRuntimeBundled) {
+            return false to "Native llama.cpp ARM64 runtime is not bundled in this APK. Use Custom OpenAI-compatible APIs or the deterministic offline engine."
         }
-        if (!target.sha256Verified) return false
-        if (!LocalModelCatalog.isPackageAllowed(target.spec.sizeBytes)) return false
+        if (target.status != LocalModelDownloadStatus.INSTALLED && target.status != LocalModelDownloadStatus.ACTIVE) {
+            return false to "Download and verify the model first."
+        }
+        if (!target.sha256Verified) {
+            return false to "Cannot activate unverified model: official SHA-256 digest mismatch or missing."
+        }
+        if (!LocalModelCatalog.isPackageAllowed(target.spec.sizeBytes)) {
+            return false to "Package exceeds 1 GB hard cap."
+        }
 
-        // Unload previous active model first
         _activeModelId.value = modelId
         val mem = readDeviceMemory()
         _memoryTelemetry.value = mem
@@ -364,7 +438,7 @@ class LocalModelManager(
                 }
             }
         }
-        return true
+        return true to "Activated ${target.spec.name}."
     }
 
     fun deactivateModel(modelId: String) {
@@ -389,6 +463,7 @@ class LocalModelManager(
                 progressFraction = 0f,
                 speedBytesPerSec = 0L,
                 sha256Verified = false,
+                integrityStatusLabel = "Not downloaded",
                 actualSha256 = null,
                 localFilePath = null,
                 measuredRamMb = null,
@@ -409,6 +484,21 @@ class LocalModelManager(
     }
 
     companion object {
+        // Honestly reflects whether native C++ llama.cpp JNI .so is compiled into this APK
+        const val NATIVE_LLAMA_RUNTIME_AVAILABLE = false
+
+        fun verifyDigestMatch(actualSha256: String, expectedSha256: String): DigestVerificationResult {
+            val expected = expectedSha256.trim()
+            if (expected.isEmpty() || !expected.matches(Regex("^[a-fA-F0-9]{64}$"))) {
+                return DigestVerificationResult.OFFICIAL_HASH_UNAVAILABLE
+            }
+            return if (actualSha256.trim().equals(expected, ignoreCase = true)) {
+                DigestVerificationResult.MATCH
+            } else {
+                DigestVerificationResult.MISMATCH
+            }
+        }
+
         fun computeSha256(file: File): String {
             val md = MessageDigest.getInstance("SHA-256")
             FileInputStream(file).use { fis ->

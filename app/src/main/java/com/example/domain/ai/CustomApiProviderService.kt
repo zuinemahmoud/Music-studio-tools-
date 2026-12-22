@@ -44,11 +44,15 @@ data class ProviderCallResult(
     val errorMessage: String? = null,
     val httpCode: Int? = null,
     val latencyMs: Long = 0L,
+    val schemaValidated: Boolean = false,
 )
 
 /**
  * OpenAI-compatible HTTP client supporting custom providers (baseUrl, endpoint, modelId),
- * connection testing, format-mismatch protection, and automatic priority-based failover.
+ * structured MusicProjectPlan connection testing, format-mismatch protection, TLS-by-default
+ * enforcement (HTTP allowed only for explicit LAN/loopback addresses), bounded 256 KB reads,
+ * and automatic priority-based failover.
+ *
  * Uses pure-Kotlin Moshi serialization (works identically on Android & JVM unit tests).
  * API keys are resolved via a lambda from [com.example.domain.security.KeystoreSecretVault]
  * and are NEVER logged or stored inside provider metadata.
@@ -64,15 +68,71 @@ class CustomApiProviderService(
     suspend fun testConnection(
         provider: CustomAiProvider,
         apiKey: String?,
+        validator: PlanSchemaValidator = PlanSchemaValidator(),
     ): ProviderCallResult {
-        return sendChatCompletion(
+        val systemPrompt = "You are a JSON API health check for Melody Lab Studio. Return ONLY valid raw JSON matching MusicProjectPlan, no markdown."
+        val userPrompt = """Return strictly one JSON object: {"schemaVersion":1,"title":"Health Check","genre":"Deep House","bpm":124,"key":"F#","scale":"MINOR","swing":0.14,"mood":"Hypnotic","chordProgression":["F#m7","Dmaj7","Bm7","C#m7"],"activeTracks":["DRUMS","MAIN_BASS","CHORDS","MAIN_MELODY"],"drumPatternKick":[0,4,8,12],"drumPatternSnare":[4,12],"drumPatternHiHat":[2,6,10,14],"drumPatternPerc":[3,11],"arrangementOrder":["INTRO","GROOVE","DROP","OUTRO"],"allowedCommands":["SET_TEMPO","SET_KEY_SCALE","UPDATE_CHORDS"]}"""
+        val res = sendChatCompletion(
             provider = provider,
             apiKey = apiKey,
-            systemPrompt = "You are a health check endpoint.",
-            userPrompt = "Reply strictly with OK.",
-            maxTokens = 16,
+            systemPrompt = systemPrompt,
+            userPrompt = userPrompt,
+            maxTokens = 380,
+        )
+        if (!res.ok) return res
+
+        val report = validator.validateJson(res.content, provider.name)
+        return if (report.isValid && report.sanitizedPlan != null) {
+            res.copy(schemaValidated = true)
+        } else {
+            res.copy(
+                ok = false,
+                schemaValidated = false,
+                errorMessage = "Reachable (${res.latencyMs}ms) but returned invalid MusicProjectPlan JSON: ${report.errors.firstOrNull() ?: "schema mismatch"}",
+            )
+        }
+    }
+
+    suspend fun generatePlanJsonWithFailover(
+        providers: List<CustomAiProvider>,
+        keyLookup: (String) -> String?,
+        brief: String,
+        memorySummary: String,
+    ): ProviderCallResult {
+        val systemPrompt = """
+            You are the AI Music Director planner for Melody Lab Studio.
+            Output ONLY raw valid JSON (no markdown fences, no commentary) matching MusicProjectPlan:
+            schemaVersion (1), title, genre, bpm (60..200), key (C,C#,D,D#,E,F,F#,G,G#,A,A#,B),
+            scale (MINOR/MAJOR/DORIAN/PHRYGIAN), swing (0..0.35), mood,
+            chordProgression (array of 2-8 chords), activeTracks (array of TrackType names like DRUMS,MAIN_BASS,CHORDS,MAIN_MELODY,ARPEGGIATOR),
+            drumPatternKick (step indices 0..15), drumPatternSnare (0..15), drumPatternHiHat (0..15), drumPatternPerc (0..15),
+            arrangementOrder (array like INTRO,BUILD_UP,GROOVE,BREAKDOWN,DROP,OUTRO),
+            mixSidechain (0..0.9), mixReverb (0..0.8), masteringTargetLufs (-18..-6),
+            allowedCommands (subset of SET_TEMPO,SET_KEY_SCALE,UPDATE_CHORDS,REPLACE_TRACK_NOTES,REPLACE_DRUM_PATTERN,APPLY_SYNTH_PRESET,SET_ARRANGEMENT,APPLY_MIX,APPLY_MASTERING).
+            User preferences: $memorySummary
+        """.trimIndent()
+        return sendWithFailover(
+            providers = providers,
+            keyLookup = keyLookup,
+            systemPrompt = systemPrompt,
+            userPrompt = brief,
+            maxTokens = 768,
         )
     }
+
+    suspend fun generateTextWithFailover(
+        providers: List<CustomAiProvider>,
+        keyLookup: (String) -> String?,
+        systemPrompt: String,
+        userPrompt: String,
+        maxTokens: Int = 900,
+    ): ProviderCallResult = sendWithFailover(
+        providers = providers,
+        keyLookup = keyLookup,
+        systemPrompt = systemPrompt,
+        userPrompt = userPrompt,
+        maxTokens = maxTokens,
+    )
 
     suspend fun sendWithFailover(
         providers: List<CustomAiProvider>,
@@ -118,11 +178,12 @@ class CustomApiProviderService(
         maxTokens: Int = 1024,
     ): ProviderCallResult = withContext(Dispatchers.IO) {
         val url = buildEndpointUrl(provider.baseUrl, provider.endpoint)
-        if (!url.startsWith("https://") && !url.startsWith("http://")) {
+        val (allowed, policyError) = isUrlAllowed(url)
+        if (!allowed) {
             return@withContext ProviderCallResult(
                 ok = false,
                 providerName = provider.name,
-                errorMessage = "Invalid URL scheme. Use https:// (or http:// for trusted LAN testing).",
+                errorMessage = policyError ?: "URL rejected by transport security policy.",
             )
         }
 
@@ -155,7 +216,16 @@ class CustomApiProviderService(
         try {
             client.newCall(reqBuilder.build()).execute().use { resp ->
                 val elapsed = System.currentTimeMillis() - start
-                val raw = resp.body?.string().orEmpty()
+                val raw = readBoundedUtf8(resp, MAX_RESPONSE_BYTES)
+                if (raw == null) {
+                    return@withContext ProviderCallResult(
+                        ok = false,
+                        providerName = provider.name,
+                        httpCode = resp.code,
+                        latencyMs = elapsed,
+                        errorMessage = "Response exceeded ${MAX_RESPONSE_BYTES / 1024} KB safety cap.",
+                    )
+                }
                 if (!resp.isSuccessful) {
                     return@withContext ProviderCallResult(
                         ok = false,
@@ -206,5 +276,70 @@ class CustomApiProviderService(
             first.message?.content?.takeIf { it.isNotBlank() }
                 ?: first.text?.takeIf { it.isNotBlank() }
         }.getOrNull()
+    }
+
+    private fun readBoundedUtf8(resp: okhttp3.Response, maxBytes: Int): String? {
+        val body = resp.body ?: return ""
+        val declared = body.contentLength()
+        if (declared > maxBytes) return null
+        val bytes = body.byteStream().use { input ->
+            val out = java.io.ByteArrayOutputStream()
+            val buf = ByteArray(4096)
+            var total = 0
+            while (true) {
+                val n = input.read(buf)
+                if (n == -1) break
+                total += n
+                if (total > maxBytes) return null
+                out.write(buf, 0, n)
+            }
+            out.toByteArray()
+        }
+        return String(bytes, Charsets.UTF_8)
+    }
+
+    companion object {
+        const val MAX_RESPONSE_BYTES = 262_144 // 256 KB strict cap
+
+        /**
+         * Transport security guard:
+         * - Always allows https://
+         * - Allows plaintext http:// ONLY for explicit local/LAN addresses (Ollama, LM Studio, emulator).
+         */
+        fun isUrlAllowed(url: String): Pair<Boolean, String?> {
+            val lower = url.trim().lowercase()
+            if (lower.startsWith("https://")) return true to null
+            if (!lower.startsWith("http://")) {
+                return false to "Invalid URL scheme. Use https:// (or http:// only for LAN/localhost)."
+            }
+            val host = runCatching {
+                val withoutScheme = lower.removePrefix("http://")
+                val authority = withoutScheme.substringBefore("/").substringBefore("?").substringBefore("#")
+                if (authority.startsWith("[")) authority.substringAfter("[").substringBefore("]")
+                else authority.substringBefore(":")
+            }.getOrDefault("")
+
+            val isLan = host == "localhost" ||
+                host == "127.0.0.1" ||
+                host == "::1" ||
+                host.endsWith(".local") ||
+                host.startsWith("10.") ||
+                host.startsWith("192.168.") ||
+                isRfc1918ClassB(host)
+
+            return if (isLan) {
+                true to null
+            } else {
+                false to "Cleartext http:// is blocked for public hosts ($host). Use https:// or a private LAN IP."
+            }
+        }
+
+        private fun isRfc1918ClassB(host: String): Boolean {
+            val parts = host.split(".")
+            if (parts.size != 4) return false
+            val first = parts[0].toIntOrNull() ?: return false
+            val second = parts[1].toIntOrNull() ?: return false
+            return first == 172 && second in 16..31
+        }
     }
 }
