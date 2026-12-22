@@ -4,11 +4,14 @@ import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
 import android.content.Intent
+import android.graphics.BitmapFactory
+import android.net.Uri
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -70,7 +73,9 @@ import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
@@ -100,6 +105,7 @@ fun CreativeStudioScreen(
     activeLyrics: LyricsDocument?,
     savedLyrics: List<LyricsDocument>,
     activeCover: CoverDesign,
+    savedCovers: List<CoverDesign> = emptyList(),
     scriptBundle: MusicScriptBundle,
     isGeneratingCreativeAi: Boolean = false,
     onGenerateLyrics: (language: String, topic: String, emotion: String, rhymeScheme: String, verses: Int, useAi: Boolean) -> Unit,
@@ -650,6 +656,46 @@ fun CreativeStudioScreen(
                         }
                     }
                 }
+
+                if (savedCovers.isNotEmpty()) {
+                    val sortedCovers = savedCovers.sortedByDescending { it.isFavorite }
+                    item {
+                        Text("Saved Covers (${sortedCovers.size})", style = MaterialTheme.typography.titleMedium)
+                    }
+                    items(sortedCovers, key = { it.id }) { cov ->
+                        Surface(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clickable { onUpdateCover(cov) },
+                            shape = RoundedCornerShape(12.dp),
+                            color = MaterialTheme.colorScheme.surfaceContainerLow,
+                            border = BorderStroke(1.dp, if (cov.id == activeCover.id) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outlineVariant),
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(12.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                            ) {
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(cov.title.ifBlank { "Untitled Cover" }, style = MaterialTheme.typography.titleSmall)
+                                    Text(
+                                        "${cov.style.label} • ${cov.artist.ifBlank { "Melody Lab" }}",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    )
+                                }
+                                if (cov.isFavorite) {
+                                    Icon(
+                                        Icons.Rounded.Star,
+                                        contentDescription = "Favorite cover",
+                                        tint = MaterialTheme.colorScheme.secondary,
+                                        modifier = Modifier.size(18.dp),
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
             }
         }
 
@@ -659,17 +705,44 @@ fun CreativeStudioScreen(
 
 @Composable
 private fun CoverLivePreview(design: CoverDesign, modifier: Modifier = Modifier) {
+    val context = LocalContext.current
     val bgStart = remember(design.bgStartHex) { Color(runCatching { android.graphics.Color.parseColor(design.bgStartHex) }.getOrDefault(0xFF0B1020.toInt())) }
     val bgEnd = remember(design.bgEndHex) { Color(runCatching { android.graphics.Color.parseColor(design.bgEndHex) }.getOrDefault(0xFF14273E.toInt())) }
     val accent = remember(design.accentHex) { Color(runCatching { android.graphics.Color.parseColor(design.accentHex) }.getOrDefault(0xFF00E5FF.toInt())) }
     val secondary = remember(design.secondaryHex) { Color(runCatching { android.graphics.Color.parseColor(design.secondaryHex) }.getOrDefault(0xFFFFB300.toInt())) }
     val textColor = remember(design.textHex) { Color(runCatching { android.graphics.Color.parseColor(design.textHex) }.getOrDefault(0xFFFFFFFF.toInt())) }
+    val bgPhotoBitmap = remember(design.backgroundPhotoUri) {
+        design.backgroundPhotoUri?.let { uriStr ->
+            runCatching {
+                val uri = Uri.parse(uriStr)
+                val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+                context.contentResolver.openInputStream(uri)?.use { BitmapFactory.decodeStream(it, null, bounds) }
+                var sample = 1
+                while (bounds.outWidth / sample > 1024 && bounds.outHeight / sample > 1024) sample *= 2
+                val opts = BitmapFactory.Options().apply { inSampleSize = sample }
+                context.contentResolver.openInputStream(uri)?.use { BitmapFactory.decodeStream(it, null, opts)?.asImageBitmap() }
+            }.getOrNull()
+        }
+    }
 
     Box(
         modifier = modifier
             .background(Brush.linearGradient(listOf(bgStart, bgEnd)))
             .border(1.dp, textColor.copy(alpha = 0.2f), RoundedCornerShape(20.dp)),
     ) {
+        bgPhotoBitmap?.let { img ->
+            Image(
+                bitmap = img,
+                contentDescription = "Selected cover background photo",
+                contentScale = ContentScale.Crop,
+                modifier = Modifier.fillMaxSize(),
+            )
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .background(Color.Black.copy(alpha = 0.48f)),
+            )
+        }
         Canvas(modifier = Modifier.fillMaxSize()) {
             val rng = Random(design.seed)
             when (design.style) {
@@ -705,12 +778,45 @@ private fun CoverLivePreview(design: CoverDesign, modifier: Modifier = Modifier)
                     }
                     drawCircle(color = accent.copy(alpha = 0.85f), radius = size.minDimension * 0.065f, center = center)
                 }
-                else -> {
-                    for (i in 0 until 7) {
-                        val center = Offset(size.width * (0.2f + rng.nextFloat() * 0.6f), size.height * (0.2f + rng.nextFloat() * 0.55f))
-                        val radius = size.minDimension * (0.09f + rng.nextFloat() * 0.16f)
+                CoverStyle.MINIMAL_GRID -> {
+                    val step = size.width / 10f
+                    for (i in 1 until 10) {
+                        drawLine(accent.copy(alpha = 0.16f), Offset(i * step, 0f), Offset(i * step, size.height), strokeWidth = 1f)
+                        drawLine(accent.copy(alpha = 0.16f), Offset(0f, i * step), Offset(size.width, i * step), strokeWidth = 1f)
+                    }
+                    for (b in 0 until 12) {
+                        val x = size.width * (0.14f + b * 0.06f)
+                        val barH = size.height * (0.12f + rng.nextFloat() * 0.36f)
+                        drawRoundRect(
+                            color = (if (b % 3 == 0) secondary else accent).copy(alpha = 0.72f),
+                            topLeft = Offset(x, size.height * 0.62f - barH),
+                            size = androidx.compose.ui.geometry.Size(size.width * 0.032f, barH),
+                            cornerRadius = androidx.compose.ui.geometry.CornerRadius(6f, 6f),
+                        )
+                    }
+                }
+                CoverStyle.GEOMETRIC_PRISM -> {
+                    for (i in 0 until 8) {
+                        val cx = size.width * (0.22f + rng.nextFloat() * 0.56f)
+                        val cy = size.height * (0.22f + rng.nextFloat() * 0.44f)
+                        val r = size.minDimension * (0.09f + rng.nextFloat() * 0.16f)
+                        val col = if (i % 2 == 0) accent else secondary
+                        val tri = Path().apply {
+                            moveTo(cx, cy - r)
+                            lineTo(cx + r, cy + r * 0.5f)
+                            lineTo(cx - r, cy + r * 0.5f)
+                            close()
+                        }
+                        drawPath(tri, color = col.copy(alpha = 0.18f))
+                        drawPath(tri, color = col.copy(alpha = 0.75f), style = Stroke(width = 2.2f))
+                    }
+                }
+                CoverStyle.AURORA_RINGS -> {
+                    for (i in 0 until 6) {
+                        val center = Offset(size.width * (0.25f + rng.nextFloat() * 0.5f), size.height * (0.25f + rng.nextFloat() * 0.45f))
+                        val radius = size.minDimension * (0.12f + i * 0.065f)
                         drawCircle(
-                            color = (if (i % 2 == 0) accent else secondary).copy(alpha = 0.18f),
+                            color = (if (i % 2 == 0) accent else secondary).copy(alpha = 0.16f),
                             radius = radius,
                             center = center,
                         )

@@ -100,6 +100,7 @@ fun StudioWorkspaceScreen(
     activeArrangementLabel: String?,
     peakLevel: Float,
     isClipping: Boolean,
+    sidechainGainReduction: Float = 0f,
     waveform: FloatArray,
     onTogglePlay: () -> Unit,
     onUndo: () -> Unit,
@@ -145,6 +146,7 @@ fun StudioWorkspaceScreen(
     onUpdateWaveform: (TrackType, OscillatorWaveform) -> Unit,
     onUpdateCutoff: (TrackType, Float) -> Unit,
     onUpdateTrackVolume: (String, Float) -> Unit,
+    onUpdateTrackPan: (String, Float) -> Unit = { _, _ -> },
     onToggleTrackMute: (String) -> Unit,
     onToggleTrackSolo: (String) -> Unit,
     onToggleTrackLock: (String) -> Unit,
@@ -548,6 +550,23 @@ fun StudioWorkspaceScreen(
                                 onValueChange = { onUpdateTrackVolume(trk.id, it) },
                                 valueRange = 0f..1f,
                             )
+                            val panText = when {
+                                trk.pan < -0.05f -> "L ${(kotlin.math.abs(trk.pan) * 100).toInt()}"
+                                trk.pan > 0.05f -> "R ${(trk.pan * 100).toInt()}"
+                                else -> "C"
+                            }
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            ) {
+                                Text("Pan $panText", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                Slider(
+                                    value = trk.pan,
+                                    onValueChange = { onUpdateTrackPan(trk.id, it) },
+                                    valueRange = -1f..1f,
+                                    modifier = Modifier.weight(1f),
+                                )
+                            }
                         }
                     }
                 }
@@ -564,7 +583,32 @@ fun StudioWorkspaceScreen(
                             verticalArrangement = Arrangement.spacedBy(8.dp),
                         ) {
                             Text("Mastering, FX & Render", style = MaterialTheme.typography.titleMedium)
-                            Text("Sidechain: ${(project.mix.sidechainAmount * 100).toInt()}%", style = MaterialTheme.typography.labelMedium)
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                Text("Sidechain Ducking: ${(project.mix.sidechainAmount * 100).toInt()}%", style = MaterialTheme.typography.labelMedium)
+                                Text(
+                                    if (sidechainGainReduction > 0.02f) "GR -${(sidechainGainReduction * 100).toInt()}%" else "GR 0%",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = if (sidechainGainReduction > 0.02f) MaterialTheme.colorScheme.secondary else MaterialTheme.colorScheme.onSurfaceVariant,
+                                )
+                            }
+                            Box(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .height(6.dp)
+                                    .clip(RoundedCornerShape(99.dp))
+                                    .background(MaterialTheme.colorScheme.surfaceContainerHigh),
+                            ) {
+                                Box(
+                                    modifier = Modifier
+                                        .fillMaxWidth(sidechainGainReduction.coerceIn(0f, 1f))
+                                        .height(6.dp)
+                                        .background(MaterialTheme.colorScheme.secondary),
+                                )
+                            }
                             Slider(value = project.mix.sidechainAmount, onValueChange = onUpdateMixSidechain, valueRange = 0f..0.9f)
                             Text("Reverb Mix: ${(project.mix.reverbMix * 100).toInt()}%", style = MaterialTheme.typography.labelMedium)
                             Slider(value = project.mix.reverbMix, onValueChange = onUpdateMixReverb, valueRange = 0.05f..0.75f)

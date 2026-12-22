@@ -2,13 +2,16 @@ package com.example.domain.creative
 
 import android.content.Context
 import android.graphics.Bitmap
+import android.graphics.BitmapFactory
 import android.graphics.Canvas
 import android.graphics.Color
 import android.graphics.LinearGradient
 import android.graphics.Paint
 import android.graphics.Path
+import android.graphics.Rect
 import android.graphics.Shader
 import android.graphics.Typeface
+import android.net.Uri
 import com.example.domain.audio.AudioAndMidiExporter
 import com.example.domain.audio.ExportArtifact
 import com.example.domain.model.CoverDesign
@@ -177,6 +180,29 @@ object SvgCoverGenerator {
         }
         canvas.drawRect(0f, 0f, clamped.toFloat(), clamped.toFloat(), bgPaint)
 
+        // Optional user-selected background photo (zero-permission PickVisualMedia URI)
+        design.backgroundPhotoUri?.let { uriStr ->
+            runCatching {
+                val uri = Uri.parse(uriStr)
+                val opts = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+                context.contentResolver.openInputStream(uri)?.use { BitmapFactory.decodeStream(it, null, opts) }
+                val sampleSize = computeInSampleSize(opts.outWidth, opts.outHeight, clamped)
+                val decodeOpts = BitmapFactory.Options().apply { inSampleSize = sampleSize }
+                context.contentResolver.openInputStream(uri)?.use { stream ->
+                    BitmapFactory.decodeStream(stream, null, decodeOpts)?.let { photo ->
+                        val srcRect = centerCropSquareRect(photo.width, photo.height)
+                        val dstRect = Rect(0, 0, clamped, clamped)
+                        val photoPaint = Paint(Paint.FILTER_BITMAP_FLAG)
+                        canvas.drawBitmap(photo, srcRect, dstRect, photoPaint)
+                        // Subtle dark scrim so vector lines & typography remain crisp
+                        val scrim = Paint().apply { color = Color.argb(128, 8, 12, 22) }
+                        canvas.drawRect(0f, 0f, clamped.toFloat(), clamped.toFloat(), scrim)
+                        photo.recycle()
+                    }
+                }
+            }
+        }
+
         val accentColor = parseHex(design.accentHex, Color.CYAN)
         val secondColor = parseHex(design.secondaryHex, Color.YELLOW)
         val textColor = parseHex(design.textHex, Color.WHITE)
@@ -219,24 +245,57 @@ object SvgCoverGenerator {
                 artPaint.alpha = 220
                 canvas.drawCircle(500f * scale, 480f * scale, 64f * scale, artPaint)
             }
-            else -> {
+            CoverStyle.MINIMAL_GRID -> {
+                val step = 100f * scale
                 artPaint.style = Paint.Style.STROKE
-                artPaint.strokeWidth = 2.5f * scale
+                artPaint.strokeWidth = 1.2f * scale
+                artPaint.color = accentColor
+                artPaint.alpha = 42
+                for (i in 1 until 10) {
+                    val pos = i * step
+                    canvas.drawLine(pos, 0f, pos, clamped.toFloat(), artPaint)
+                    canvas.drawLine(0f, pos, clamped.toFloat(), pos, artPaint)
+                }
+                artPaint.style = Paint.Style.FILL
+                for (b in 0 until 12) {
+                    val x = (140f + b * 60f) * scale
+                    val h = (120f + rng.nextInt(380)) * scale
+                    artPaint.color = if (b % 3 == 0) secondColor else accentColor
+                    artPaint.alpha = 185
+                    canvas.drawRoundRect(x, 620f * scale - h, x + 32f * scale, 620f * scale, 6f * scale, 6f * scale, artPaint)
+                }
+            }
+            CoverStyle.AURORA_RINGS -> {
+                artPaint.style = Paint.Style.FILL
+                for (c in 0 until 6) {
+                    val r = (120f + c * 68f) * scale
+                    val cx = (360f + rng.nextInt(280)) * scale
+                    val cy = (320f + rng.nextInt(280)) * scale
+                    artPaint.color = if (c % 2 == 0) accentColor else secondColor
+                    artPaint.alpha = 36
+                    canvas.drawCircle(cx, cy, r, artPaint)
+                }
+            }
+            CoverStyle.GEOMETRIC_PRISM -> {
+                artPaint.style = Paint.Style.FILL_AND_STROKE
+                artPaint.strokeWidth = 2.2f * scale
                 for (i in 0 until 8) {
+                    val cx = (220f + rng.nextInt(560)) * scale
+                    val cy = (220f + rng.nextInt(440)) * scale
                     val r = (90f + rng.nextInt(180)) * scale
-                    val cx = (260f + rng.nextInt(480)) * scale
-                    val cy = (260f + rng.nextInt(420)) * scale
-                    artPaint.color = if (i % 2 == 0) accentColor else secondColor
-                    artPaint.alpha = 110
-                    val poly = Path()
-                    val sides = 3 + (i % 4)
-                    for (s in 0 until sides) {
-                        val ang = (2.0 * PI * s / sides) - PI / 2
-                        val vx = (cx + cos(ang) * r).toFloat()
-                        val vy = (cy + sin(ang) * r).toFloat()
-                        if (s == 0) poly.moveTo(vx, vy) else poly.lineTo(vx, vy)
+                    val col = if (i % 2 == 0) accentColor else secondColor
+                    val poly = Path().apply {
+                        moveTo(cx, cy - r)
+                        lineTo(cx + r, cy + r / 2f)
+                        lineTo(cx - r, cy + r / 2f)
+                        close()
                     }
-                    poly.close()
+                    artPaint.style = Paint.Style.FILL
+                    artPaint.color = col
+                    artPaint.alpha = 42
+                    canvas.drawPath(poly, artPaint)
+                    artPaint.style = Paint.Style.STROKE
+                    artPaint.alpha = 200
                     canvas.drawPath(poly, artPaint)
                 }
             }
@@ -290,4 +349,19 @@ object SvgCoverGenerator {
 
     private fun parseHex(hex: String, fallback: Int): Int =
         runCatching { Color.parseColor(hex) }.getOrDefault(fallback)
+
+    private fun computeInSampleSize(width: Int, height: Int, target: Int): Int {
+        var sample = 1
+        while (width / sample > target * 2 && height / sample > target * 2) {
+            sample *= 2
+        }
+        return sample.coerceAtLeast(1)
+    }
+
+    private fun centerCropSquareRect(w: Int, h: Int): Rect {
+        val side = minOf(w, h)
+        val left = (w - side) / 2
+        val top = (h - side) / 2
+        return Rect(left, top, left + side, top + side)
+    }
 }

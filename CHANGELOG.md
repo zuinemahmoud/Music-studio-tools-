@@ -1,5 +1,11 @@
 # Changelog — Melody Lab Studio
 
+## V2.2
+- **Real Synth DSP Effects**: Added per-track one-pole low-pass filter honoring `filterCutoffHz`, kick-triggered exponential sidechain ducking with live `sidechainGainReduction` telemetry, and circular stereo delay lines for Reverb & Chorus.
+- **Mixer Controls**: Added per-track stereo `Pan L/C/R` slider and a live `GR -XX%` sidechain ducking meter in `MIX_EXPORT`.
+- **Cover Designer Polish**: Composited optional `backgroundPhotoUri` with center-crop & dark scrim in both live preview and `3000×3000` PNG export; implemented distinct rendering branches for all 5 cover styles (`MINIMAL_GRID`, `AURORA_RINGS`, `GEOMETRIC_PRISM`, `ORBITAL_VINYL`, `WAVEFORM_POSTER`); added a `Saved Covers` gallery with favorites-first sorting and 1-tap reload.
+- **Tests**: Added 4 V2.2 DSP unit tests covering low-pass attenuation, kick-triggered sidechain ducking, stereo reverb/chorus tail energy, and synth track stereo pan isolation.
+
 ## V2.1
 - **CI/CD & Signing**: Fixed `:app:validateSigningDebug` failure in `.github/workflows/android-apk.yml` using `DEBUG_KEYSTORE_BASE64` secret with documented ephemeral `keytool` fallback, plus optional `GOOGLE_SERVICES_JSON_BASE64` injection.
 - **True Stereo DSP Engine**: Upgraded `DspAudioEngine` to interleaved `CHANNEL_OUT_STEREO` with equal-power pan law, exact sample-shifted `microTimingMs`, real `patternChain` progression + repeats, `arrangementPlaybackEnabled`, loop regions, `masterGain`, and live peak/clipping telemetry. Upgraded WAV export to true 2-channel stereo and MIDI export to all 13 drum voices.

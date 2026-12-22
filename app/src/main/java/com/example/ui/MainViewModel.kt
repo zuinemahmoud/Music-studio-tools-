@@ -209,6 +209,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     val waveform: StateFlow<FloatArray> = audioEngine.waveform
     val peakLevel: StateFlow<Float> = audioEngine.peakLevel
     val isClipping: StateFlow<Boolean> = audioEngine.isClipping
+    val sidechainGainReduction: StateFlow<Float> = audioEngine.sidechainGainReduction
 
     private var autopilotJob: Job? = null
 
@@ -770,6 +771,12 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     fun updateTrackVolume(trackId: String, volume: Float) {
         mutateProject(saveSnapshot = false, recordUndo = false) { p ->
             p.copy(tracks = p.tracks.map { if (it.id == trackId) it.copy(volume = volume.coerceIn(0f, 1f)) else it })
+        }
+    }
+
+    fun updateTrackPan(trackId: String, pan: Float) {
+        mutateProject(saveSnapshot = false, recordUndo = false) { p ->
+            p.copy(tracks = p.tracks.map { if (it.id == trackId) it.copy(pan = pan.coerceIn(-1f, 1f)) else it })
         }
     }
 

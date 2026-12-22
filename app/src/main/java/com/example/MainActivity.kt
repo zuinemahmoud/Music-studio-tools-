@@ -118,6 +118,7 @@ private fun MelodyLabRootApp(vm: MainViewModel) {
     val activities by vm.activities.collectAsStateWithLifecycle()
     val snapshots by vm.snapshots.collectAsStateWithLifecycle()
     val savedLyrics by vm.savedLyrics.collectAsStateWithLifecycle()
+    val savedCovers by vm.savedCovers.collectAsStateWithLifecycle()
     val customProviders by vm.customProviders.collectAsStateWithLifecycle()
     val localModels by vm.localModels.collectAsStateWithLifecycle()
     val memoryTelemetry by vm.memoryTelemetry.collectAsStateWithLifecycle()
@@ -127,6 +128,7 @@ private fun MelodyLabRootApp(vm: MainViewModel) {
     val activeArrangementLabel by vm.activeArrangementLabel.collectAsStateWithLifecycle()
     val peakLevel by vm.peakLevel.collectAsStateWithLifecycle()
     val isClipping by vm.isClipping.collectAsStateWithLifecycle()
+    val sidechainGainReduction by vm.sidechainGainReduction.collectAsStateWithLifecycle()
     val waveform by vm.waveform.collectAsStateWithLifecycle()
 
     val snackbarHostState = remember { SnackbarHostState() }
@@ -274,6 +276,7 @@ private fun MelodyLabRootApp(vm: MainViewModel) {
                                 activeArrangementLabel = activeArrangementLabel,
                                 peakLevel = peakLevel,
                                 isClipping = isClipping,
+                                sidechainGainReduction = sidechainGainReduction,
                                 waveform = waveform,
                                 onTogglePlay = vm::togglePlayback,
                                 onUndo = vm::undo,
@@ -316,6 +319,7 @@ private fun MelodyLabRootApp(vm: MainViewModel) {
                                 onUpdateWaveform = vm::updateTrackWaveform,
                                 onUpdateCutoff = vm::updateTrackCutoff,
                                 onUpdateTrackVolume = vm::updateTrackVolume,
+                                onUpdateTrackPan = vm::updateTrackPan,
                                 onToggleTrackMute = vm::toggleTrackMute,
                                 onToggleTrackSolo = vm::toggleTrackSolo,
                                 onToggleTrackLock = vm::toggleTrackLock,
@@ -336,6 +340,7 @@ private fun MelodyLabRootApp(vm: MainViewModel) {
                                 activeLyrics = uiState.activeLyrics,
                                 savedLyrics = savedLyrics,
                                 activeCover = uiState.activeCover,
+                                savedCovers = savedCovers,
                                 scriptBundle = uiState.scriptBundle,
                                 isGeneratingCreativeAi = uiState.isGeneratingCreativeAi,
                                 onGenerateLyrics = vm::generateLyrics,

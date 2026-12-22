@@ -77,6 +77,19 @@ class DspAudioEngine {
     private val _isClipping = MutableStateFlow(false)
     val isClipping: StateFlow<Boolean> = _isClipping.asStateFlow()
 
+    private val _sidechainGainReduction = MutableStateFlow(0f)
+    val sidechainGainReduction: StateFlow<Float> = _sidechainGainReduction.asStateFlow()
+
+    // Lightweight stereo delay lines for real Reverb & Chorus processing
+    private val reverbDelayL = FloatArray((SAMPLE_RATE * 0.089).toInt())
+    private val reverbDelayR = FloatArray((SAMPLE_RATE * 0.127).toInt())
+    private var reverbWriteL = 0
+    private var reverbWriteR = 0
+    private val chorusDelayL = FloatArray((SAMPLE_RATE * 0.032).toInt())
+    private val chorusDelayR = FloatArray((SAMPLE_RATE * 0.032).toInt())
+    private var chorusWriteIdx = 0
+    private var chorusPhase = 0.0
+
     private var activeProject: MusicProject? = null
 
     fun updateProject(project: MusicProject) {
@@ -89,6 +102,7 @@ class DspAudioEngine {
     fun start(project: MusicProject) {
         activeProject = project
         if (_isPlaying.value) return
+        resetFxBuffers()
         _isPlaying.value = true
         _activeChainSlot.value = if (project.patternChainEnabled && project.patternChain.isNotEmpty()) {
             project.patternChain.first()
@@ -200,10 +214,23 @@ class DspAudioEngine {
                 _currentStep.value = 0
                 _peakLevel.value = 0f
                 _isClipping.value = false
+                _sidechainGainReduction.value = 0f
                 _activeArrangementLabel.value = null
                 _waveform.value = FloatArray(64) { 0f }
+                resetFxBuffers()
             }
         }
+    }
+
+    private fun resetFxBuffers() {
+        reverbDelayL.fill(0f)
+        reverbDelayR.fill(0f)
+        reverbWriteL = 0
+        reverbWriteR = 0
+        chorusDelayL.fill(0f)
+        chorusDelayR.fill(0f)
+        chorusWriteIdx = 0
+        chorusPhase = 0.0
     }
 
     private fun resolveArrangementSection(project: MusicProject, bar: Int): ArrangementSection {
@@ -221,6 +248,7 @@ class DspAudioEngine {
         _isPlaying.value = false
         playbackJob?.cancel()
         playbackJob = null
+        resetFxBuffers()
     }
 
     fun auditionNote(midiNote: Int, waveform: OscillatorWaveform, durationMs: Int = 260, volume: Float = 0.55f) {
@@ -322,6 +350,19 @@ class DspAudioEngine {
         val melodicStep = step % melodicLoopLen
         val sectionEnergy = sectionOverride?.energy ?: 1.0f
 
+        // Detect whether Kick triggers on this step for genuine sidechain ducking
+        val kickFiresThisStep = run {
+            val drumTrack = project.tracks.firstOrNull { it.type == TrackType.DRUMS && !it.muted }
+            if (drumTrack == null) false
+            else {
+                val rows = activeBank?.rows ?: drumTrack.drumRows
+                val kickRow = rows.firstOrNull { it.voice == DrumVoice.KICK && !it.muted }
+                kickRow != null && kickRow.detailAt(step % kickRow.steps.size.coerceAtLeast(1)).active
+            }
+        }
+        val scAmount = if (kickFiresThisStep) project.mix.sidechainAmount.coerceIn(0f, 0.9f) else 0f
+        _sidechainGainReduction.value = scAmount
+
         for (track in project.tracks) {
             if (track.muted || (hasSolo && !track.solo) || track.volume <= 0.01f) continue
             if (sectionOverride != null && track.type !in sectionOverride.activeTracks) continue
@@ -379,30 +420,81 @@ class DspAudioEngine {
                         TrackType.ATMOSPHERIC_PADS -> 0.42f
                         else -> 0.58f
                     }
+                    val cutoffHz = track.preset.filterCutoffHz.coerceIn(120f, 8000f).toDouble()
+                    val lpAlpha = (1.0 - exp(-2.0 * PI * cutoffHz / SAMPLE_RATE)).coerceIn(0.015, 0.99).toFloat()
+                    val applySidechain = scAmount > 0.01f && track.type in setOf(
+                        TrackType.SUB_BASS,
+                        TrackType.MAIN_BASS,
+                        TrackType.CHORDS,
+                        TrackType.ATMOSPHERIC_PADS,
+                        TrackType.MAIN_MELODY,
+                        TrackType.ARPEGGIATOR,
+                    )
                     for (note in activeNotes) {
                         val freq = MusicTheory.midiToFrequency(note.midiNote)
                         val isTrigger = (melodicStep == note.startStep)
+                        var lpState = 0f
                         for (i in 0 until sampleCount) {
                             val t = i.toDouble() / SAMPLE_RATE
                             val attackEnv = if (isTrigger) (i / 90.0).coerceAtMost(1.0) else 1.0
                             val decayEnv = exp(-t * (if (track.type == TrackType.ATMOSPHERIC_PADS) 0.5 else 3.2))
+                            val scEnv = if (applySidechain) (1.0 - scAmount * exp(-t * 9.5)).toFloat().coerceIn(0.1f, 1f) else 1f
                             val osc = sampleOsc(track.preset.waveform, freq * t)
-                            val sample = (osc * attackEnv * decayEnv * note.velocity * note.expression * perNoteGain).toFloat()
-                            left[i] += sample * trkLeftGain
-                            right[i] += sample * trkRightGain
+                            val rawSample = (osc * attackEnv * decayEnv * note.velocity * note.expression * perNoteGain * scEnv).toFloat()
+                            // Real one-pole low-pass filter honoring Synth tab Cutoff Hz
+                            lpState += lpAlpha * (rawSample - lpState)
+                            left[i] += lpState * trkLeftGain
+                            right[i] += lpState * trkRightGain
                         }
                     }
                 }
             }
         }
 
+        // Apply stereo Chorus modulation and Feedback Reverb tail
+        val reverbMix = project.mix.reverbMix.coerceIn(0f, 0.75f)
+        val chorusDepth = project.mix.chorusDepth.coerceIn(0f, 1f)
         val out = ShortArray(sampleCount * 2)
         val masterGain = project.masterGain.coerceIn(0f, 1.5f)
         val drive = 1.0f + project.mastering.warmSaturation + project.mix.distortionDrive
         var maxAbs = 0f
         for (i in 0 until sampleCount) {
-            val preL = left[i] * drive * masterGain
-            val preR = right[i] * drive * masterGain
+            var dryL = left[i]
+            var dryR = right[i]
+
+            if (chorusDepth > 0.02f) {
+                chorusDelayL[chorusWriteIdx] = dryL
+                chorusDelayR[chorusWriteIdx] = dryR
+                chorusPhase += (2.0 * PI * 0.85) / SAMPLE_RATE
+                val modOffsetL = ((0.011 + 0.005 * sin(chorusPhase)) * SAMPLE_RATE).toInt().coerceIn(1, chorusDelayL.size - 1)
+                val modOffsetR = ((0.015 + 0.005 * cos(chorusPhase)) * SAMPLE_RATE).toInt().coerceIn(1, chorusDelayR.size - 1)
+                val readL = (chorusWriteIdx - modOffsetL + chorusDelayL.size) % chorusDelayL.size
+                val readR = (chorusWriteIdx - modOffsetR + chorusDelayR.size) % chorusDelayR.size
+                dryL = dryL * (1f - chorusDepth * 0.25f) + chorusDelayL[readL] * (chorusDepth * 0.35f)
+                dryR = dryR * (1f - chorusDepth * 0.25f) + chorusDelayR[readR] * (chorusDepth * 0.35f)
+                chorusWriteIdx = (chorusWriteIdx + 1) % chorusDelayL.size
+            }
+
+            val mixedL: Float
+            val mixedR: Float
+            if (reverbMix > 0.01f) {
+                val wetL = reverbDelayL[reverbWriteL]
+                val wetR = reverbDelayR[reverbWriteR]
+                val fb = (0.34f + reverbMix * 0.36f).coerceIn(0f, 0.72f)
+                reverbDelayL[reverbWriteL] = dryL + wetR * fb
+                reverbDelayR[reverbWriteR] = dryR + wetL * fb
+                reverbWriteL = (reverbWriteL + 1) % reverbDelayL.size
+                reverbWriteR = (reverbWriteR + 1) % reverbDelayR.size
+
+                mixedL = dryL * (1f - reverbMix * 0.32f) + wetL * (reverbMix * 0.52f)
+                mixedR = dryR * (1f - reverbMix * 0.32f) + wetR * (reverbMix * 0.52f)
+            } else {
+                mixedL = dryL
+                mixedR = dryR
+            }
+
+            val preL = mixedL * drive * masterGain
+            val preR = mixedR * drive * masterGain
             val p = max(abs(preL), abs(preR))
             if (p > maxAbs) maxAbs = p
             val limL = tanh(preL.toDouble()).toFloat()

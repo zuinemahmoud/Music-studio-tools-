@@ -170,6 +170,7 @@ class MelodyLabV2UnitTest {
             } else row.copy(muted = true)
         }
         val leftProject = base.copy(
+            mix = base.mix.copy(reverbMix = 0f, chorusDepth = 0f),
             patternBanks = listOf(bank.copy(rows = kickLeftRows)),
             tracks = base.tracks.map { if (it.type == com.example.domain.model.TrackType.DRUMS) it.copy(muted = false, pan = 0f, volume = 1f) else it.copy(muted = true) },
         )
@@ -205,6 +206,7 @@ class MelodyLabV2UnitTest {
         val base = AlgorithmicMusicEngine.buildDefaultProject()
         val bank = SequencerEngine.buildPresetBank("Deep House", PatternSlot.A, 16)
         fun projectWithDetail(ms: Int, prob: Int) = base.copy(
+            mix = base.mix.copy(reverbMix = 0f, chorusDepth = 0f),
             patternBanks = listOf(
                 bank.copy(rows = bank.rows.map { row ->
                     if (row.voice == DrumVoice.KICK) {
@@ -313,4 +315,148 @@ class MelodyLabV2UnitTest {
         val badRes = svc.testConnection(plainProvider, "k")
         assertFalse("Plain 'OK' should fail structured plan validation", badRes.ok)
     }
+
+    @Test
+    fun `dsp engine low pass filter attenuates high frequency energy at low cutoff`() {
+        val base = AlgorithmicMusicEngine.buildDefaultProject()
+        val note = com.example.domain.model.NoteEvent(midiNote = 69, startStep = 0, durationSteps = 4, velocity = 0.9f)
+        fun projectWithCutoff(cutoffHz: Float) = base.copy(
+            mix = base.mix.copy(reverbMix = 0f, chorusDepth = 0f, sidechainAmount = 0f),
+            tracks = base.tracks.map { track ->
+                if (track.type == com.example.domain.model.TrackType.MAIN_MELODY) {
+                    track.copy(
+                        muted = false,
+                        solo = true,
+                        volume = 0.9f,
+                        pan = 0f,
+                        notes = listOf(note),
+                        preset = track.preset.copy(
+                            waveform = com.example.domain.model.OscillatorWaveform.SAW,
+                            filterCutoffHz = cutoffHz,
+                        ),
+                    )
+                } else track.copy(muted = true, solo = false)
+            },
+        )
+        val darkPcm = com.example.domain.audio.DspAudioEngine().renderStepStereoPcm(projectWithCutoff(300f), 0, 2048, PatternSlot.A)
+        val brightPcm = com.example.domain.audio.DspAudioEngine().renderStepStereoPcm(projectWithCutoff(7500f), 0, 2048, PatternSlot.A)
+
+        fun meanAbsDelta(pcm: ShortArray): Double {
+            var sum = 0.0
+            for (i in 1 until 2048) {
+                sum += kotlin.math.abs(pcm[i * 2].toDouble() - pcm[(i - 1) * 2].toDouble())
+            }
+            return sum / 2047.0
+        }
+
+        val darkSlope = meanAbsDelta(darkPcm)
+        val brightSlope = meanAbsDelta(brightPcm)
+        assertTrue(
+            "Low-pass filter at 300Hz ($darkSlope) should smooth waveform significantly vs 7500Hz ($brightSlope)",
+            darkSlope < brightSlope * 0.55,
+        )
+    }
+
+    @Test
+    fun `dsp engine kick-triggered sidechain ducks melodic bass and updates gain reduction`() {
+        val base = AlgorithmicMusicEngine.buildDefaultProject()
+        val bank = SequencerEngine.buildPresetBank("Deep House", PatternSlot.A, 16)
+        // Keep Kick active with velocity 0f so sidechain triggers cleanly without drum energy masking bass
+        val silentKickRows = bank.rows.map { row ->
+            if (row.voice == DrumVoice.KICK) {
+                row.copy(
+                    muted = false,
+                    steps = List(16) { it == 0 },
+                    stepDetails = List(16) { i ->
+                        com.example.domain.model.DrumStepDetail(active = i == 0, velocity = 0f, probability = 100)
+                    },
+                )
+            } else row.copy(muted = true)
+        }
+        val bassNote = com.example.domain.model.NoteEvent(midiNote = 45, startStep = 0, durationSteps = 4, velocity = 0.95f)
+        fun projectWithSidechain(amount: Float) = base.copy(
+            patternBanks = listOf(bank.copy(rows = silentKickRows)),
+            mix = base.mix.copy(sidechainAmount = amount, reverbMix = 0f, chorusDepth = 0f),
+            tracks = base.tracks.map { track ->
+                when (track.type) {
+                    com.example.domain.model.TrackType.DRUMS -> track.copy(muted = false, solo = false, volume = 1f)
+                    com.example.domain.model.TrackType.MAIN_BASS -> track.copy(
+                        muted = false,
+                        solo = false,
+                        volume = 0.95f,
+                        pan = 0f,
+                        notes = listOf(bassNote),
+                        preset = track.preset.copy(filterCutoffHz = 4000f),
+                    )
+                    else -> track.copy(muted = true, solo = false)
+                }
+            },
+        )
+        val dryEngine = com.example.domain.audio.DspAudioEngine()
+        val dryBass = dryEngine.renderStepStereoPcm(projectWithSidechain(0f), 0, 1024, PatternSlot.A)
+        assertEquals(0f, dryEngine.sidechainGainReduction.value, 0.001f)
+
+        val duckedEngine = com.example.domain.audio.DspAudioEngine()
+        val duckedBass = duckedEngine.renderStepStereoPcm(projectWithSidechain(0.85f), 0, 1024, PatternSlot.A)
+        assertEquals(0.85f, duckedEngine.sidechainGainReduction.value, 0.001f)
+
+        val dryEnergy = (0 until 1024).sumOf { kotlin.math.abs(dryBass[it * 2].toDouble()) }
+        val duckedEnergy = (0 until 1024).sumOf { kotlin.math.abs(duckedBass[it * 2].toDouble()) }
+        assertTrue(
+            "Sidechain 0.85 should duck early bass energy ($duckedEnergy) well below un-ducked ($dryEnergy)",
+            duckedEnergy < dryEnergy * 0.45,
+        )
+    }
+
+    @Test
+    fun `dsp engine stereo reverb and chorus generate delayed stereo tail energy`() {
+        val base = AlgorithmicMusicEngine.buildDefaultProject()
+        val hitNote = com.example.domain.model.NoteEvent(midiNote = 69, startStep = 0, durationSteps = 1, velocity = 1.0f)
+        fun projectWithFx(reverb: Float, chorus: Float) = base.copy(
+            mix = base.mix.copy(reverbMix = reverb, chorusDepth = chorus, sidechainAmount = 0f),
+            tracks = base.tracks.map { track ->
+                if (track.type == com.example.domain.model.TrackType.MAIN_MELODY) {
+                    track.copy(muted = false, solo = true, volume = 0.9f, pan = 0f, notes = listOf(hitNote))
+                } else track.copy(muted = true, solo = false)
+            },
+        )
+        val dryEngine = com.example.domain.audio.DspAudioEngine()
+        val dryProject = projectWithFx(0f, 0f)
+        dryEngine.renderStepStereoPcm(dryProject, 0, 3072, PatternSlot.A)
+        val dryTail = dryEngine.renderStepStereoPcm(dryProject, 1, 3072, PatternSlot.A)
+        val dryTailEnergy = dryTail.sumOf { kotlin.math.abs(it.toDouble()) }
+        assertEquals(0.0, dryTailEnergy, 0.001)
+
+        val wetEngine = com.example.domain.audio.DspAudioEngine()
+        val wetProject = projectWithFx(0.7f, 0.8f)
+        wetEngine.renderStepStereoPcm(wetProject, 0, 3072, PatternSlot.A)
+        val wetTail = wetEngine.renderStepStereoPcm(wetProject, 1, 3072, PatternSlot.A)
+        val wetTailEnergy = wetTail.sumOf { kotlin.math.abs(it.toDouble()) }
+        assertTrue("Reverb + chorus should create audible tail energy on next step (got $wetTailEnergy)", wetTailEnergy > 10000.0)
+    }
+
+    @Test
+    fun `dsp engine synth track pan isolates left and right channels`() {
+        val base = AlgorithmicMusicEngine.buildDefaultProject()
+        val note = com.example.domain.model.NoteEvent(midiNote = 64, startStep = 0, durationSteps = 4, velocity = 0.9f)
+        fun projectWithPan(pan: Float) = base.copy(
+            mix = base.mix.copy(reverbMix = 0f, chorusDepth = 0f, sidechainAmount = 0f),
+            tracks = base.tracks.map { track ->
+                if (track.type == com.example.domain.model.TrackType.MAIN_MELODY) {
+                    track.copy(muted = false, solo = true, volume = 0.9f, pan = pan, notes = listOf(note))
+                } else track.copy(muted = true, solo = false)
+            },
+        )
+        val leftPcm = com.example.domain.audio.DspAudioEngine().renderStepStereoPcm(projectWithPan(-1f), 0, 1024, PatternSlot.A)
+        val rightPcm = com.example.domain.audio.DspAudioEngine().renderStepStereoPcm(projectWithPan(1f), 0, 1024, PatternSlot.A)
+
+        val leftL = (0 until 1024).sumOf { kotlin.math.abs(leftPcm[it * 2].toDouble()) }
+        val leftR = (0 until 1024).sumOf { kotlin.math.abs(leftPcm[it * 2 + 1].toDouble()) }
+        val rightL = (0 until 1024).sumOf { kotlin.math.abs(rightPcm[it * 2].toDouble()) }
+        val rightR = (0 until 1024).sumOf { kotlin.math.abs(rightPcm[it * 2 + 1].toDouble()) }
+
+        assertTrue("Synth pan -1 should strongly favor L ($leftL) over R ($leftR)", leftL > leftR * 10.0)
+        assertTrue("Synth pan +1 should strongly favor R ($rightR) over L ($rightL)", rightR > rightL * 10.0)
+    }
 }
+
