@@ -1,0 +1,286 @@
+package com.example.domain.model
+
+import com.squareup.moshi.JsonClass
+
+enum class MusicalKey(val displayName: String, val semitoneOffset: Int) {
+    C("C", 0),
+    C_SHARP("C#", 1),
+    D("D", 2),
+    D_SHARP("D#", 3),
+    E("E", 4),
+    F("F", 5),
+    F_SHARP("F#", 6),
+    G("G", 7),
+    G_SHARP("G#", 8),
+    A("A", 9),
+    A_SHARP("A#", 10),
+    B("B", 11);
+
+    companion object {
+        fun parse(raw: String): MusicalKey? {
+            val norm = raw.trim().uppercase()
+                .replace("♯", "#")
+                .replace("♭", "B")
+                .replace("MIN", "")
+                .replace("MAJ", "")
+                .replace("MINOR", "")
+                .replace("MAJOR", "")
+                .trim()
+            return when (norm) {
+                "C" -> C
+                "C#", "DB" -> C_SHARP
+                "D" -> D
+                "D#", "EB" -> D_SHARP
+                "E", "FB" -> E
+                "F", "E#" -> F
+                "F#", "GB" -> F_SHARP
+                "G" -> G
+                "G#", "AB" -> G_SHARP
+                "A" -> A
+                "A#", "BB" -> A_SHARP
+                "B", "CB" -> B
+                else -> entries.firstOrNull { it.name == norm || it.displayName.equals(norm, true) }
+            }
+        }
+    }
+}
+
+enum class MusicalScale(val displayName: String, val intervals: List<Int>) {
+    MINOR("Minor", listOf(0, 2, 3, 5, 7, 8, 10)),
+    MAJOR("Major", listOf(0, 2, 4, 5, 7, 9, 11)),
+    DORIAN("Dorian", listOf(0, 2, 3, 5, 7, 9, 10)),
+    PHRYGIAN("Phrygian", listOf(0, 1, 3, 5, 7, 8, 10)),
+    HARMONIC_MINOR("Harmonic Minor", listOf(0, 2, 3, 5, 7, 8, 11)),
+    PENTATONIC_MINOR("Minor Pentatonic", listOf(0, 3, 5, 7, 10));
+
+    companion object {
+        fun parse(raw: String): MusicalScale? {
+            val norm = raw.trim().uppercase().replace("-", "_").replace(" ", "_")
+            return when {
+                norm in listOf("MINOR", "MIN", "NATURAL_MINOR", "AEOLIAN") -> MINOR
+                norm in listOf("MAJOR", "MAJ", "IONIAN") -> MAJOR
+                norm == "DORIAN" -> DORIAN
+                norm == "PHRYGIAN" -> PHRYGIAN
+                norm in listOf("HARMONIC_MINOR", "HARM_MIN") -> HARMONIC_MINOR
+                norm in listOf("PENTATONIC_MINOR", "MINOR_PENTATONIC", "PENTATONIC") -> PENTATONIC_MINOR
+                else -> entries.firstOrNull { it.name == norm }
+            }
+        }
+    }
+}
+
+enum class OscillatorWaveform(val label: String) {
+    SINE("Sine"),
+    TRIANGLE("Tri"),
+    SAW("Saw"),
+    SQUARE("Square"),
+}
+
+enum class TrackType(
+    val displayName: String,
+    val shortName: String,
+    val defaultWaveform: OscillatorWaveform,
+    val defaultOctave: Int,
+    val isPercussive: Boolean = false,
+) {
+    DRUMS("Drums", "DRM", OscillatorWaveform.SINE, 2, isPercussive = true),
+    PERCUSSIONS("Percussions", "PRC", OscillatorWaveform.TRIANGLE, 3, isPercussive = true),
+    SUB_BASS("Sub Bass", "SUB", OscillatorWaveform.SINE, 1),
+    MAIN_BASS("Main Bass", "BAS", OscillatorWaveform.SAW, 2),
+    CHORDS("Chords", "CHD", OscillatorWaveform.TRIANGLE, 3),
+    MAIN_MELODY("Main Melody", "MLD", OscillatorWaveform.SAW, 4),
+    ARPEGGIATOR("Arpeggiator", "ARP", OscillatorWaveform.SQUARE, 4),
+    ATMOSPHERIC_PADS("Atmospheric Pads", "PAD", OscillatorWaveform.SINE, 4),
+    FX("FX & Risers", "FX", OscillatorWaveform.TRIANGLE, 5);
+
+    companion object {
+        fun parse(raw: String): TrackType? {
+            val norm = raw.trim().uppercase().replace(" ", "_").replace("-", "_")
+            return entries.firstOrNull {
+                it.name == norm || it.displayName.uppercase().replace(" ", "_") == norm
+            }
+        }
+    }
+}
+
+enum class DrumVoice(val label: String, val midiNote: Int) {
+    KICK("Kick", 36),
+    SNARE("Snare", 38),
+    HI_HAT("Hi-Hat", 42),
+    PERC("Perc", 46),
+}
+
+enum class SectionType(val label: String, val defaultBars: Int, val defaultEnergy: Float) {
+    INTRO("Intro", 8, 0.28f),
+    GROOVE_INTRO("Groove Intro", 8, 0.45f),
+    MAIN("Main Section", 16, 0.72f),
+    BUILD_UP("Build-up", 8, 0.85f),
+    DROP("Drop", 16, 1.0f),
+    BREAKDOWN("Breakdown", 8, 0.38f),
+    SECOND_DROP("Second Drop", 16, 0.96f),
+    OUTRO("Outro", 8, 0.22f),
+}
+
+@JsonClass(generateAdapter = true)
+data class SynthPreset(
+    val id: String,
+    val name: String,
+    val waveform: OscillatorWaveform,
+    val attackMs: Int,
+    val decayMs: Int,
+    val sustain: Float,
+    val releaseMs: Int,
+    val filterCutoffHz: Float,
+    val resonance: Float,
+    val detuneCents: Float = 0f,
+)
+
+@JsonClass(generateAdapter = true)
+data class NoteEvent(
+    val midiNote: Int,
+    val startStep: Int,
+    val durationSteps: Int,
+    val velocity: Float = 0.8f,
+)
+
+@JsonClass(generateAdapter = true)
+data class ChordEvent(
+    val symbol: String,
+    val degree: Int,
+    val startBar: Int,
+    val durationBars: Int,
+    val midiNotes: List<Int>,
+)
+
+@JsonClass(generateAdapter = true)
+data class DrumPatternRow(
+    val voice: DrumVoice,
+    val steps: List<Boolean>, // 16 steps
+    val accentVelocity: List<Float>,
+)
+
+@JsonClass(generateAdapter = true)
+data class TrackModel(
+    val id: String,
+    val type: TrackType,
+    val name: String,
+    val preset: SynthPreset,
+    val volume: Float = 0.78f,
+    val pan: Float = 0f,
+    val muted: Boolean = false,
+    val solo: Boolean = false,
+    val locked: Boolean = false,
+    val reverbSend: Float = 0.2f,
+    val delaySend: Float = 0.1f,
+    val notes: List<NoteEvent> = emptyList(),
+    val drumRows: List<DrumPatternRow> = emptyList(),
+    val samplePack: String = "Internal Analog DSP",
+)
+
+@JsonClass(generateAdapter = true)
+data class ArrangementSection(
+    val id: String,
+    val type: SectionType,
+    val label: String,
+    val bars: Int,
+    val energy: Float,
+    val activeTracks: List<TrackType>,
+    val filterSweep: Boolean = false,
+)
+
+@JsonClass(generateAdapter = true)
+data class MixSettings(
+    val stereoWidth: Float = 0.65f,
+    val lowCutHz: Float = 28f,
+    val reverbMix: Float = 0.24f,
+    val delayFeedback: Float = 0.30f,
+    val sidechainAmount: Float = 0.45f,
+    val notes: String = "Clean headroom at -6 dBFS prior to mastering",
+)
+
+@JsonClass(generateAdapter = true)
+data class MasteringSettings(
+    val targetLufs: Float = -11.5f,
+    val limiterCeilingDb: Float = -0.3f,
+    val warmSaturation: Float = 0.18f,
+    val compressorRatio: Float = 2.5f,
+    val presetName: String = "Club Transparent",
+)
+
+@JsonClass(generateAdapter = true)
+data class MusicProject(
+    val id: String,
+    val schemaVersion: Int = CURRENT_SCHEMA_VERSION,
+    val title: String,
+    val genre: String,
+    val promptBrief: String,
+    val bpm: Int,
+    val rootKey: MusicalKey,
+    val scale: MusicalScale,
+    val swing: Float = 0.08f,
+    val randomSeed: Long = 42L,
+    val chords: List<ChordEvent>,
+    val tracks: List<TrackModel>,
+    val arrangement: List<ArrangementSection>,
+    val mix: MixSettings = MixSettings(),
+    val mastering: MasteringSettings = MasteringSettings(),
+    val script: String = "",
+    val versionNumber: Int = 1,
+    val updatedAtMs: Long = System.currentTimeMillis(),
+) {
+    companion object {
+        const val CURRENT_SCHEMA_VERSION = 1
+        const val MIN_BPM = 60
+        const val MAX_BPM = 200
+    }
+
+    val totalBars: Int get() = arrangement.sumOf { it.bars }
+
+    val durationSeconds: Int
+        get() = ((totalBars * 4.0) / bpm.coerceAtLeast(1) * 60.0).toInt()
+}
+
+@JsonClass(generateAdapter = true)
+data class ProjectSnapshot(
+    val id: String,
+    val projectId: String,
+    val versionNumber: Int,
+    val label: String,
+    val reason: String,
+    val sourceMode: String,
+    val timestampMs: Long,
+    val project: MusicProject,
+)
+
+/**
+ * Versioned, typed orchestration contract produced by Local LLM, optional Cloud AI,
+ * or the deterministic Music Planner. Always passes through [com.example.domain.ai.PlanSchemaValidator]
+ * before touching any DSP or sequencer module.
+ */
+@JsonClass(generateAdapter = true)
+data class MusicProjectPlan(
+    val schemaVersion: Int = MusicProject.CURRENT_SCHEMA_VERSION,
+    val title: String,
+    val genre: String,
+    val bpm: Int,
+    val key: String,
+    val scale: String,
+    val swing: Float = 0.08f,
+    val mood: String = "Hypnotic",
+    val chordProgression: List<String>,
+    val activeTracks: List<String>,
+    val drumPatternKick: List<Int>,
+    val drumPatternSnare: List<Int>,
+    val drumPatternHiHat: List<Int>,
+    val drumPatternPerc: List<Int> = emptyList(),
+    val bassDensity: Float = 0.6f,
+    val melodyDensity: Float = 0.55f,
+    val arpEnabled: Boolean = true,
+    val instrumentNotes: Map<String, String> = emptyMap(),
+    val arrangementOrder: List<String>,
+    val mixSidechain: Float = 0.45f,
+    val mixReverb: Float = 0.25f,
+    val masteringTargetLufs: Float = -11.5f,
+    val creativeRationale: String = "",
+    val allowedCommands: List<String> = emptyList(),
+)

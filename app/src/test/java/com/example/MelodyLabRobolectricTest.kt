@@ -1,0 +1,97 @@
+package com.example
+
+import android.content.Context
+import androidx.room.Room
+import androidx.test.core.app.ApplicationProvider
+import com.example.data.db.MelodyLabDatabase
+import com.example.data.db.StudioRepository
+import com.example.data.preferences.StudioPreferences
+import com.example.domain.audio.AudioAndMidiExporter
+import com.example.domain.audio.DspAudioEngine
+import com.example.domain.model.AiMemoryPreference
+import com.example.domain.music.AlgorithmicMusicEngine
+import com.example.ui.theme.AccentPalette
+import com.example.ui.theme.ThemeMode
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.runBlocking
+import org.junit.After
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertTrue
+import org.junit.Before
+import org.junit.Test
+import org.junit.runner.RunWith
+import org.robolectric.RobolectricTestRunner
+import org.robolectric.annotation.Config
+
+@RunWith(RobolectricTestRunner::class)
+@Config(sdk = [36])
+class MelodyLabRobolectricTest {
+    private lateinit var context: Context
+    private lateinit var db: MelodyLabDatabase
+    private lateinit var repo: StudioRepository
+
+    @Before
+    fun setup() {
+        context = ApplicationProvider.getApplicationContext()
+        db = Room.inMemoryDatabaseBuilder(context, MelodyLabDatabase::class.java)
+            .allowMainThreadQueries()
+            .build()
+        repo = StudioRepository(db.dao())
+    }
+
+    @After
+    fun teardown() {
+        db.close()
+    }
+
+    @Test
+    fun `app name matches Melody Lab Studio`() {
+        assertEquals("Melody Lab Studio", context.getString(R.string.app_name))
+    }
+
+    @Test
+    fun `room saves and restores project snapshots offline`() = runBlocking {
+        val project = AlgorithmicMusicEngine.buildDefaultProject(seed = 42L)
+        repo.saveProject(project)
+        repo.saveSnapshot(project, "Initial v1", "Baseline", "Offline Engine")
+
+        val storedProjects = repo.projectsFlow.first()
+        assertEquals(1, storedProjects.size)
+        assertEquals("Midnight Electronic Journey", storedProjects.first().title)
+
+        val snaps = repo.observeSnapshots(project.id).first()
+        assertEquals(1, snaps.size)
+        assertEquals("Initial v1", snaps.first().label)
+    }
+
+    @Test
+    fun `ai memory supports local add and delete`() = runBlocking {
+        val pref = AiMemoryPreference("mem_test", "Tempo", "Favorite BPM", "124")
+        repo.upsertMemory(pref)
+        assertEquals(1, repo.memoriesFlow.first().size)
+        repo.deleteMemory("mem_test")
+        assertTrue(repo.memoriesFlow.first().isEmpty())
+    }
+
+    @Test
+    fun `datastore persists theme mode and accent palette`() = runBlocking {
+        val prefs = StudioPreferences(context)
+        prefs.setThemeMode(ThemeMode.LIGHT)
+        prefs.setAccentPalette(AccentPalette.AMBER)
+        val loaded = prefs.prefsFlow.first()
+        assertEquals(ThemeMode.LIGHT, loaded.themeMode)
+        assertEquals(AccentPalette.AMBER, loaded.accentPalette)
+    }
+
+    @Test
+    fun `midi and wav exporters write valid files inside private storage`() {
+        val project = AlgorithmicMusicEngine.buildDefaultProject()
+        val midi = AudioAndMidiExporter.exportMidi(context, project)
+        val engine = DspAudioEngine()
+        val wav = AudioAndMidiExporter.exportWavLoop(context, project, engine, loops = 1)
+        assertTrue(midi.sizeBytes > 64L)
+        assertTrue(wav.sizeBytes > 1000L)
+        assertEquals(64, midi.sha256.length)
+        assertEquals(64, wav.sha256.length)
+    }
+}
