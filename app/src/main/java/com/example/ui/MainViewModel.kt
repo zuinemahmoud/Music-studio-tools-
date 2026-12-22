@@ -10,29 +10,49 @@ import com.example.data.preferences.PreferredAiProvider
 import com.example.data.preferences.StudioPreferences
 import com.example.data.preferences.StudioPrefsState
 import com.example.domain.ai.AiMusicDirector
+import com.example.domain.ai.BriefParser
+import com.example.domain.ai.CustomApiProviderService
 import com.example.domain.ai.LocalModelManager
 import com.example.domain.ai.MusicDirectorCommand
 import com.example.domain.audio.AudioAndMidiExporter
+import com.example.domain.audio.AudioToMidiAnalyzer
 import com.example.domain.audio.DspAudioEngine
 import com.example.domain.audio.ExportArtifact
+import com.example.domain.creative.LyricsGenerator
+import com.example.domain.creative.MusicScriptGenerator
+import com.example.domain.creative.SvgCoverGenerator
 import com.example.domain.model.AiActivityEntry
 import com.example.domain.model.AiEngineStatus
 import com.example.domain.model.AiMemoryPreference
 import com.example.domain.model.AiRole
+import com.example.domain.model.AiRoutingMode
 import com.example.domain.model.AutopilotStep
 import com.example.domain.model.AutopilotStepStatus
 import com.example.domain.model.CopilotSuggestion
+import com.example.domain.model.CoverDesign
+import com.example.domain.model.CustomAiProvider
 import com.example.domain.model.DeviceMemoryTelemetry
+import com.example.domain.model.DrumPatternBank
+import com.example.domain.model.DrumPatternRow
+import com.example.domain.model.DrumStepDetail
 import com.example.domain.model.DrumVoice
 import com.example.domain.model.IntelligenceMode
 import com.example.domain.model.LocalModelRuntimeState
+import com.example.domain.model.LyricsDocument
 import com.example.domain.model.MusicProject
+import com.example.domain.model.MusicScriptBundle
+import com.example.domain.model.NoteEvent
 import com.example.domain.model.OscillatorWaveform
+import com.example.domain.model.PatternSlot
 import com.example.domain.model.PlanValidationReport
 import com.example.domain.model.ProjectSnapshot
 import com.example.domain.model.RandomCreativeConfig
 import com.example.domain.model.TrackType
+import com.example.domain.model.TranscribedMidiNote
 import com.example.domain.music.AlgorithmicMusicEngine
+import com.example.domain.music.MusicTheory
+import com.example.domain.music.SequencerEngine
+import com.example.domain.security.KeystoreSecretVault
 import com.example.ui.theme.AccentPalette
 import com.example.ui.theme.ThemeMode
 import kotlinx.coroutines.CancellationException
@@ -49,7 +69,10 @@ import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import java.util.ArrayDeque
 import java.util.UUID
+import kotlin.math.PI
+import kotlin.math.sin
 
 data class StudioUiState(
     val currentProject: MusicProject = AlgorithmicMusicEngine.buildDefaultProject(),
@@ -67,6 +90,21 @@ data class StudioUiState(
     val lastExport: ExportArtifact? = null,
     val bannerMessage: String? = null,
     val isErrorBanner: Boolean = false,
+    // V2 Studio state
+    val canUndo: Boolean = false,
+    val canRedo: Boolean = false,
+    val activeLyrics: LyricsDocument? = null,
+    val activeCover: CoverDesign = CoverDesign(
+        id = "cov_default",
+        projectId = "proj_default",
+        title = "Midnight Pulse",
+        subtitle = "Deep House • 124 BPM",
+        artist = "Melody Lab",
+        album = "Studio Session 01",
+    ),
+    val scriptBundle: MusicScriptBundle = MusicScriptGenerator.buildBundle(AlgorithmicMusicEngine.buildDefaultProject()),
+    val transcribedNotes: List<TranscribedMidiNote> = emptyList(),
+    val providerTestStatus: String? = null,
 )
 
 @OptIn(ExperimentalCoroutinesApi::class)
@@ -77,10 +115,27 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     private val director = AiMusicDirector()
     val modelManager = LocalModelManager(context)
     val audioEngine = DspAudioEngine()
+    val secretVault = KeystoreSecretVault(context)
+    private val customApiService = CustomApiProviderService()
 
+    private val undoStack = ArrayDeque<MusicProject>()
+    private val redoStack = ArrayDeque<MusicProject>()
+    private val maxUndoDepth = 25
+
+    private val defaultProject = AlgorithmicMusicEngine.buildDefaultProject()
     private val _uiState = MutableStateFlow(
         StudioUiState(
+            currentProject = defaultProject,
             autopilotSteps = director.defaultAutopilotSteps(),
+            activeCover = CoverDesign(
+                id = "cov_${defaultProject.id}",
+                projectId = defaultProject.id,
+                title = defaultProject.title,
+                subtitle = "${defaultProject.genre} • ${defaultProject.bpm} BPM • ${defaultProject.rootKey.displayName} ${defaultProject.scale.displayName}",
+                artist = "Melody Lab",
+                album = "V2 Session",
+            ),
+            scriptBundle = MusicScriptGenerator.buildBundle(defaultProject),
         )
     )
     val uiState: StateFlow<StudioUiState> = _uiState.asStateFlow()
@@ -109,6 +164,24 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         initialValue = emptyList(),
     )
 
+    val savedLyrics: StateFlow<List<LyricsDocument>> = repository.lyricsFlow.stateIn(
+        scope = viewModelScope,
+        started = SharingStarted.WhileSubscribed(5000),
+        initialValue = emptyList(),
+    )
+
+    val savedCovers: StateFlow<List<CoverDesign>> = repository.coversFlow.stateIn(
+        scope = viewModelScope,
+        started = SharingStarted.WhileSubscribed(5000),
+        initialValue = emptyList(),
+    )
+
+    val customProviders: StateFlow<List<CustomAiProvider>> = repository.providersFlow.stateIn(
+        scope = viewModelScope,
+        started = SharingStarted.WhileSubscribed(5000),
+        initialValue = emptyList(),
+    )
+
     private val _activeProjectId = MutableStateFlow(_uiState.value.currentProject.id)
     val snapshots: StateFlow<List<ProjectSnapshot>> = _activeProjectId
         .flatMapLatest { id -> repository.observeSnapshots(id) }
@@ -129,40 +202,47 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     init {
         viewModelScope.launch {
             val initialProject = _uiState.value.currentProject
-            val plan = com.example.domain.ai.BriefParser.parseToPlan(initialProject.promptBrief)
+            val plan = BriefParser.parseToPlan(initialProject.promptBrief)
             val report = director.validator.validatePlanObject(plan, "Initial Studio Boot")
             val cmds = report.sanitizedPlan?.let { MusicDirectorCommand.compileFromValidatedPlan(it) }.orEmpty()
+            val seedLyrics = LyricsGenerator.generate(
+                projectId = initialProject.id,
+                title = initialProject.title,
+                language = "Français",
+                topic = "la lumière nocturne",
+                emotion = "Hypnotic",
+                genre = initialProject.genre,
+                rhymeScheme = "AABB",
+                bpm = initialProject.bpm,
+                complexity = "Balanced",
+                seed = 42L,
+            )
             _uiState.update {
                 it.copy(
                     copilotSuggestions = director.generateCopilotSuggestions(initialProject),
                     lastValidationReport = report,
                     compiledCommands = cmds,
                     rawPlanJsonEditor = report.rawJsonPreview,
+                    activeLyrics = seedLyrics,
+                    scriptBundle = MusicScriptGenerator.buildBundle(initialProject),
                 )
             }
             repository.saveProject(initialProject)
-            repository.saveSnapshot(initialProject, "v1 Baseline", "Initial Midnight Electronic Journey", "Offline Engine")
+            repository.saveSnapshot(initialProject, "v2 Baseline", "Initial Melody Lab V2 Session", "Offline Engine")
             repository.logActivity(
                 AiActivityEntry(
                     id = "boot_${UUID.randomUUID().toString().take(6)}",
                     timestampMs = System.currentTimeMillis(),
                     role = AiRole.DECISION_ENGINE,
-                    title = "AI Music Director ready (Offline-First)",
-                    detail = "Schema validator armed • 9-track DSP synth ready",
+                    title = "AI Music Director V2 ready (Offline-First)",
+                    detail = "13-voice 16/32/64-step sequencer • Schema validator • Creative Studio armed",
                     sourceLabel = "System",
                 )
             )
-            // Seed default local musical memory once if empty
             if (memories.value.isEmpty()) {
-                repository.upsertMemory(
-                    AiMemoryPreference("mem_style", "Style", "Preferred Genre", "Deep House")
-                )
-                repository.upsertMemory(
-                    AiMemoryPreference("mem_bpm", "Tempo", "Target BPM", "124 BPM")
-                )
-                repository.upsertMemory(
-                    AiMemoryPreference("mem_key", "Harmony", "Favorite Key", "F# Minor")
-                )
+                repository.upsertMemory(AiMemoryPreference("mem_style", "Style", "Preferred Genre", "Deep House"))
+                repository.upsertMemory(AiMemoryPreference("mem_bpm", "Tempo", "Target BPM", "124 BPM"))
+                repository.upsertMemory(AiMemoryPreference("mem_key", "Harmony", "Favorite Key", "F# Minor"))
             }
         }
         viewModelScope.launch {
@@ -177,10 +257,64 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     private fun computeAiStatus(p: StudioPrefsState): AiEngineStatus {
         val activeLocal = modelManager.models.value.firstOrNull { it.spec.id == p.activeLocalModelId }
         return when {
+            p.routingMode == AiRoutingMode.OFFLINE -> AiEngineStatus.OFFLINE_MODE
             p.preferredProvider == PreferredAiProvider.CLOUD_GEMINI -> AiEngineStatus.CLOUD_AI_ACTIVE
             activeLocal != null && p.preferredProvider != PreferredAiProvider.ALGORITHMIC_ONLY -> AiEngineStatus.LOCAL_AI_ACTIVE
             else -> AiEngineStatus.OFFLINE_MODE
         }
+    }
+
+    fun showBanner(message: String, isError: Boolean = false) {
+        _uiState.update { it.copy(bannerMessage = message, isErrorBanner = isError) }
+    }
+
+    fun dismissBanner() {
+        _uiState.update { it.copy(bannerMessage = null, isErrorBanner = false) }
+    }
+
+    // --- Undo / Redo ---
+    private fun pushUndo(snapshot: MusicProject) {
+        if (undoStack.size >= maxUndoDepth) undoStack.removeFirst()
+        undoStack.addLast(snapshot)
+        redoStack.clear()
+    }
+
+    fun undo() {
+        if (undoStack.isEmpty()) return
+        val current = _uiState.value.currentProject
+        redoStack.addLast(current)
+        val prev = undoStack.removeLast()
+        audioEngine.updateProject(prev)
+        _uiState.update {
+            it.copy(
+                currentProject = prev,
+                canUndo = undoStack.isNotEmpty(),
+                canRedo = redoStack.isNotEmpty(),
+                scriptBundle = MusicScriptGenerator.buildBundle(prev),
+                bannerMessage = "Undid last edit.",
+                isErrorBanner = false,
+            )
+        }
+        viewModelScope.launch { repository.saveProject(prev) }
+    }
+
+    fun redo() {
+        if (redoStack.isEmpty()) return
+        val current = _uiState.value.currentProject
+        undoStack.addLast(current)
+        val next = redoStack.removeLast()
+        audioEngine.updateProject(next)
+        _uiState.update {
+            it.copy(
+                currentProject = next,
+                canUndo = undoStack.isNotEmpty(),
+                canRedo = redoStack.isNotEmpty(),
+                scriptBundle = MusicScriptGenerator.buildBundle(next),
+                bannerMessage = "Redid edit.",
+                isErrorBanner = false,
+            )
+        }
+        viewModelScope.launch { repository.saveProject(next) }
     }
 
     // --- Transport & DSP Audio ---
@@ -193,42 +327,235 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         audioEngine.auditionNote(midiNote, waveform)
     }
 
+    fun auditionDrum(voice: DrumVoice, gain: Float = 0.85f) {
+        audioEngine.auditionDrum(voice, gain)
+    }
+
     fun updateBpm(bpm: Int) {
         val safe = bpm.coerceIn(MusicProject.MIN_BPM, MusicProject.MAX_BPM)
-        mutateProject(saveSnapshot = false) { p ->
-            p.copy(bpm = safe, script = AlgorithmicMusicEngine.generateMusicScript(p.copy(bpm = safe)))
+        mutateProject(saveSnapshot = false, recordUndo = false) { p ->
+            val updated = p.copy(bpm = safe)
+            updated.copy(script = AlgorithmicMusicEngine.generateMusicScript(updated))
         }
+    }
+
+    // --- V2 Advanced Drum Sequencer (16/32/64 steps, Pattern A/B/C/D, 13 voices) ---
+    private fun ensureBank(project: MusicProject, slot: PatternSlot = project.activePatternSlot): DrumPatternBank {
+        val existing = project.patternBanks.firstOrNull { it.slot == slot }
+        if (existing != null && existing.rows.size == DrumVoice.entries.size) {
+            return if (existing.stepCount == project.sequencerStepCount) existing
+            else existing.copy(
+                stepCount = project.sequencerStepCount,
+                rows = existing.rows.map { SequencerEngine.resizeRow(it, project.sequencerStepCount) },
+            )
+        }
+        // Fallback: build from groove preset seeded with existing drum track rows
+        val presetName = when (slot) {
+            PatternSlot.B -> "UK Garage 2-Step"
+            PatternSlot.C -> "Afro House"
+            PatternSlot.D -> "Breakbeat"
+            else -> "Deep House"
+        }
+        val base = SequencerEngine.buildPresetBank(presetName, slot, project.sequencerStepCount)
+        if (slot == PatternSlot.A) {
+            val legacyByVoice = project.tracks.filter { it.type.isPercussive }.flatMap { it.drumRows }.associateBy { it.voice }
+            val merged = base.rows.map { row ->
+                legacyByVoice[row.voice]?.let { SequencerEngine.resizeRow(it, project.sequencerStepCount) } ?: row
+            }
+            return base.copy(rows = merged)
+        }
+        return base
+    }
+
+    private fun commitBankUpdate(project: MusicProject, updatedBank: DrumPatternBank): MusicProject {
+        val others = project.patternBanks.filterNot { it.slot == updatedBank.slot }
+        val nextBanks = (others + updatedBank).sortedBy { it.slot.ordinal }
+        val syncTracks = project.tracks.map { trk ->
+            when (trk.type) {
+                TrackType.DRUMS -> trk.copy(drumRows = updatedBank.rows.filter { it.voice.group in listOf("Core", "Hats", "Cymbals", "Toms") })
+                TrackType.PERCUSSIONS -> trk.copy(drumRows = updatedBank.rows.filter { it.voice.group == "Perc" })
+                else -> trk
+            }
+        }
+        return project.copy(
+            sequencerStepCount = updatedBank.stepCount,
+            patternBanks = nextBanks,
+            tracks = syncTracks,
+        )
+    }
+
+    fun setSequencerStepCount(stepCount: Int) {
+        val safe = SequencerEngine.sanitizeStepCount(stepCount)
+        mutateProject(saveSnapshot = false) { p ->
+            val currentBank = ensureBank(p)
+            val resizedBanks = PatternSlot.entries.map { slot ->
+                val b = p.patternBanks.firstOrNull { it.slot == slot } ?: ensureBank(p, slot)
+                b.copy(
+                    stepCount = safe,
+                    rows = b.rows.map { SequencerEngine.resizeRow(it, safe) },
+                )
+            }
+            val updatedActive = resizedBanks.first { it.slot == currentBank.slot }
+            commitBankUpdate(p.copy(sequencerStepCount = safe, patternBanks = resizedBanks), updatedActive)
+        }
+        showBanner("Sequencer resized to $safe steps.")
+    }
+
+    fun selectPatternSlot(slot: PatternSlot) {
+        mutateProject(saveSnapshot = false, recordUndo = false) { p ->
+            val target = ensureBank(p, slot)
+            commitBankUpdate(p.copy(activePatternSlot = slot), target)
+        }
+    }
+
+    fun applyGroovePreset(presetName: String) {
+        mutateProject(saveSnapshot = true) { p ->
+            val bank = SequencerEngine.buildPresetBank(presetName, p.activePatternSlot, p.sequencerStepCount)
+            commitBankUpdate(p, bank)
+        }
+        showBanner("Loaded '$presetName' groove into Pattern ${uiState.value.currentProject.activePatternSlot.label}.")
     }
 
     fun toggleDrumStep(voice: DrumVoice, stepIndex: Int) {
         mutateProject(saveSnapshot = false) { p ->
-            val updatedTracks = p.tracks.map { t ->
-                if (!t.type.isPercussive) t
-                else t.copy(
-                    drumRows = t.drumRows.map { row ->
-                        if (row.voice != voice) row
-                        else {
-                            val nextSteps = row.steps.toMutableList()
-                            if (stepIndex in nextSteps.indices) nextSteps[stepIndex] = !nextSteps[stepIndex]
-                            row.copy(steps = nextSteps)
-                        }
+            val bank = ensureBank(p)
+            val nextRows = bank.rows.map { row ->
+                if (row.voice != voice || row.locked) row
+                else {
+                    val details = row.normalizedDetails(bank.stepCount).toMutableList()
+                    if (stepIndex in details.indices) {
+                        val cur = details[stepIndex]
+                        details[stepIndex] = cur.copy(active = !cur.active)
                     }
-                )
+                    row.copy(
+                        steps = details.map { it.active },
+                        accentVelocity = details.map { it.velocity },
+                        stepDetails = details,
+                    )
+                }
             }
-            p.copy(tracks = updatedTracks)
+            commitBankUpdate(p, bank.copy(rows = nextRows))
         }
     }
 
-    fun togglePianoRollNote(trackType: TrackType, midiNote: Int, step: Int) {
+    fun updateStepDetail(voice: DrumVoice, stepIndex: Int, detail: DrumStepDetail) {
+        mutateProject(saveSnapshot = false, recordUndo = false) { p ->
+            val bank = ensureBank(p)
+            val nextRows = bank.rows.map { row ->
+                if (row.voice != voice || row.locked) row
+                else {
+                    val details = row.normalizedDetails(bank.stepCount).toMutableList()
+                    if (stepIndex in details.indices) details[stepIndex] = detail
+                    row.copy(
+                        steps = details.map { it.active },
+                        accentVelocity = details.map { it.velocity },
+                        stepDetails = details,
+                    )
+                }
+            }
+            commitBankUpdate(p, bank.copy(rows = nextRows))
+        }
+    }
+
+    private fun transformDrumRow(voice: DrumVoice, fn: (DrumPatternRow) -> DrumPatternRow) {
+        mutateProject(saveSnapshot = false) { p ->
+            val bank = ensureBank(p)
+            val nextRows = bank.rows.map { row ->
+                if (row.voice == voice && !row.locked) fn(row) else row
+            }
+            commitBankUpdate(p, bank.copy(rows = nextRows))
+        }
+    }
+
+    fun applyEuclidean(voice: DrumVoice, pulses: Int, rotation: Int = 0) {
+        transformDrumRow(voice) { SequencerEngine.applyEuclidean(it, pulses, rotation) }
+    }
+
+    fun reverseDrumRow(voice: DrumVoice) {
+        transformDrumRow(voice) { SequencerEngine.reverseRow(it) }
+    }
+
+    fun shiftDrumRow(voice: DrumVoice, delta: Int) {
+        transformDrumRow(voice) { SequencerEngine.shiftRow(it, delta) }
+    }
+
+    fun duplicateFirstBar(voice: DrumVoice) {
+        transformDrumRow(voice) { SequencerEngine.duplicateFirstBar(it) }
+    }
+
+    fun clearDrumRow(voice: DrumVoice) {
+        val steps = _uiState.value.currentProject.sequencerStepCount
+        transformDrumRow(voice) { SequencerEngine.buildEmptyRow(voice, steps) }
+    }
+
+    fun toggleDrumRowMute(voice: DrumVoice) {
+        mutateProject(saveSnapshot = false, recordUndo = false) { p ->
+            val bank = ensureBank(p)
+            commitBankUpdate(p, bank.copy(rows = bank.rows.map { if (it.voice == voice) it.copy(muted = !it.muted) else it }))
+        }
+    }
+
+    fun toggleDrumRowSolo(voice: DrumVoice) {
+        mutateProject(saveSnapshot = false, recordUndo = false) { p ->
+            val bank = ensureBank(p)
+            commitBankUpdate(p, bank.copy(rows = bank.rows.map { if (it.voice == voice) it.copy(solo = !it.solo) else it }))
+        }
+    }
+
+    fun toggleDrumRowLock(voice: DrumVoice) {
+        mutateProject(saveSnapshot = false, recordUndo = false) { p ->
+            val bank = ensureBank(p)
+            commitBankUpdate(p, bank.copy(rows = bank.rows.map { if (it.voice == voice) it.copy(locked = !it.locked) else it }))
+        }
+    }
+
+    fun humanizeBank() {
+        val seed = System.currentTimeMillis()
+        mutateProject(saveSnapshot = false) { p ->
+            val bank = ensureBank(p)
+            val amt = p.humanizeAmount.coerceIn(0.15f, 0.8f)
+            val nextRows = bank.rows.mapIndexed { idx, row ->
+                if (row.locked) row else SequencerEngine.humanizeRow(row, amt, seed + idx)
+            }
+            commitBankUpdate(p.copy(humanizeAmount = amt), bank.copy(rows = nextRows))
+        }
+        showBanner("Applied groove humanization (velocity & micro-timing).")
+    }
+
+    fun applyFillToBank() {
+        mutateProject(saveSnapshot = false) { p ->
+            val filled = SequencerEngine.applyFillToLastBeat(ensureBank(p))
+            commitBankUpdate(p, filled)
+        }
+        showBanner("Added snare/tom fill roll on final beat.")
+    }
+
+    fun saveCurrentDrumPreset(name: String) {
+        val clean = name.trim().ifBlank { "Custom ${uiState.value.currentProject.genre} Kit" }
+        val p = _uiState.value.currentProject
+        val bank = ensureBank(p)
+        viewModelScope.launch {
+            repository.saveDrumPreset(clean, p.genre, bank)
+            showBanner("Saved drum preset '$clean'.")
+        }
+    }
+
+    fun updatePatternChain(chain: List<PatternSlot>) {
+        if (chain.isEmpty()) return
+        mutateProject(saveSnapshot = false, recordUndo = false) { p -> p.copy(patternChain = chain) }
+    }
+
+    // --- V2 Piano Roll & Audio-to-MIDI (Monophonic) ---
+    fun togglePianoRollNote(trackType: TrackType, midiNote: Int, step: Int, durationSteps: Int = 2) {
         mutateProject(saveSnapshot = false) { p ->
             val updatedTracks = p.tracks.map { t ->
                 if (t.type != trackType) t
                 else {
-                    val existing = t.notes.firstOrNull { it.midiNote == midiNote && it.startStep == step }
+                    val existing = t.notes.firstOrNull { it.midiNote == midiNote && step in it.startStep until (it.startStep + it.durationSteps) }
                     val nextNotes = if (existing != null) {
                         t.notes.filterNot { it == existing }
                     } else {
-                        t.notes + com.example.domain.model.NoteEvent(midiNote, step, 2, 0.82f)
+                        t.notes + NoteEvent(midiNote, step, durationSteps.coerceIn(1, 8), 0.82f)
                     }
                     t.copy(notes = nextNotes)
                 }
@@ -243,26 +570,98 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         )
     }
 
+    fun updateNoteVelocityAtStep(trackType: TrackType, step: Int, velocity: Float) {
+        val v = velocity.coerceIn(0.15f, 1f)
+        mutateProject(saveSnapshot = false, recordUndo = false) { p ->
+            p.copy(
+                tracks = p.tracks.map { t ->
+                    if (t.type != trackType) t
+                    else t.copy(
+                        notes = t.notes.map { n ->
+                            if (n.startStep == step) n.copy(velocity = v) else n
+                        }
+                    )
+                }
+            )
+        }
+    }
+
+    fun analyzeDemoMonophonicAudioToMidi() {
+        val p = _uiState.value.currentProject
+        viewModelScope.launch {
+            val detected = withContext(Dispatchers.Default) {
+                val sr = 16000
+                val bpm = p.bpm
+                val stepSec = (60.0 / bpm) / 4.0
+                val stepSamples = (sr * stepSec).toInt()
+                val scaleNotes = MusicTheory.scaleNotes(p.rootKey, p.scale, 4)
+                val motif = listOf(0, 0, 2, 3, 4, 4, 2, 1, 0, 0, 5, 4, 3, 2, 0, 0)
+                val pcm = ShortArray(stepSamples * 16)
+                for (s in 0 until 16) {
+                    val midi = scaleNotes[motif[s] % scaleNotes.size]
+                    val freq = MusicTheory.midiToFrequency(midi)
+                    val offset = s * stepSamples
+                    for (i in 0 until stepSamples) {
+                        val env = if (i < stepSamples * 0.85) 0.65 else 0.0
+                        pcm[offset + i] = (sin(2.0 * PI * freq * i / sr) * env * 28000).toInt().toShort()
+                    }
+                }
+                AudioToMidiAnalyzer.analyzeMonophonicPcm(pcm, sr, bpm, p.rootKey, p.scale)
+            }
+            _uiState.update {
+                it.copy(
+                    transcribedNotes = detected,
+                    bannerMessage = "Analyzed monophonic phrase: ${detected.size} notes detected (autocorrelation).",
+                    isErrorBanner = false,
+                )
+            }
+        }
+    }
+
+    fun sendTranscribedNotesToMelody() {
+        val notes = _uiState.value.transcribedNotes
+        if (notes.isEmpty()) return
+        mutateProject(saveSnapshot = true) { p ->
+            p.copy(
+                tracks = p.tracks.map { t ->
+                    if (t.type != TrackType.MAIN_MELODY) t
+                    else t.copy(
+                        notes = notes.map {
+                            NoteEvent(
+                                midiNote = it.midiNote,
+                                startStep = it.startStep,
+                                durationSteps = it.durationSteps,
+                                velocity = (0.65f + it.confidence * 0.3f).coerceIn(0.4f, 1f),
+                            )
+                        }
+                    )
+                }
+            )
+        }
+        showBanner("Imported ${notes.size} transcribed notes into Main Melody.")
+    }
+
+    // --- Mixer / Synth / Mastering ---
     fun updateTrackVolume(trackId: String, volume: Float) {
-        mutateProject(saveSnapshot = false) { p ->
+        mutateProject(saveSnapshot = false, recordUndo = false) { p ->
             p.copy(tracks = p.tracks.map { if (it.id == trackId) it.copy(volume = volume.coerceIn(0f, 1f)) else it })
         }
     }
 
     fun toggleTrackMute(trackId: String) {
-        mutateProject(saveSnapshot = false) { p ->
+        mutateProject(saveSnapshot = false, recordUndo = false) { p ->
             p.copy(tracks = p.tracks.map { if (it.id == trackId) it.copy(muted = !it.muted) else it })
         }
     }
 
     fun toggleTrackSolo(trackId: String) {
-        mutateProject(saveSnapshot = false) { p ->
+        mutateProject(saveSnapshot = false, recordUndo = false) { p ->
             p.copy(tracks = p.tracks.map { if (it.id == trackId) it.copy(solo = !it.solo) else it })
         }
     }
 
     fun toggleTrackLock(trackId: String) {
-        mutateProject(saveSnapshot = false) { p ->
+        mutateProject(saveSnapshot = false, recordUndo = false) { p ->
             p.copy(tracks = p.tracks.map { if (it.id == trackId) it.copy(locked = !it.locked) else it })
         }
     }
@@ -278,7 +677,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun updateTrackCutoff(trackType: TrackType, cutoffHz: Float) {
-        mutateProject(saveSnapshot = false) { p ->
+        mutateProject(saveSnapshot = false, recordUndo = false) { p ->
             p.copy(
                 tracks = p.tracks.map {
                     if (it.type == trackType) it.copy(preset = it.preset.copy(filterCutoffHz = cutoffHz.coerceIn(120f, 8000f))) else it
@@ -288,15 +687,188 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun updateMixSidechain(value: Float) {
-        mutateProject(saveSnapshot = false) { p -> p.copy(mix = p.mix.copy(sidechainAmount = value.coerceIn(0f, 0.9f))) }
+        mutateProject(saveSnapshot = false, recordUndo = false) { p -> p.copy(mix = p.mix.copy(sidechainAmount = value.coerceIn(0f, 0.9f))) }
     }
 
     fun updateMixReverb(value: Float) {
-        mutateProject(saveSnapshot = false) { p -> p.copy(mix = p.mix.copy(reverbMix = value.coerceIn(0.05f, 0.75f))) }
+        mutateProject(saveSnapshot = false, recordUndo = false) { p -> p.copy(mix = p.mix.copy(reverbMix = value.coerceIn(0.05f, 0.75f))) }
+    }
+
+    fun updateMixChorus(value: Float) {
+        mutateProject(saveSnapshot = false, recordUndo = false) { p -> p.copy(mix = p.mix.copy(chorusDepth = value.coerceIn(0f, 1f))) }
+    }
+
+    fun updateMixDistortion(value: Float) {
+        mutateProject(saveSnapshot = false, recordUndo = false) { p -> p.copy(mix = p.mix.copy(distortionDrive = value.coerceIn(0f, 1f))) }
     }
 
     fun updateMasteringTargetLufs(value: Float) {
-        mutateProject(saveSnapshot = false) { p -> p.copy(mastering = p.mastering.copy(targetLufs = value.coerceIn(-18f, -7f))) }
+        mutateProject(saveSnapshot = false, recordUndo = false) { p -> p.copy(mastering = p.mastering.copy(targetLufs = value.coerceIn(-18f, -7f))) }
+    }
+
+    // --- Creative Studio: Lyrics, Multi-Format Scripts, Vector SVG Cover ---
+    fun generateLyrics(language: String, topic: String, emotion: String, rhymeScheme: String, verses: Int) {
+        val p = _uiState.value.currentProject
+        val doc = LyricsGenerator.generate(
+            projectId = p.id,
+            title = p.title,
+            language = language,
+            topic = topic,
+            emotion = emotion,
+            genre = p.genre,
+            rhymeScheme = rhymeScheme,
+            bpm = p.bpm,
+            complexity = "Balanced",
+            verseCount = verses,
+            seed = System.currentTimeMillis(),
+        )
+        _uiState.update { it.copy(activeLyrics = doc, bannerMessage = "Generated original $language lyrics.", isErrorBanner = false) }
+    }
+
+    fun regenerateLyricsSection(sectionId: String) {
+        val cur = _uiState.value.activeLyrics ?: return
+        val updated = LyricsGenerator.regenerateSection(cur, sectionId, System.currentTimeMillis())
+        _uiState.update { it.copy(activeLyrics = updated, bannerMessage = "Regenerated lyrics section.", isErrorBanner = false) }
+    }
+
+    fun updateLyricsLine(sectionId: String, lineIndex: Int, newText: String) {
+        val cur = _uiState.value.activeLyrics ?: return
+        val nextSections = cur.sections.map { sec ->
+            if (sec.id != sectionId) sec
+            else sec.copy(
+                lines = sec.lines.mapIndexed { idx, line -> if (idx == lineIndex) newText else line }
+            )
+        }
+        _uiState.update { it.copy(activeLyrics = cur.copy(sections = nextSections, updatedAtMs = System.currentTimeMillis())) }
+    }
+
+    fun saveActiveLyrics() {
+        val cur = _uiState.value.activeLyrics ?: return
+        viewModelScope.launch {
+            repository.saveLyrics(cur)
+            showBanner("Saved lyrics '${cur.title}' to Room database.")
+        }
+    }
+
+    fun selectSavedLyrics(doc: LyricsDocument) {
+        _uiState.update { it.copy(activeLyrics = doc, bannerMessage = "Loaded '${doc.title}' (${doc.language}).", isErrorBanner = false) }
+    }
+
+    fun rebuildScriptBundle(subGenre: String, mood: String, negativePrompt: String) {
+        val p = _uiState.value.currentProject
+        val bundle = MusicScriptGenerator.buildBundle(
+            project = p,
+            subGenre = subGenre,
+            mood = mood,
+            negativePrompt = negativePrompt,
+            validator = director.validator,
+        )
+        _uiState.update { it.copy(scriptBundle = bundle, bannerMessage = "Rebuilt validated script bundle.", isErrorBanner = false) }
+    }
+
+    fun updateCover(design: CoverDesign) {
+        val withSvg = design.copy(svgMarkup = SvgCoverGenerator.generateSvg(design), updatedAtMs = System.currentTimeMillis())
+        _uiState.update { it.copy(activeCover = withSvg) }
+        viewModelScope.launch { repository.saveCover(withSvg) }
+    }
+
+    fun exportCoverSvg() {
+        val cover = _uiState.value.activeCover
+        viewModelScope.launch {
+            val artifact = withContext(Dispatchers.IO) { SvgCoverGenerator.exportSvgFile(context, cover) }
+            _uiState.update {
+                it.copy(
+                    lastExport = artifact,
+                    bannerMessage = "Exported SVG cover: ${artifact.fileName} (${artifact.sizeBytes} B).",
+                    isErrorBanner = false,
+                )
+            }
+        }
+    }
+
+    fun exportCoverPng(sizePx: Int = 3000) {
+        val cover = _uiState.value.activeCover
+        viewModelScope.launch {
+            val result = withContext(Dispatchers.IO) {
+                runCatching { SvgCoverGenerator.exportPngFile(context, cover, sizePx) }
+            }
+            result.onSuccess { artifact ->
+                _uiState.update {
+                    it.copy(
+                        lastExport = artifact,
+                        bannerMessage = "Exported PNG ${sizePx}×${sizePx}: ${artifact.fileName} (${artifact.sizeBytes / 1024} KB).",
+                        isErrorBanner = false,
+                    )
+                }
+            }.onFailure { err ->
+                showBanner("PNG export error: ${err.localizedMessage}", isError = true)
+            }
+        }
+    }
+
+    // --- Custom OpenAI-Compatible API Providers & Keystore Vault ---
+    fun setRoutingMode(mode: AiRoutingMode) = viewModelScope.launch {
+        prefs.setRoutingMode(mode)
+        showBanner("AI routing mode set to ${mode.label}.")
+    }
+
+    fun saveCustomProvider(provider: CustomAiProvider, apiKeyPlaintext: String?) {
+        viewModelScope.launch {
+            var storedKey = provider.hasApiKeyStored || secretVault.hasSecret(provider.id)
+            if (!apiKeyPlaintext.isNullOrBlank()) {
+                storedKey = secretVault.saveSecret(provider.id, apiKeyPlaintext)
+            }
+            val safeMeta = provider.copy(hasApiKeyStored = storedKey)
+            repository.saveProvider(safeMeta)
+            showBanner("Saved API provider '${safeMeta.name}'${if (storedKey) " (key encrypted in Keystore)." else "."}")
+        }
+    }
+
+    fun deleteCustomProvider(providerId: String) {
+        viewModelScope.launch {
+            secretVault.deleteSecret(providerId)
+            repository.deleteProvider(providerId)
+            showBanner("Deleted API provider and wiped Keystore secret.")
+        }
+    }
+
+    fun toggleProviderEnabled(provider: CustomAiProvider, enabled: Boolean) {
+        viewModelScope.launch {
+            repository.saveProvider(provider.copy(enabled = enabled))
+        }
+    }
+
+    fun testCustomProvider(provider: CustomAiProvider) {
+        viewModelScope.launch {
+            _uiState.update { it.copy(providerTestStatus = "Testing ${provider.name}...") }
+            val key = secretVault.readSecret(provider.id)
+            val res = customApiService.testConnection(provider, key)
+            val statusLabel = if (res.ok) "OK (${res.latencyMs}ms)" else "Failed: ${res.errorMessage?.take(60)}"
+            repository.saveProvider(provider.copy(lastTestStatus = statusLabel, lastError = res.errorMessage))
+            _uiState.update {
+                it.copy(
+                    providerTestStatus = "${provider.name}: $statusLabel",
+                    bannerMessage = if (res.ok) "${provider.name} reachable (${res.latencyMs}ms)." else "Test failed: ${res.errorMessage}",
+                    isErrorBanner = !res.ok,
+                )
+            }
+        }
+    }
+
+    fun runFailoverTest() {
+        viewModelScope.launch {
+            val list = customProviders.value
+            _uiState.update { it.copy(providerTestStatus = "Testing provider failover chain...") }
+            val res = customApiService.sendWithFailover(
+                providers = list,
+                keyLookup = { id -> secretVault.readSecret(id) },
+                systemPrompt = "You are a health check endpoint.",
+                userPrompt = "Reply with OK.",
+                maxTokens = 16,
+            )
+            val msg = if (res.ok) "Failover succeeded via ${res.providerName} (${res.latencyMs}ms)." else "Failover failed: ${res.errorMessage}"
+            _uiState.update { it.copy(providerTestStatus = msg, bannerMessage = msg, isErrorBanner = !res.ok) }
+        }
     }
 
     // --- AI Director Mode & Prompt ---
@@ -312,15 +884,11 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         _uiState.update { it.copy(rawPlanJsonEditor = text) }
     }
 
-    fun dismissBanner() {
-        _uiState.update { it.copy(bannerMessage = null, isErrorBanner = false) }
-    }
-
     // --- Autopilot 17-Step Workflow ---
     fun startAutopilotTrackCreation(customBrief: String? = null) {
         val brief = (customBrief ?: _uiState.value.promptBrief).trim()
         if (brief.isEmpty()) {
-            _uiState.update { it.copy(bannerMessage = "Enter a musical brief before launching Autopilot.", isErrorBanner = true) }
+            showBanner("Enter a musical brief before launching Autopilot.", isError = true)
             return
         }
         autopilotJob?.cancel()
@@ -338,8 +906,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
         autopilotJob = viewModelScope.launch {
             try {
-                // Save previous version snapshot BEFORE making any edits (never destroy user work!)
                 val previous = _uiState.value.currentProject
+                pushUndo(previous)
                 repository.saveSnapshot(
                     project = previous,
                     label = "Pre-Autopilot v${previous.versionNumber}",
@@ -350,7 +918,6 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 val currentPrefs = prefsState.value
                 val activeLocal = modelManager.models.value.firstOrNull { it.spec.id == currentPrefs.activeLocalModelId }?.spec?.name
 
-                // Execute step 1-3: real brief planning + zero-trust schema validation
                 markStep(1, AutopilotStepStatus.RUNNING, "Parsing musical brief...")
                 val outcome = director.orchestrateFromBrief(
                     brief = brief,
@@ -375,7 +942,6 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     )
                 }
 
-                // Walk remaining orchestration steps visibly with pause/resume support
                 val details = listOf(
                     "Genre: ${outcome.project.genre} • Mood validated",
                     "${outcome.project.bpm} BPM • ${outcome.project.rootKey.displayName} ${outcome.project.scale.displayName}",
@@ -383,7 +949,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     "Melody generated on ${outcome.project.tracks.firstOrNull { it.type == TrackType.MAIN_MELODY }?.notes?.size ?: 0} events",
                     "Sub & Main bass anchored to root progression",
                     "Analog DSP oscillator presets assigned",
-                    "Kick/Snare/Hi-Hat 16-step groove programmed",
+                    "13-voice Pattern A/B/C/D groove banks programmed",
                     "Organic sample pack profiles mapped",
                     "${outcome.project.arrangement.size} arrangement sections (${outcome.project.totalBars} bars)",
                     "Humanize swing=${(outcome.project.swing * 100).toInt()}% applied",
@@ -392,7 +958,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     "Target ${outcome.project.mastering.targetLufs} LUFS • ${outcome.project.mastering.presetName}",
                     "AI Music Script compiled (${outcome.project.script.lines().size} lines)",
                     "Snapshot v${outcome.project.versionNumber} saved locally",
-                    "MIDI & WAV render pipeline ready",
+                    "MIDI, WAV & SVG Cover pipelines ready",
                 )
 
                 markStep(1, AutopilotStepStatus.DONE, outcome.sourceLabel)
@@ -402,11 +968,10 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                         delay(200)
                     }
                     markStep(stepNum, AutopilotStepStatus.RUNNING, details[stepNum - 2])
-                    delay(140)
+                    delay(120)
                     markStep(stepNum, AutopilotStepStatus.DONE, details[stepNum - 2])
                 }
 
-                // Commit validated project to workspace & Room
                 audioEngine.updateProject(outcome.project)
                 repository.saveProject(outcome.project)
                 repository.saveSnapshot(
@@ -419,7 +984,15 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 _uiState.update {
                     it.copy(
                         currentProject = outcome.project,
+                        canUndo = undoStack.isNotEmpty(),
+                        canRedo = redoStack.isNotEmpty(),
                         copilotSuggestions = director.generateCopilotSuggestions(outcome.project),
+                        scriptBundle = MusicScriptGenerator.buildBundle(outcome.project),
+                        activeCover = it.activeCover.copy(
+                            projectId = outcome.project.id,
+                            title = outcome.project.title,
+                            subtitle = "${outcome.project.genre} • ${outcome.project.bpm} BPM • ${outcome.project.rootKey.displayName} ${outcome.project.scale.displayName}",
+                        ),
                         autopilotRunning = false,
                         autopilotPaused = false,
                         bannerMessage = outcome.errorBanner ?: "Created '${outcome.project.title}' (${outcome.project.bpm} BPM, ${outcome.project.rootKey.displayName} ${outcome.project.scale.displayName}).",
@@ -452,13 +1025,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
-    fun pauseAutopilot() {
-        _uiState.update { it.copy(autopilotPaused = true) }
-    }
-
-    fun resumeAutopilot() {
-        _uiState.update { it.copy(autopilotPaused = false) }
-    }
+    fun pauseAutopilot() = _uiState.update { it.copy(autopilotPaused = true) }
+    fun resumeAutopilot() = _uiState.update { it.copy(autopilotPaused = false) }
 
     fun stopAutopilot() {
         autopilotJob?.cancel()
@@ -476,6 +1044,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     fun applyDirective(directiveKey: String, label: String) {
         viewModelScope.launch {
             val prev = _uiState.value.currentProject
+            pushUndo(prev)
             repository.saveSnapshot(prev, "Before $label", "Auto-backup before AI directive", "Safety Backup")
             val nextSeed = _uiState.value.randomConfig.seed + 1L
             val nextProject = AlgorithmicMusicEngine.applyDirective(
@@ -500,6 +1069,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             _uiState.update {
                 it.copy(
                     currentProject = nextProject,
+                    canUndo = undoStack.isNotEmpty(),
+                    canRedo = redoStack.isNotEmpty(),
+                    scriptBundle = MusicScriptGenerator.buildBundle(nextProject),
                     randomConfig = it.randomConfig.copy(seed = nextSeed),
                     copilotSuggestions = director.generateCopilotSuggestions(nextProject),
                     bannerMessage = "Applied '$label' (snapshot v${prev.versionNumber} preserved).",
@@ -513,12 +1085,33 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         viewModelScope.launch {
             val cur = _uiState.value.currentProject
             repository.saveSnapshot(cur, "$label v${cur.versionNumber}", "Manually pinned by user", "User Pin")
-            _uiState.update { it.copy(bannerMessage = "Saved snapshot '$label v${cur.versionNumber}'.", isErrorBanner = false) }
+            showBanner("Saved snapshot '$label v${cur.versionNumber}'.")
         }
+    }
+
+    fun duplicateCurrentProject() {
+        viewModelScope.launch {
+            val cur = _uiState.value.currentProject
+            val copy = cur.copy(
+                id = "proj_${UUID.randomUUID().toString().take(8)}",
+                title = "${cur.title} (Copy)",
+                versionNumber = 1,
+                updatedAtMs = System.currentTimeMillis(),
+            )
+            repository.saveProject(copy)
+            repository.saveSnapshot(copy, "Duplicated", "Copied from ${cur.title}", "User Action")
+            openProject(copy)
+            showBanner("Duplicated project as '${copy.title}'.")
+        }
+    }
+
+    fun toggleProjectFavorite() {
+        mutateProject(saveSnapshot = false, recordUndo = false) { p -> p.copy(favorite = !p.favorite) }
     }
 
     fun restoreSnapshot(snapshot: ProjectSnapshot) {
         viewModelScope.launch {
+            pushUndo(_uiState.value.currentProject)
             val restored = snapshot.project.copy(updatedAtMs = System.currentTimeMillis())
             audioEngine.updateProject(restored)
             repository.saveProject(restored)
@@ -535,6 +1128,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             _uiState.update {
                 it.copy(
                     currentProject = restored,
+                    canUndo = undoStack.isNotEmpty(),
+                    canRedo = redoStack.isNotEmpty(),
+                    scriptBundle = MusicScriptGenerator.buildBundle(restored),
                     copilotSuggestions = director.generateCopilotSuggestions(restored),
                     bannerMessage = "Restored '${snapshot.label}'.",
                     isErrorBanner = false,
@@ -549,6 +1145,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         _uiState.update {
             it.copy(
                 currentProject = project,
+                scriptBundle = MusicScriptGenerator.buildBundle(project),
                 copilotSuggestions = director.generateCopilotSuggestions(project),
             )
         }
@@ -568,6 +1165,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 lockedElements = _uiState.value.randomConfig.lockedElements,
             )
             if (report.isValid && updatedProject != null) {
+                pushUndo(_uiState.value.currentProject)
                 repository.saveSnapshot(_uiState.value.currentProject, "Pre-JSON Apply", "Backup before schema apply", "Safety Backup")
                 audioEngine.updateProject(updatedProject)
                 repository.saveProject(updatedProject)
@@ -585,6 +1183,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 _uiState.update {
                     it.copy(
                         currentProject = updatedProject,
+                        canUndo = undoStack.isNotEmpty(),
+                        canRedo = redoStack.isNotEmpty(),
+                        scriptBundle = MusicScriptGenerator.buildBundle(updatedProject),
                         lastValidationReport = report,
                         compiledCommands = cmds,
                         rawPlanJsonEditor = report.rawJsonPreview,
@@ -636,12 +1237,13 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         val seed = newSeed ?: (System.currentTimeMillis() % 999999L)
         viewModelScope.launch {
             val prev = _uiState.value.currentProject
+            pushUndo(prev)
             repository.saveSnapshot(prev, "Before Surprise Me", "Safety backup before random track", "Safety Backup")
             val genres = listOf("Deep House", "Synthwave", "Lo-Fi Chill", "Techno", "Ambient", "Trap", "Jazz Hop")
             val keys = listOf("F#", "A", "C", "D", "E", "G", "B")
             val rng = kotlin.random.Random(seed)
             val brief = "Surprise ${genres.random(rng)} track in ${keys.random(rng)} minor"
-            val plan = com.example.domain.ai.BriefParser.parseToPlan(brief)
+            val plan = BriefParser.parseToPlan(brief)
             val report = director.validator.validatePlanObject(plan, "Random Creative (seed=$seed)")
             val nextProject = AlgorithmicMusicEngine.materializeFromPlan(
                 plan = report.sanitizedPlan ?: plan,
@@ -654,19 +1256,12 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             audioEngine.updateProject(nextProject)
             repository.saveProject(nextProject)
             repository.saveSnapshot(nextProject, "Random Seed #$seed", brief, "Random Creative")
-            repository.logActivity(
-                AiActivityEntry(
-                    id = "rnd_${UUID.randomUUID().toString().take(6)}",
-                    timestampMs = System.currentTimeMillis(),
-                    role = AiRole.CREATIVE_ASSISTANT,
-                    title = "Generated Random Track (Seed $seed)",
-                    detail = "${nextProject.genre} • ${nextProject.bpm} BPM • ${nextProject.rootKey.displayName} ${nextProject.scale.displayName}",
-                    sourceLabel = "Random Creative",
-                )
-            )
             _uiState.update {
                 it.copy(
                     currentProject = nextProject,
+                    canUndo = undoStack.isNotEmpty(),
+                    canRedo = redoStack.isNotEmpty(),
+                    scriptBundle = MusicScriptGenerator.buildBundle(nextProject),
                     randomConfig = it.randomConfig.copy(seed = seed),
                     lastValidationReport = report,
                     rawPlanJsonEditor = report.rawJsonPreview,
@@ -690,16 +1285,6 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     isErrorBanner = false,
                 )
             }
-            repository.logActivity(
-                AiActivityEntry(
-                    id = "exp_${UUID.randomUUID().toString().take(6)}",
-                    timestampMs = System.currentTimeMillis(),
-                    role = AiRole.DECISION_ENGINE,
-                    title = "Exported MIDI file",
-                    detail = "${artifact.fileName} • SHA-256 ${artifact.sha256.take(12)}...",
-                    sourceLabel = "Audio Renderer",
-                )
-            )
         }
     }
 
@@ -715,16 +1300,6 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     isErrorBanner = false,
                 )
             }
-            repository.logActivity(
-                AiActivityEntry(
-                    id = "wav_${UUID.randomUUID().toString().take(6)}",
-                    timestampMs = System.currentTimeMillis(),
-                    role = AiRole.DECISION_ENGINE,
-                    title = "Rendered WAV audio",
-                    detail = "${artifact.fileName} • SHA-256 ${artifact.sha256.take(12)}...",
-                    sourceLabel = "Audio Renderer",
-                )
-            )
         }
     }
 
@@ -732,7 +1307,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         return Intent(Intent.ACTION_SEND).apply {
             type = "text/plain"
             putExtra(Intent.EXTRA_SUBJECT, "${_uiState.value.currentProject.title} — AI Music Script")
-            putExtra(Intent.EXTRA_TEXT, _uiState.value.currentProject.script)
+            putExtra(Intent.EXTRA_TEXT, _uiState.value.scriptBundle.structuredScript)
         }
     }
 
@@ -747,8 +1322,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                         id = "llm_${UUID.randomUUID().toString().take(6)}",
                         timestampMs = System.currentTimeMillis(),
                         role = AiRole.DECISION_ENGINE,
-                        title = "Activated Local LLM",
-                        detail = "Single-model RAM policy active: $modelId",
+                        title = "Verified local model selected",
+                        detail = "Weights SHA-256 verified (native llama.cpp runtime pending): $modelId",
                         sourceLabel = "Local AI Manager",
                     )
                 )
@@ -784,10 +1359,22 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     fun deleteMemory(id: String) = viewModelScope.launch { repository.deleteMemory(id) }
     fun clearAllMemories() = viewModelScope.launch { repository.clearAllMemories() }
 
-    private fun mutateProject(saveSnapshot: Boolean, transform: (MusicProject) -> MusicProject) {
-        val next = transform(_uiState.value.currentProject).copy(updatedAtMs = System.currentTimeMillis())
+    private fun mutateProject(
+        saveSnapshot: Boolean,
+        recordUndo: Boolean = true,
+        transform: (MusicProject) -> MusicProject,
+    ) {
+        val prev = _uiState.value.currentProject
+        if (recordUndo) pushUndo(prev)
+        val next = transform(prev).copy(updatedAtMs = System.currentTimeMillis())
         audioEngine.updateProject(next)
-        _uiState.update { it.copy(currentProject = next) }
+        _uiState.update {
+            it.copy(
+                currentProject = next,
+                canUndo = undoStack.isNotEmpty(),
+                canRedo = redoStack.isNotEmpty(),
+            )
+        }
         viewModelScope.launch {
             repository.saveProject(next)
             if (saveSnapshot) {

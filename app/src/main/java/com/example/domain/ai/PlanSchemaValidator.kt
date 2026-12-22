@@ -149,8 +149,8 @@ class PlanSchemaValidator(
             )
         }
 
-        if (plan.schemaVersion != MusicProject.CURRENT_SCHEMA_VERSION) {
-            errors.add("Unsupported schemaVersion=${plan.schemaVersion}; expected ${MusicProject.CURRENT_SCHEMA_VERSION}.")
+        if (plan.schemaVersion !in 1..MusicProject.CURRENT_SCHEMA_VERSION) {
+            errors.add("Unsupported schemaVersion=${plan.schemaVersion}; expected 1..${MusicProject.CURRENT_SCHEMA_VERSION}.")
         }
 
         val safeTitle = plan.title.trim().take(48).ifBlank {

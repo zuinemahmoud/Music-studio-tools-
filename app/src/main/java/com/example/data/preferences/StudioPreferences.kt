@@ -31,6 +31,7 @@ data class StudioPrefsState(
     val lowRamMode: Boolean = true,
     val aiMemoryEnabled: Boolean = true,
     val lastProjectId: String? = null,
+    val routingMode: com.example.domain.model.AiRoutingMode = com.example.domain.model.AiRoutingMode.HYBRID,
 )
 
 class StudioPreferences(private val context: Context) {
@@ -42,6 +43,7 @@ class StudioPreferences(private val context: Context) {
         val LOW_RAM_MODE = booleanPreferencesKey("low_ram_mode")
         val AI_MEMORY_ENABLED = booleanPreferencesKey("ai_memory_enabled")
         val LAST_PROJECT_ID = stringPreferencesKey("last_project_id")
+        val ROUTING_MODE = stringPreferencesKey("ai_routing_mode")
     }
 
     val prefsFlow: Flow<StudioPrefsState> = context.studioDataStore.data
@@ -62,6 +64,9 @@ class StudioPreferences(private val context: Context) {
                 lowRamMode = p[Keys.LOW_RAM_MODE] ?: true,
                 aiMemoryEnabled = p[Keys.AI_MEMORY_ENABLED] ?: true,
                 lastProjectId = p[Keys.LAST_PROJECT_ID],
+                routingMode = p[Keys.ROUTING_MODE]?.let {
+                    runCatching { com.example.domain.model.AiRoutingMode.valueOf(it) }.getOrNull()
+                } ?: com.example.domain.model.AiRoutingMode.HYBRID,
             )
         }
 
@@ -94,5 +99,9 @@ class StudioPreferences(private val context: Context) {
 
     suspend fun setLastProjectId(projectId: String) {
         context.studioDataStore.edit { it[Keys.LAST_PROJECT_ID] = projectId }
+    }
+
+    suspend fun setRoutingMode(mode: com.example.domain.model.AiRoutingMode) {
+        context.studioDataStore.edit { it[Keys.ROUTING_MODE] = mode.name }
     }
 }

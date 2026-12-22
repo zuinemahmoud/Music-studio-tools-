@@ -1,13 +1,19 @@
-# CAHIER DES CHARGES — MELODY LAB STUDIO (V1 + AI AUTONOMOUS SYSTEM)
+# Cahier des Charges — Melody Lab Studio V2
 
-## Exigences Couvertes
-1. **AI Music Director** centralisant Copilot, Autopilot (17 étapes avec Pause/Resume/Stop et snapshots non destructifs) et Random Creative (0–100 %, seed reproductible, verrous).
-2. **Schema Validation Engine** strict bloquant les injections de code et validant BPM, tonalité, gamme, accords, drums, pistes, arrangement, mix, mastering et allowlist de commandes.
-3. **Moteur Audio DSP Réel** (`AudioTrack` PCM 16-bit : Sine, Triangle, Saw, Square, Kick/Snare/Hi-Hat/Perc, oscilloscope temps réel, clavier virtuel, séquenceur 16 steps).
-4. **Local Small LLM Manager** avec catalogue vérifié (<= 900 Mo cible / 1 Go plafond absolu), téléchargement HTTP réel avec reprise `Range`, vérification SHA-256 et télémétrie RAM.
-5. **Offline-First** : fonctionne intégralement sans réseau grâce au moteur algorithmique déterministe.
-6. **IA Cloud Optionnelle** : Gemini via Firebase AI Logic + App Check avec bascule transparente en cas d'indisponibilité.
-7. **Export Réel** : MIDI Format 1 (`.mid`), WAV PCM 16-bit (`.wav`), Script Musical IA (`.txt`/partage).
-8. **Thèmes Clair / Sombre / Système** + 4 palettes d'accentuation persistées via DataStore.
-9. **Bibliothèque de Samples SAF** sans permission de stockage large.
-10. **Limites Documentées** : l'inférence tensorielle native C++ `llama.cpp` n'est pas encore embarquée dans cet APK (planification hybride déterministe active en attendant le binaire NDK).
+## Objectif Produit
+Studio musical Android autonome et hybride (hors ligne par défaut, compatible IA cloud & APIs OpenAI-compatibles personnalisées).
+
+## Exigences V2 Réalisées
+1. **CI/CD & Reproductibilité**: Wrapper Gradle 9.3.1 complet (`gradlew`, `gradlew.bat`, JAR, properties) + workflow GitHub Actions séparant compilation APK et exécution des tests, avec SHA-256.
+2. **Séquenceur Avancé**: 16/32/64 pas, banques Pattern A/B/C/D + chaîne, 13 voix drum, inspecteur par pas (vélocité, probabilité, ratchet ×1..×4, flam, accent, micro-timing, pan), générateur euclidien, 6 presets groove, fills, humanisation, reverse/shift/dup bar/clear/mute/solo/lock.
+3. **Piano Roll Avancé**: Zoom horizontal, durée de note (`1/2/4`), snap gamme, playhead, lane de vélocité interactive, détection Audio-to-MIDI monophonique (autocorrélation hors ligne).
+4. **Création (Lyrics / Scripts / Cover SVG)**:
+   - Paroles multilingues (FR, EN, AR), rimes, régénération de section, édition directe, export TXT/Markdown, sauvegarde Room.
+   - Scripts musicaux multi-formats (Simple, Détaillé, Structuré, JSON validé par schéma, Negative Prompt).
+   - Concepteur de pochettes SVG vectorielles (5 styles, 5 palettes, aperçu temps réel, export `.svg` réel et `.png` `3000×3000 px`).
+5. **IA Hybride & Sécurité**: Modes `OFFLINE` / `ONLINE` / `HYBRID`, CRUD multi-fournisseurs OpenAI-compatibles, test de connexion & failover automatique, chiffrement des clés API via Android Keystore (`AES-256-GCM`).
+6. **Ergonomie**: Undo/Redo (25 niveaux), duplication de projet, favoris, 5 onglets adaptatifs (`NavigationBar` / `NavigationRail`).
+
+## Limites Explicites (À venir en V3)
+- Inférence locale GGUF native C++ (`llama.cpp`) non embarquée dans cet APK (poids téléchargés vérifiés SHA-256 uniquement).
+- Transcription Audio-to-MIDI strictement monophonique (pas de polyphonie Basic Pitch).

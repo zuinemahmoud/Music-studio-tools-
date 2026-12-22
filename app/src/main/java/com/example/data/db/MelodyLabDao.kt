@@ -20,7 +20,7 @@ interface MelodyLabDao {
     @Query("DELETE FROM projects WHERE id = :id")
     suspend fun deleteProject(id: String)
 
-    @Query("SELECT * FROM project_snapshots WHERE projectId = :projectId ORDER BY timestampMs DESC LIMIT 30")
+    @Query("SELECT * FROM project_snapshots WHERE projectId = :projectId ORDER BY timestampMs DESC LIMIT 40")
     fun observeSnapshots(projectId: String): Flow<List<SnapshotEntity>>
 
     @Insert(onConflict = OnConflictStrategy.REPLACE)
@@ -41,9 +41,46 @@ interface MelodyLabDao {
     @Query("DELETE FROM ai_memory")
     suspend fun clearAllMemories()
 
-    @Query("SELECT * FROM ai_activity_logs ORDER BY timestampMs DESC LIMIT 40")
+    @Query("SELECT * FROM ai_activity_logs ORDER BY timestampMs DESC LIMIT 50")
     fun observeActivities(): Flow<List<ActivityLogEntity>>
 
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun insertActivity(entity: ActivityLogEntity)
+
+    // V2 DAOs
+    @Query("SELECT * FROM lyrics_entries ORDER BY updatedAtMs DESC")
+    fun observeLyrics(): Flow<List<LyricsEntity>>
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsertLyrics(entity: LyricsEntity)
+
+    @Query("DELETE FROM lyrics_entries WHERE id = :id")
+    suspend fun deleteLyrics(id: String)
+
+    @Query("SELECT * FROM cover_designs ORDER BY updatedAtMs DESC")
+    fun observeCovers(): Flow<List<CoverEntity>>
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsertCover(entity: CoverEntity)
+
+    @Query("DELETE FROM cover_designs WHERE id = :id")
+    suspend fun deleteCover(id: String)
+
+    @Query("SELECT * FROM ai_providers ORDER BY priority ASC, updatedAtMs DESC")
+    fun observeProviders(): Flow<List<AiProviderEntity>>
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsertProvider(entity: AiProviderEntity)
+
+    @Query("DELETE FROM ai_providers WHERE id = :id")
+    suspend fun deleteProvider(id: String)
+
+    @Query("SELECT * FROM drum_presets ORDER BY updatedAtMs DESC")
+    fun observeDrumPresets(): Flow<List<DrumPresetEntity>>
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsertDrumPreset(entity: DrumPresetEntity)
+
+    @Query("DELETE FROM drum_presets WHERE id = :id")
+    suspend fun deleteDrumPreset(id: String)
 }

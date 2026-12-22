@@ -1,16 +1,28 @@
-# Melody Lab Studio
+# Melody Lab Studio V2 (Android)
 
-Autonomous AI-assisted Android music studio built with Kotlin, Jetpack Compose, Material 3, Room, DataStore, real-time PCM DSP synthesis, and Firebase AI Logic (optional Cloud AI).
+Offline-first autonomous AI-assisted music studio built with **Kotlin**, **Jetpack Compose**, **Material 3**, **Room (v2)**, **DataStore**, **OkHttp**, and optional **Firebase AI Logic (Gemini)**.
 
-## Key Capabilities (Implemented)
-- **AI Music Director Orchestration Layer**: Central coordinator (`AiMusicDirector`) uniting Music Planner, Creative Assistant, and Decision Engine.
-- **Zero-Trust Schema Validation Engine (`PlanSchemaValidator`)**: Blocks arbitrary code/script injection patterns, enforces schema version `1`, clamps BPM (`60..200`), validates keys/scales/chords/drum steps/tracks/arrangement sections, and filters commands strictly against an allowlist.
-- **Three Intelligence Modes**: AI Copilot, 17-step AI Autopilot (Pause/Resume/Stop + directives + safety snapshots/restore), and AI Random Creative (0–100% randomness, reproducible Seed, lockable tracks).
-- **Offline-First Algorithmic Engine & Real-Time DSP**: Generates complete editable 9-track projects (Drums, Percussions, Sub Bass, Main Bass, Chords, Main Melody, Arpeggiator, Atmospheric Pads, FX) with real `AudioTrack` PCM synthesis (Sine, Triangle, Saw, Square + Kick/Snare/Hi-Hat/Perc), live Canvas oscilloscope, interactive Piano Roll, 16-step Drum Machine, Virtual Keyboard, Arrangement timeline, Mixer, Mastering, Script Generator, and zero-permission SAF Sample import.
-- **Real File Export**: Standard MIDI File (`.mid`, Format 1) and 16-bit PCM `.wav` rendering with SHA-256 checksums.
-- **Local Small LLM Manager**: Curated catalog strictly capped at ≤ 900 MB priority / ≤ 1,000,000,000 bytes (1 GB) hard limit with real OkHttp resumable downloads, SHA-256 verification, and single-active-model RAM guard (`ActivityManager`).
-- **Dynamic Theme Manager**: Instant Light / Dark / System Default + 4 accent palettes persisted via DataStore.
+## Implemented in V2
+- **Phase 0 — Build & CI**: Complete Gradle Wrapper (`gradlew`, `gradlew.bat`, `gradle-wrapper.jar`, `gradle-wrapper.properties` for Gradle 9.3.1) and repaired `.github/workflows/android-apk.yml` separating APK assembly from test execution, with SHA-256 verification.
+- **Navigation & Ergonomics**: 5 adaptive destinations (`Home`, `AI`, `Studio`, `Create`, `Settings`), bottom bar on Compact / Navigation Rail on Medium & Expanded screens, Undo/Redo stack (25 levels), project duplication, favorite toggle.
+- **Advanced Drum Sequencer V2**:
+  - 16 / 32 / 64 step resolution, Pattern `A/B/C/D` banks & chain rotation.
+  - All **13 drum voices**: Kick, Snare, Clap, Closed Hat, Open Hat, Ride, Crash, Tom, Rim, Shaker, Conga, Bongo, Perc.
+  - Long-press Per-Step Inspector: **Velocity**, **Probability (10–100%)**, **Ratchet (×1..×4)**, **Flam**, **Accent**, **Micro-timing (-25..+25 ms)**, **Pan**.
+  - **Euclidean Rhythm Generator**, 6 Groove Presets (`Deep House`, `UK Garage 2-Step`, `Afro House`, `Tech House`, `Breakbeat`, `Trap Bounce`), Humanize, Snare/Tom Fills, Reverse/Shift/Duplicate Bar/Clear/Mute/Solo/Lock, Custom Kit saving (Room v2).
+- **Advanced Piano Roll V2**: Horizontal zoom, note duration selector (`1/2/4` steps), scale snap, visible playhead, interactive **Velocity Lane**, and **Monophonic Audio-to-MIDI** (offline autocorrelation pitch/onset detector).
+- **Creative Studio (`Create` tab)**:
+  - **Multilingual Lyrics Generator** (`Français`, `English`, `العربية`) with topic, emotion, rhyme scheme (`AABB`/`ABAB`/`Free`), BPM syllable guide, rhyme finder, section regeneration, inline line editing, TXT/Markdown copy/share, Room save.
+  - **Multi-Format AI Music Script Generator**: Simple Prompt, Detailed Prompt, Structured Script, Validated Executable JSON (`PlanSchemaValidator`), and Negative Prompt.
+  - **Vector SVG Cover Designer**: 5 geometric/harmonic styles, 5 palettes, live preview, editable title/artist/subtitle, real `.svg` XML export & high-res square `.png` export (up to `3000×3000 px`).
+- **Hybrid AI & Custom API Providers**:
+  - `OFFLINE` / `ONLINE` / `HYBRID` routing modes (DataStore).
+  - Multi-provider OpenAI-compatible CRUD (`baseUrl`, `endpoint`, `modelId`, `timeout`, `temperature`, `priority`, `fallback`).
+  - API keys encrypted with **Android Keystore (AES-256-GCM)** — never stored in plaintext or Git.
+  - Single-provider connection testing & automatic priority failover.
+- **Audio Engine & Exports**: Real-time 16-bit PCM DSP synthesizer (`AudioTrack`) + `.mid` & `.wav` rendering with SHA-256 hashes. Zero-permission SAF sample import.
 
-## Honest Scope & Known Limits
-- **Native C++ `llama.cpp` tensor inference** is not yet bundled in the APK to keep binary size small and guarantee build stability. Downloaded GGUF models are verified on disk and tracked against device RAM, while local planning currently executes via the hybrid deterministic `BriefParser` + `PlanSchemaValidator`.
-- **Optional Cloud AI (Gemini)** uses Firebase AI Logic (`gemini-4-hydrogen` / `gemini-3.5-flash-lite`) with App Check attestation and falls back gracefully to the offline engine when unreachable.
+## Honest Pending Items (Not Yet Bundled)
+- **Native C++ `llama.cpp` tensor runtime**: Local GGUF download, resume, 1 GB hard cap, and SHA-256 verification are implemented, but on-device GGUF text inference is NOT yet compiled into the APK (`Verified (Runtime Pending)`).
+- **Polyphonic Audio-to-MIDI ML**: Current `AudioToMidiAnalyzer` is strictly **monophonic** (autocorrelation), not polyphonic chord separation (e.g., Basic Pitch).
+- **Direct GitHub Push**: Push updates from AI Studio via the GitHub panel to trigger `.github/workflows/android-apk.yml`.

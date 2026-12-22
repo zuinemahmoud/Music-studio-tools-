@@ -3,6 +3,10 @@ package com.example.data.db
 import com.example.domain.model.AiActivityEntry
 import com.example.domain.model.AiMemoryPreference
 import com.example.domain.model.AiRole
+import com.example.domain.model.CoverDesign
+import com.example.domain.model.CustomAiProvider
+import com.example.domain.model.DrumPatternBank
+import com.example.domain.model.LyricsDocument
 import com.example.domain.model.MusicProject
 import com.example.domain.model.ProjectSnapshot
 import com.squareup.moshi.Moshi
@@ -16,6 +20,10 @@ class StudioRepository(
     moshi: Moshi = Moshi.Builder().addLast(KotlinJsonAdapterFactory()).build(),
 ) {
     private val projectAdapter = moshi.adapter(MusicProject::class.java)
+    private val lyricsAdapter = moshi.adapter(LyricsDocument::class.java)
+    private val coverAdapter = moshi.adapter(CoverDesign::class.java)
+    private val providerAdapter = moshi.adapter(CustomAiProvider::class.java)
+    private val drumBankAdapter = moshi.adapter(DrumPatternBank::class.java)
 
     val projectsFlow: Flow<List<MusicProject>> = dao.observeProjects().map { rows ->
         rows.mapNotNull { runCatching { projectAdapter.fromJson(it.payloadJson) }.getOrNull() }
@@ -23,14 +31,7 @@ class StudioRepository(
 
     val memoriesFlow: Flow<List<AiMemoryPreference>> = dao.observeMemories().map { rows ->
         rows.map {
-            AiMemoryPreference(
-                id = it.id,
-                category = it.category,
-                key = it.key,
-                value = it.value,
-                confidence = it.confidence,
-                updatedAtMs = it.updatedAtMs,
-            )
+            AiMemoryPreference(it.id, it.category, it.key, it.value, it.confidence, it.updatedAtMs)
         }
     }
 
@@ -46,6 +47,18 @@ class StudioRepository(
                 isWarning = it.isWarning,
             )
         }
+    }
+
+    val lyricsFlow: Flow<List<LyricsDocument>> = dao.observeLyrics().map { rows ->
+        rows.mapNotNull { runCatching { lyricsAdapter.fromJson(it.payloadJson) }.getOrNull() }
+    }
+
+    val coversFlow: Flow<List<CoverDesign>> = dao.observeCovers().map { rows ->
+        rows.mapNotNull { runCatching { coverAdapter.fromJson(it.payloadJson) }.getOrNull() }
+    }
+
+    val providersFlow: Flow<List<CustomAiProvider>> = dao.observeProviders().map { rows ->
+        rows.mapNotNull { runCatching { providerAdapter.fromJson(it.payloadJson) }.getOrNull() }
     }
 
     fun observeSnapshots(projectId: String): Flow<List<ProjectSnapshot>> =
@@ -66,7 +79,6 @@ class StudioRepository(
         }
 
     suspend fun saveProject(project: MusicProject) {
-        val json = projectAdapter.toJson(project)
         dao.upsertProject(
             ProjectEntity(
                 id = project.id,
@@ -75,7 +87,7 @@ class StudioRepository(
                 bpm = project.bpm,
                 keyLabel = "${project.rootKey.displayName} ${project.scale.displayName}",
                 versionNumber = project.versionNumber,
-                payloadJson = json,
+                payloadJson = projectAdapter.toJson(project),
                 updatedAtMs = project.updatedAtMs,
             )
         )
@@ -112,34 +124,62 @@ class StudioRepository(
         return snap
     }
 
-    suspend fun upsertMemory(pref: AiMemoryPreference) {
-        dao.upsertMemory(
-            AiMemoryEntity(
-                id = pref.id,
-                category = pref.category,
-                key = pref.key,
-                value = pref.value,
-                confidence = pref.confidence,
+    suspend fun saveLyrics(doc: LyricsDocument) {
+        dao.upsertLyrics(
+            LyricsEntity(doc.id, doc.projectId, doc.title, doc.language, lyricsAdapter.toJson(doc), doc.updatedAtMs)
+        )
+    }
+
+    suspend fun deleteLyrics(id: String) = dao.deleteLyrics(id)
+
+    suspend fun saveCover(cover: CoverDesign) {
+        dao.upsertCover(
+            CoverEntity(cover.id, cover.projectId, cover.title, cover.style.name, coverAdapter.toJson(cover), cover.updatedAtMs)
+        )
+    }
+
+    suspend fun deleteCover(id: String) = dao.deleteCover(id)
+
+    suspend fun saveProvider(provider: CustomAiProvider) {
+        dao.upsertProvider(
+            AiProviderEntity(
+                id = provider.id,
+                name = provider.name,
+                priority = provider.priority,
+                enabled = provider.enabled,
+                payloadJson = providerAdapter.toJson(provider),
                 updatedAtMs = System.currentTimeMillis(),
             )
         )
     }
 
-    suspend fun deleteMemory(id: String) = dao.deleteMemory(id)
+    suspend fun deleteProvider(id: String) = dao.deleteProvider(id)
 
+    suspend fun saveDrumPreset(name: String, genre: String, bank: DrumPatternBank) {
+        dao.upsertDrumPreset(
+            DrumPresetEntity(
+                id = "preset_${UUID.randomUUID().toString().take(8)}",
+                name = name,
+                genre = genre,
+                stepCount = bank.stepCount,
+                payloadJson = drumBankAdapter.toJson(bank),
+                updatedAtMs = System.currentTimeMillis(),
+            )
+        )
+    }
+
+    suspend fun upsertMemory(pref: AiMemoryPreference) {
+        dao.upsertMemory(
+            AiMemoryEntity(pref.id, pref.category, pref.key, pref.value, pref.confidence, System.currentTimeMillis())
+        )
+    }
+
+    suspend fun deleteMemory(id: String) = dao.deleteMemory(id)
     suspend fun clearAllMemories() = dao.clearAllMemories()
 
     suspend fun logActivity(entry: AiActivityEntry) {
         dao.insertActivity(
-            ActivityLogEntity(
-                id = entry.id,
-                roleName = entry.role.name,
-                title = entry.title,
-                detail = entry.detail,
-                sourceLabel = entry.sourceLabel,
-                isWarning = entry.isWarning,
-                timestampMs = entry.timestampMs,
-            )
+            ActivityLogEntity(entry.id, entry.role.name, entry.title, entry.detail, entry.sourceLabel, entry.isWarning, entry.timestampMs)
         )
     }
 

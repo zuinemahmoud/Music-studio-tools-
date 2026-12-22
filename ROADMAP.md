@@ -1,15 +1,11 @@
-# ROADMAP — Melody Lab Studio
+# Roadmap — Melody Lab Studio
 
-- **V1.0 (Current)**
-  - AI Music Director orchestration layer + Zero-Trust `PlanSchemaValidator`
-  - 3 AI Modes (Copilot, 17-step Autopilot, Seeded Random Creative)
-  - Real-time PCM DSP synth, 16-step Drum Machine, Piano Roll, Virtual Keyboard, Arrangement, Mix/Master
-  - Standard MIDI (`.mid`) and WAV (`.wav`) exports + Music Script Generator
-  - Local Small LLM Manager (real downloads, resume, SHA-256, 1 GB hard cap, RAM monitor)
-  - Optional Firebase AI Logic Cloud AI + App Check
-  - Light / Dark / System theme manager + 4 accents (DataStore)
-  - Room offline persistence + version snapshots + local AI Memory
-- **V1.1 (Next)**
-  - Integrate native ARM64 `llama.cpp` JNI runtime for on-device GGUF token inference
-  - Expand Drum Machine to 32 steps & sample-accurate imported WAV playback via Oboe/AAudio
-  - Piano Roll drag-to-resize note duration & per-note velocity lane
+## Completed
+- **V1**: App shell, AI Music Director, Plan Schema Validator, DSP Synth, MIDI/WAV export, Local Model Catalog (≤1 GB), optional Firebase AI Logic + App Check, Theme Manager.
+- **V2**: Gradle Wrapper & CI repair, 16/32/64-step 13-voice Drum Sequencer with Pattern A/B/C/D & Euclidean rhythms, Piano Roll V2 with Velocity Lane & Monophonic Audio-to-MIDI, Multilingual Lyrics Generator (FR/EN/AR), Multi-format Script Generator, Vector SVG & 3000×3000 PNG Cover Designer, Hybrid AI Routing, Custom OpenAI-Compatible API Providers with Keystore AES-256-GCM vault, Undo/Redo, V2 unit & Robolectric tests.
+
+## Planned (V3)
+- Integrate native C++ `llama.cpp` AAR/NDK runtime for true on-device GGUF text inference (replacing staged `Runtime Pending` state).
+- Add optional polyphonic Audio-to-MIDI ML transcription model (e.g., Basic Pitch / ONNX).
+- Expand Arrangement timeline editor with drag-and-drop section reordering and live Pattern Chain playback progression.
+- Add real-time SAF audio sample playback lanes inside the DSP drum mixer.

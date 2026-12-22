@@ -47,3 +47,44 @@ data class ActivityLogEntity(
     val isWarning: Boolean,
     val timestampMs: Long,
 )
+
+// --- V2 Entities (MIGRATION_1_2) ---
+@Entity(tableName = "lyrics_entries")
+data class LyricsEntity(
+    @PrimaryKey val id: String,
+    val projectId: String,
+    val title: String,
+    val language: String,
+    val payloadJson: String,
+    val updatedAtMs: Long,
+)
+
+@Entity(tableName = "cover_designs")
+data class CoverEntity(
+    @PrimaryKey val id: String,
+    val projectId: String,
+    val title: String,
+    val style: String,
+    val payloadJson: String,
+    val updatedAtMs: Long,
+)
+
+@Entity(tableName = "ai_providers")
+data class AiProviderEntity(
+    @PrimaryKey val id: String,
+    val name: String,
+    val priority: Int,
+    val enabled: Boolean,
+    val payloadJson: String,
+    val updatedAtMs: Long,
+)
+
+@Entity(tableName = "drum_presets")
+data class DrumPresetEntity(
+    @PrimaryKey val id: String,
+    val name: String,
+    val genre: String,
+    val stepCount: Int,
+    val payloadJson: String,
+    val updatedAtMs: Long,
+)

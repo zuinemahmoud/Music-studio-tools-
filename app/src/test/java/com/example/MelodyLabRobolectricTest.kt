@@ -94,4 +94,60 @@ class MelodyLabRobolectricTest {
         assertEquals(64, midi.sha256.length)
         assertEquals(64, wav.sha256.length)
     }
+
+    @Test
+    fun `room v2 persists lyrics cover designs and custom api provider metadata`() = runBlocking {
+        val lyrics = com.example.domain.creative.LyricsGenerator.generate(
+            projectId = "proj_v2",
+            title = "Neon Echo",
+            language = "English",
+            topic = "midnight rain",
+            emotion = "Hypnotic",
+            genre = "Deep House",
+            rhymeScheme = "AABB",
+            bpm = 124,
+            complexity = "Balanced",
+            seed = 99L,
+        )
+        repo.saveLyrics(lyrics)
+        assertEquals(1, repo.lyricsFlow.first().size)
+
+        val cover = com.example.domain.model.CoverDesign(
+            id = "cov_v2",
+            projectId = "proj_v2",
+            title = "Neon Echo",
+            subtitle = "124 BPM",
+            artist = "Melody Lab",
+            album = "V2",
+        )
+        repo.saveCover(cover)
+        assertEquals(1, repo.coversFlow.first().size)
+
+        val provider = com.example.domain.model.CustomAiProvider(
+            id = "prov_v2",
+            name = "TestEndpoint",
+            baseUrl = "https://example.test",
+            modelId = "llama-test",
+            hasApiKeyStored = true,
+        )
+        repo.saveProvider(provider)
+        assertEquals("TestEndpoint", repo.providersFlow.first().first().name)
+    }
+
+    @Test
+    fun `svg cover exporter writes valid svg file to app storage`() {
+        val cover = com.example.domain.model.CoverDesign(
+            id = "cov_exp",
+            projectId = "proj_1",
+            title = "Midnight Waves",
+            subtitle = "Deep House",
+            artist = "Melody Lab",
+            album = "Session 02",
+        )
+        val artifact = com.example.domain.creative.SvgCoverGenerator.exportSvgFile(context, cover)
+        assertTrue(artifact.fileName.endsWith(".svg"))
+        assertTrue(artifact.sizeBytes > 200L)
+        assertEquals(64, artifact.sha256.length)
+    }
 }
+

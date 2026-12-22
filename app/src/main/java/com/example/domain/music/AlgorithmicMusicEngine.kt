@@ -153,6 +153,15 @@ object AlgorithmicMusicEngine {
             },
         )
 
+        val patternBanks = listOf(
+            SequencerEngine.buildPresetBank(plan.genre, com.example.domain.model.PatternSlot.A, existingProject?.sequencerStepCount ?: 16),
+            SequencerEngine.buildPresetBank("UK Garage 2-Step", com.example.domain.model.PatternSlot.B, existingProject?.sequencerStepCount ?: 16),
+            SequencerEngine.buildPresetBank("Afro House", com.example.domain.model.PatternSlot.C, existingProject?.sequencerStepCount ?: 16),
+            SequencerEngine.applyFillToLastBeat(
+                SequencerEngine.buildPresetBank(plan.genre, com.example.domain.model.PatternSlot.D, existingProject?.sequencerStepCount ?: 16)
+            ),
+        )
+
         val baseProject = MusicProject(
             id = existingProject?.id ?: "proj_${UUID.randomUUID().toString().take(8)}",
             schemaVersion = MusicProject.CURRENT_SCHEMA_VERSION,
@@ -171,6 +180,11 @@ object AlgorithmicMusicEngine {
             mastering = mastering,
             versionNumber = (existingProject?.versionNumber ?: 0) + 1,
             updatedAtMs = System.currentTimeMillis(),
+            sequencerStepCount = existingProject?.sequencerStepCount ?: 16,
+            activePatternSlot = existingProject?.activePatternSlot ?: com.example.domain.model.PatternSlot.A,
+            patternBanks = if (existingProject != null && existingProject.patternBanks.isNotEmpty() && "DRUMS" in lockedElements) {
+                existingProject.patternBanks
+            } else patternBanks,
         )
         return baseProject.copy(script = generateMusicScript(baseProject))
     }

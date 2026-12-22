@@ -5,12 +5,13 @@ on:
     branches: [ main ]
   pull_request:
     branches: [ main ]
+  workflow_dispatch:
 
 jobs:
-  build:
+  build_and_test:
     runs-on: ubuntu-latest
     steps:
-      - name: Checkout
+      - name: Checkout repository
         uses: actions/checkout@v4
 
       - name: Set up JDK 17
@@ -19,26 +20,63 @@ jobs:
           distribution: 'temurin'
           java-version: '17'
 
-      - name: Setup Gradle
+      - name: Verify Gradle Wrapper integrity
+        run: |
+          test -f gradlew
+          test -f gradlew.bat
+          test -f gradle/wrapper/gradle-wrapper.jar
+          test -f gradle/wrapper/gradle-wrapper.properties
+          chmod +x gradlew
+          ./gradlew --version
+
+      - name: Setup Gradle cache
         uses: gradle/actions/setup-gradle@v4
 
-      - name: Run Unit & Robolectric Tests
-        run: ./gradlew :app:testDebugUnitTest --stacktrace
-
-      - name: Assemble Debug APK
-        run: ./gradlew :app:assembleDebug --stacktrace
-
-      - name: Compute APK Size and SHA-256
-        id: apk_info
+      - name: Assemble Debug APK (isolated from test status)
+        id: build_apk
         run: |
+          ./gradlew :app:assembleDebug --stacktrace
           APK="app/build/outputs/apk/debug/app-debug.apk"
+          if [ ! -f "$APK" ]; then
+            echo "::error::Expected APK was not produced at $APK"
+            exit 1
+          fi
           ls -lh "$APK"
           sha256sum "$APK" | tee "${APK}.sha256"
+          echo "apk_size=$(stat -c%s "$APK")" >> "$GITHUB_OUTPUT"
+          echo "apk_sha256=$(cut -d' ' -f1 "${APK}.sha256")" >> "$GITHUB_OUTPUT"
 
-      - name: Upload APK Artifact
+      - name: Upload Verified Debug APK Artifact
+        if: steps.build_apk.outcome == 'success'
         uses: actions/upload-artifact@v4
         with:
-          name: melody-lab-studio-debug-apk
+          name: melody-lab-studio-v2-debug-apk
+          if-no-files-found: error
           path: |
             app/build/outputs/apk/debug/app-debug.apk
             app/build/outputs/apk/debug/app-debug.apk.sha256
+
+      - name: Run Unit & Robolectric Tests
+        id: tests
+        continue-on-error: true
+        run: ./gradlew :app:testDebugUnitTest --stacktrace
+
+      - name: Upload Test Reports
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: test-reports
+          if-no-files-found: ignore
+          path: app/build/reports/tests/testDebugUnitTest/
+
+      - name: Build Summary & Final Gate
+        if: always()
+        run: |
+          echo "### Melody Lab Studio V2 CI Summary" >> "$GITHUB_STEP_SUMMARY"
+          echo "- APK Build: ${{ steps.build_apk.outcome }}" >> "$GITHUB_STEP_SUMMARY"
+          echo "- APK Size (bytes): ${{ steps.build_apk.outputs.apk_size }}" >> "$GITHUB_STEP_SUMMARY"
+          echo "- APK SHA-256: \`${{ steps.build_apk.outputs.apk_sha256 }}\`" >> "$GITHUB_STEP_SUMMARY"
+          echo "- Unit & Robolectric Tests: ${{ steps.tests.outcome }}" >> "$GITHUB_STEP_SUMMARY"
+          if [ "${{ steps.build_apk.outcome }}" != "success" ] || [ "${{ steps.tests.outcome }}" != "success" ]; then
+            exit 1
+          fi

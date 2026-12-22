@@ -103,11 +103,20 @@ enum class TrackType(
     }
 }
 
-enum class DrumVoice(val label: String, val midiNote: Int) {
-    KICK("Kick", 36),
-    SNARE("Snare", 38),
-    HI_HAT("Hi-Hat", 42),
-    PERC("Perc", 46),
+enum class DrumVoice(val label: String, val midiNote: Int, val group: String) {
+    KICK("Kick", 36, "Core"),
+    SNARE("Snare", 38, "Core"),
+    CLAP("Clap", 39, "Core"),
+    HI_HAT("Closed Hat", 42, "Hats"),
+    OPEN_HAT("Open Hat", 46, "Hats"),
+    RIDE("Ride", 51, "Cymbals"),
+    CRASH("Crash", 49, "Cymbals"),
+    TOM("Tom", 45, "Toms"),
+    RIM("Rim", 37, "Perc"),
+    SHAKER("Shaker", 70, "Perc"),
+    CONGA("Conga", 63, "Perc"),
+    BONGO("Bongo", 60, "Perc"),
+    PERC("Perc", 56, "Perc"),
 }
 
 enum class SectionType(val label: String, val defaultBars: Int, val defaultEnergy: Float) {
@@ -121,6 +130,20 @@ enum class SectionType(val label: String, val defaultBars: Int, val defaultEnerg
     OUTRO("Outro", 8, 0.22f),
 }
 
+enum class PatternSlot(val label: String) { A("A"), B("B"), C("C"), D("D") }
+
+@JsonClass(generateAdapter = true)
+data class DrumStepDetail(
+    val active: Boolean = false,
+    val velocity: Float = 0.82f,
+    val probability: Int = 100, // 0..100 %
+    val ratchet: Int = 1, // 1..4 repeats
+    val flam: Boolean = false,
+    val accent: Boolean = false,
+    val microTimingMs: Int = 0, // -25..+25 ms
+    val pan: Float = 0f, // -1..+1
+)
+
 @JsonClass(generateAdapter = true)
 data class SynthPreset(
     val id: String,
@@ -133,6 +156,8 @@ data class SynthPreset(
     val filterCutoffHz: Float,
     val resonance: Float,
     val detuneCents: Float = 0f,
+    val lfoRateHz: Float = 0f,
+    val lfoDepth: Float = 0f,
 )
 
 @JsonClass(generateAdapter = true)
@@ -141,6 +166,7 @@ data class NoteEvent(
     val startStep: Int,
     val durationSteps: Int,
     val velocity: Float = 0.8f,
+    val expression: Float = 1.0f,
 )
 
 @JsonClass(generateAdapter = true)
@@ -155,8 +181,30 @@ data class ChordEvent(
 @JsonClass(generateAdapter = true)
 data class DrumPatternRow(
     val voice: DrumVoice,
-    val steps: List<Boolean>, // 16 steps
+    val steps: List<Boolean>, // 16, 32, or 64 steps
     val accentVelocity: List<Float>,
+    val stepDetails: List<DrumStepDetail> = emptyList(),
+    val locked: Boolean = false,
+    val muted: Boolean = false,
+    val solo: Boolean = false,
+) {
+    fun detailAt(index: Int): DrumStepDetail {
+        if (index in stepDetails.indices) return stepDetails[index]
+        val active = steps.getOrElse(index) { false }
+        val vel = accentVelocity.getOrElse(index) { 0.8f }
+        return DrumStepDetail(active = active, velocity = vel, accent = vel >= 0.92f)
+    }
+
+    fun normalizedDetails(targetLength: Int = steps.size.coerceAtLeast(16)): List<DrumStepDetail> {
+        return List(targetLength) { idx -> detailAt(idx) }
+    }
+}
+
+@JsonClass(generateAdapter = true)
+data class DrumPatternBank(
+    val slot: PatternSlot,
+    val stepCount: Int = 16, // 16, 32, or 64
+    val rows: List<DrumPatternRow> = emptyList(),
 )
 
 @JsonClass(generateAdapter = true)
@@ -195,6 +243,8 @@ data class MixSettings(
     val reverbMix: Float = 0.24f,
     val delayFeedback: Float = 0.30f,
     val sidechainAmount: Float = 0.45f,
+    val chorusDepth: Float = 0.15f,
+    val distortionDrive: Float = 0.05f,
     val notes: String = "Clean headroom at -6 dBFS prior to mastering",
 )
 
@@ -227,9 +277,17 @@ data class MusicProject(
     val script: String = "",
     val versionNumber: Int = 1,
     val updatedAtMs: Long = System.currentTimeMillis(),
+    // V2 Sequencer extensions (backwards compatible defaults)
+    val sequencerStepCount: Int = 16, // 16, 32, or 64
+    val activePatternSlot: PatternSlot = PatternSlot.A,
+    val patternBanks: List<DrumPatternBank> = emptyList(),
+    val patternChain: List<PatternSlot> = listOf(PatternSlot.A, PatternSlot.A, PatternSlot.B, PatternSlot.A),
+    val timeSignatureNumerator: Int = 4,
+    val humanizeAmount: Float = 0.1f,
+    val favorite: Boolean = false,
 ) {
     companion object {
-        const val CURRENT_SCHEMA_VERSION = 1
+        const val CURRENT_SCHEMA_VERSION = 2
         const val MIN_BPM = 60
         const val MAX_BPM = 200
     }
@@ -237,7 +295,7 @@ data class MusicProject(
     val totalBars: Int get() = arrangement.sumOf { it.bars }
 
     val durationSeconds: Int
-        get() = ((totalBars * 4.0) / bpm.coerceAtLeast(1) * 60.0).toInt()
+        get() = ((totalBars * timeSignatureNumerator.toDouble()) / bpm.coerceAtLeast(1) * 60.0).toInt()
 }
 
 @JsonClass(generateAdapter = true)
@@ -252,11 +310,6 @@ data class ProjectSnapshot(
     val project: MusicProject,
 )
 
-/**
- * Versioned, typed orchestration contract produced by Local LLM, optional Cloud AI,
- * or the deterministic Music Planner. Always passes through [com.example.domain.ai.PlanSchemaValidator]
- * before touching any DSP or sequencer module.
- */
 @JsonClass(generateAdapter = true)
 data class MusicProjectPlan(
     val schemaVersion: Int = MusicProject.CURRENT_SCHEMA_VERSION,

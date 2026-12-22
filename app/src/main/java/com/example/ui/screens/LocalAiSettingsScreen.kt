@@ -26,15 +26,19 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.Cancel
 import androidx.compose.material.icons.rounded.CheckCircle
+import androidx.compose.material.icons.rounded.CloudDone
 import androidx.compose.material.icons.rounded.DeleteOutline
 import androidx.compose.material.icons.rounded.Download
 import androidx.compose.material.icons.rounded.Info
+import androidx.compose.material.icons.rounded.Key
 import androidx.compose.material.icons.rounded.Memory
 import androidx.compose.material.icons.rounded.Palette
 import androidx.compose.material.icons.rounded.Pause
 import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.Security
+import androidx.compose.material.icons.rounded.SyncAlt
 import androidx.compose.material.icons.rounded.VerifiedUser
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
@@ -46,12 +50,15 @@ import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.SegmentedButton
 import androidx.compose.material3.SegmentedButtonDefaults
 import androidx.compose.material3.SingleChoiceSegmentedButtonRow
+import androidx.compose.material3.Slider
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -59,17 +66,20 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.testTag
-import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.example.data.preferences.PreferredAiProvider
 import com.example.data.preferences.StudioPrefsState
 import com.example.domain.model.AiMemoryPreference
+import com.example.domain.model.AiRoutingMode
+import com.example.domain.model.CustomAiProvider
 import com.example.domain.model.DeviceMemoryTelemetry
 import com.example.domain.model.LocalModelDownloadStatus
 import com.example.domain.model.LocalModelRuntimeState
 import com.example.ui.theme.AccentPalette
 import com.example.ui.theme.ThemeMode
+import java.util.UUID
 
 @Composable
 fun LocalAiSettingsScreen(
@@ -77,11 +87,19 @@ fun LocalAiSettingsScreen(
     models: List<LocalModelRuntimeState>,
     memoryTelemetry: DeviceMemoryTelemetry,
     memories: List<AiMemoryPreference>,
+    customProviders: List<CustomAiProvider>,
+    providerTestStatus: String?,
     onThemeModeChange: (ThemeMode) -> Unit,
     onAccentChange: (AccentPalette) -> Unit,
+    onRoutingModeChange: (AiRoutingMode) -> Unit,
     onProviderChange: (PreferredAiProvider) -> Unit,
     onLowRamChange: (Boolean) -> Unit,
     onAiMemoryToggle: (Boolean) -> Unit,
+    onSaveCustomProvider: (CustomAiProvider, String?) -> Unit,
+    onDeleteCustomProvider: (String) -> Unit,
+    onToggleProviderEnabled: (CustomAiProvider, Boolean) -> Unit,
+    onTestCustomProvider: (CustomAiProvider) -> Unit,
+    onRunFailoverTest: () -> Unit,
     onDownloadOrResume: (String) -> Unit,
     onPauseDownload: (String) -> Unit,
     onCancelDownload: (String) -> Unit,
@@ -96,6 +114,7 @@ fun LocalAiSettingsScreen(
 ) {
     var memKey by remember { mutableStateOf("") }
     var memValue by remember { mutableStateOf("") }
+    var showAddProviderDialog by remember { mutableStateOf(false) }
 
     LazyColumn(
         modifier = modifier.fillMaxSize(),
@@ -104,16 +123,16 @@ fun LocalAiSettingsScreen(
     ) {
         item {
             Column {
-                Text("Settings & Local AI", style = MaterialTheme.typography.headlineMedium)
+                Text("AI Providers & Settings", style = MaterialTheme.typography.headlineMedium)
                 Text(
-                    "Theme Manager • Small LLM Downloads (≤1 GB) • On-Device Memory",
+                    "Hybrid AI Routing • Custom OpenAI-Compatible APIs (Keystore Encrypted) • Local LLMs ≤1 GB",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
             }
         }
 
-        // Theme Manager (Light / Dark / System + 4 Accents)
+        // Visual Theme Manager
         item {
             Surface(
                 shape = RoundedCornerShape(18.dp),
@@ -132,12 +151,9 @@ fun LocalAiSettingsScreen(
                                 onClick = { onThemeModeChange(mode) },
                                 selected = prefs.themeMode == mode,
                                 modifier = Modifier.testTag("theme_${mode.name.lowercase()}"),
-                            ) {
-                                Text(mode.label)
-                            }
+                            ) { Text(mode.label) }
                         }
                     }
-                    Text("Studio Accent Palette", style = MaterialTheme.typography.titleSmall)
                     Row(
                         modifier = Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.spacedBy(12.dp),
@@ -153,7 +169,7 @@ fun LocalAiSettingsScreen(
                             ) {
                                 Box(
                                     modifier = Modifier
-                                        .size(40.dp)
+                                        .size(38.dp)
                                         .clip(CircleShape)
                                         .background(accent.previewColor)
                                         .border(
@@ -171,7 +187,7 @@ fun LocalAiSettingsScreen(
             }
         }
 
-        // AI Provider Routing & RAM Telemetry
+        // Hybrid AI Routing Mode (OFFLINE / ONLINE / HYBRID)
         item {
             Surface(
                 shape = RoundedCornerShape(18.dp),
@@ -180,9 +196,20 @@ fun LocalAiSettingsScreen(
             ) {
                 Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
                     Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        Icon(Icons.Rounded.Memory, contentDescription = null, tint = MaterialTheme.colorScheme.primary)
-                        Text("AI Engine & RAM Telemetry", style = MaterialTheme.typography.titleMedium)
+                        Icon(Icons.Rounded.SyncAlt, contentDescription = null, tint = MaterialTheme.colorScheme.primary)
+                        Text("Hybrid AI Routing Mode", style = MaterialTheme.typography.titleMedium)
                     }
+                    SingleChoiceSegmentedButtonRow(modifier = Modifier.fillMaxWidth()) {
+                        AiRoutingMode.entries.forEachIndexed { idx, mode ->
+                            SegmentedButton(
+                                shape = SegmentedButtonDefaults.itemShape(idx, AiRoutingMode.entries.size),
+                                onClick = { onRoutingModeChange(mode) },
+                                selected = prefs.routingMode == mode,
+                                modifier = Modifier.testTag("routing_${mode.name.lowercase()}"),
+                            ) { Text(mode.label) }
+                        }
+                    }
+                    Text(prefs.routingMode.subtitle, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                     Row(
                         modifier = Modifier.horizontalScroll(rememberScrollState()),
                         horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -201,46 +228,154 @@ fun LocalAiSettingsScreen(
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
                         Column(modifier = Modifier.weight(1f)) {
-                            Text("Single Active Model (4 GB RAM Guard)", style = MaterialTheme.typography.titleSmall)
+                            Text("Single Active Model (RAM Guard)", style = MaterialTheme.typography.titleSmall)
                             Text(
-                                "RAM: ${memoryTelemetry.availableRamMb} MB free / ${memoryTelemetry.totalRamMb} MB total • Safe LLM budget: ${memoryTelemetry.safeBudgetForLlmMb} MB",
+                                "RAM: ${memoryTelemetry.availableRamMb} MB free / ${memoryTelemetry.totalRamMb} MB • LLM budget: ${memoryTelemetry.safeBudgetForLlmMb} MB",
                                 style = MaterialTheme.typography.bodySmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                             )
                         }
                         Switch(checked = prefs.lowRamMode, onCheckedChange = onLowRamChange)
                     }
-                    Surface(
-                        shape = RoundedCornerShape(10.dp),
-                        color = MaterialTheme.colorScheme.surfaceContainerLow,
-                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+                }
+            }
+        }
+
+        // Custom OpenAI-Compatible API Providers (Keystore AES-256-GCM Encrypted)
+        item {
+            Surface(
+                shape = RoundedCornerShape(18.dp),
+                color = MaterialTheme.colorScheme.surfaceContainer,
+                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+            ) {
+                Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically,
                     ) {
-                        Row(
-                            modifier = Modifier.padding(10.dp),
-                            horizontalArrangement = Arrangement.spacedBy(8.dp),
-                            verticalAlignment = Alignment.Top,
+                        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            Icon(Icons.Rounded.CloudDone, contentDescription = null, tint = MaterialTheme.colorScheme.primary)
+                            Text("Custom API Providers", style = MaterialTheme.typography.titleMedium)
+                        }
+                        Button(
+                            onClick = { showAddProviderDialog = true },
+                            modifier = Modifier.testTag("add_provider_button"),
                         ) {
-                            Icon(Icons.Rounded.Info, contentDescription = null, tint = MaterialTheme.colorScheme.secondary, modifier = Modifier.size(16.dp))
-                            Text(
-                                "Local downloads, Resume, SHA-256 verification, and 1 GB hard cap are fully live. Native C++ llama.cpp tensor inference is not yet bundled in this APK — active local models currently run alongside the deterministic music planner.",
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            )
+                            Icon(Icons.Rounded.Add, contentDescription = null, modifier = Modifier.size(16.dp))
+                            Spacer(Modifier.width(4.dp))
+                            Text("Add")
+                        }
+                    }
+                    Text(
+                        "Connect OpenAI-compatible endpoints (OpenRouter, Groq, Ollama LAN, Together, custom). API keys are encrypted via Android Keystore (AES-256-GCM) and never stored in plaintext or Git.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                    if (customProviders.isNotEmpty()) {
+                        OutlinedButton(
+                            onClick = onRunFailoverTest,
+                            modifier = Modifier.testTag("test_failover_button"),
+                        ) {
+                            Text("Test Priority Failover Chain")
+                        }
+                    }
+                    providerTestStatus?.let { st ->
+                        Text(st, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.primary)
+                    }
+                    if (customProviders.isEmpty()) {
+                        Text(
+                            "No custom API providers configured yet.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    } else {
+                        customProviders.forEach { p ->
+                            Surface(
+                                shape = RoundedCornerShape(12.dp),
+                                color = MaterialTheme.colorScheme.surfaceContainerLow,
+                                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+                            ) {
+                                Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.SpaceBetween,
+                                    ) {
+                                        Column(modifier = Modifier.weight(1f)) {
+                                            Text(
+                                                "${p.name} ${if (p.isFallback) "(Fallback)" else "(P${p.priority})"}",
+                                                style = MaterialTheme.typography.titleSmall,
+                                            )
+                                            Text(
+                                                "${p.baseUrl}${p.endpoint} • ${p.modelId}",
+                                                style = MaterialTheme.typography.labelSmall,
+                                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis,
+                                            )
+                                        }
+                                        Switch(
+                                            checked = p.enabled,
+                                            onCheckedChange = { onToggleProviderEnabled(p, it) },
+                                        )
+                                    }
+                                    Row(
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                    ) {
+                                        if (p.hasApiKeyStored) {
+                                            Icon(Icons.Rounded.Key, contentDescription = null, tint = MaterialTheme.colorScheme.tertiary, modifier = Modifier.size(14.dp))
+                                            Text("Keystore Encrypted", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.tertiary)
+                                        }
+                                        Text("• Status: ${p.lastTestStatus}", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                    }
+                                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                        OutlinedButton(onClick = { onTestCustomProvider(p) }) {
+                                            Text("Test")
+                                        }
+                                        TextButton(onClick = { onDeleteCustomProvider(p.id) }) {
+                                            Text("Delete", color = MaterialTheme.colorScheme.error)
+                                        }
+                                    }
+                                }
+                            }
                         }
                     }
                 }
             }
         }
 
-        // Local Small LLM Catalog (<= 900 MB priority, 1 GB hard cap)
+        // Honest Local LLM Runtime Notice
         item {
-            Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                Text("Local AI Models Catalog", style = MaterialTheme.typography.titleLarge)
-                Text(
-                    "Hard cap: 1,000,000,000 bytes (1 GB) • Priority target: ≤900 MB • Zero arbitrary code execution",
-                    style = MaterialTheme.typography.labelSmall,
-                    color = MaterialTheme.colorScheme.primary,
-                )
+            Surface(
+                shape = RoundedCornerShape(14.dp),
+                color = MaterialTheme.colorScheme.surfaceContainerLow,
+                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+            ) {
+                Row(
+                    modifier = Modifier.padding(12.dp),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalAlignment = Alignment.Top,
+                ) {
+                    Icon(Icons.Rounded.Info, contentDescription = null, tint = MaterialTheme.colorScheme.secondary, modifier = Modifier.size(18.dp))
+                    Text(
+                        "Honest Runtime Status: Local GGUF downloads, Resume, SHA-256 verification, and the 1 GB hard cap are fully operational. Native C++ llama.cpp tensor inference is NOT yet bundled in this APK — verified models are staged as 'SHA-256 Verified (Native Runtime Pending)' alongside the deterministic planner.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+            }
+        }
+
+        // Local Small LLM Catalog
+        item {
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                Icon(Icons.Rounded.Memory, contentDescription = null, tint = MaterialTheme.colorScheme.primary)
+                Column {
+                    Text("Local AI Models Catalog", style = MaterialTheme.typography.titleLarge)
+                    Text("Hard cap: 1 GB • Priority ≤900 MB", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.primary)
+                }
             }
         }
 
@@ -264,7 +399,7 @@ fun LocalAiSettingsScreen(
                         Column(modifier = Modifier.weight(1f)) {
                             Text(spec.name, style = MaterialTheme.typography.titleMedium)
                             Text(
-                                "${spec.provider} • v${spec.version} • ${spec.quantization} • ${spec.recommendedRole.title}",
+                                "${spec.provider} • ${spec.quantization} • ${"%.1f".format(spec.sizeMb)} MB • ~${spec.estimatedRamMb} MB RAM",
                                 style = MaterialTheme.typography.labelSmall,
                                 color = MaterialTheme.colorScheme.primary,
                             )
@@ -274,31 +409,13 @@ fun LocalAiSettingsScreen(
                             color = MaterialTheme.colorScheme.surfaceContainerHigh,
                         ) {
                             Text(
-                                text = modelState.deviceCompatibility,
+                                text = if (modelState.status == LocalModelDownloadStatus.ACTIVE) "Verified (Runtime Pending)" else modelState.deviceCompatibility,
                                 style = MaterialTheme.typography.labelSmall,
                                 modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
                             )
                         }
                     }
-
-                    Text(
-                        spec.description,
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
-
-                    Text(
-                        "Size: ${"%.1f".format(spec.sizeMb)} MB (${spec.sizeBytes} B) • Est RAM: ~${spec.estimatedRamMb} MB • License: ${spec.license} • Langs: ${spec.supportedLanguages.joinToString("/")}",
-                        style = MaterialTheme.typography.labelSmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
-                    Text(
-                        "Source: ${spec.officialSource}\nSHA-256: ${spec.expectedSha256.take(24)}...",
-                        style = MaterialTheme.typography.labelSmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        maxLines = 2,
-                        overflow = TextOverflow.Ellipsis,
-                    )
+                    Text(spec.description, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
 
                     if (modelState.status == LocalModelDownloadStatus.DOWNLOADING ||
                         modelState.status == LocalModelDownloadStatus.PAUSED ||
@@ -311,18 +428,7 @@ fun LocalAiSettingsScreen(
                                 .height(6.dp)
                                 .clip(RoundedCornerShape(99.dp)),
                         )
-                        val speedKb = modelState.speedBytesPerSec / 1024
-                        Text(
-                            text = when (modelState.status) {
-                                LocalModelDownloadStatus.VERIFYING -> "Verifying SHA-256 integrity..."
-                                LocalModelDownloadStatus.PAUSED -> "Paused at ${modelState.downloadedBytes / 1_000_000} MB / ${"%.0f".format(spec.sizeMb)} MB"
-                                else -> "Downloading ${modelState.downloadedBytes / 1_000_000} MB / ${"%.0f".format(spec.sizeMb)} MB ($speedKb KB/s)"
-                            },
-                            style = MaterialTheme.typography.labelSmall,
-                            color = MaterialTheme.colorScheme.primary,
-                        )
                     }
-
                     modelState.errorMessage?.let { err ->
                         Text(err, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error)
                     }
@@ -335,10 +441,7 @@ fun LocalAiSettingsScreen(
                             LocalModelDownloadStatus.NOT_DOWNLOADED,
                             LocalModelDownloadStatus.ERROR,
                             -> {
-                                Button(
-                                    onClick = { onDownloadOrResume(spec.id) },
-                                    modifier = Modifier.testTag("download_${spec.id}"),
-                                ) {
+                                Button(onClick = { onDownloadOrResume(spec.id) }, modifier = Modifier.testTag("download_${spec.id}")) {
                                     Icon(Icons.Rounded.Download, contentDescription = null, modifier = Modifier.size(16.dp))
                                     Spacer(Modifier.width(4.dp))
                                     Text("Download")
@@ -362,15 +465,13 @@ fun LocalAiSettingsScreen(
                                     Spacer(Modifier.width(4.dp))
                                     Text("Resume")
                                 }
-                                OutlinedButton(onClick = { onCancelDownload(spec.id) }) {
-                                    Text("Cancel")
-                                }
+                                OutlinedButton(onClick = { onCancelDownload(spec.id) }) { Text("Cancel") }
                             }
                             LocalModelDownloadStatus.INSTALLED -> {
                                 Button(onClick = { onActivateModel(spec.id) }) {
                                     Icon(Icons.Rounded.CheckCircle, contentDescription = null, modifier = Modifier.size(16.dp))
                                     Spacer(Modifier.width(4.dp))
-                                    Text("Activate")
+                                    Text("Stage Active")
                                 }
                                 OutlinedButton(onClick = { onVerifyModel(spec.id) }) {
                                     Icon(Icons.Rounded.VerifiedUser, contentDescription = null, modifier = Modifier.size(16.dp))
@@ -382,12 +483,8 @@ fun LocalAiSettingsScreen(
                                 }
                             }
                             LocalModelDownloadStatus.ACTIVE -> {
-                                OutlinedButton(onClick = { onDeactivateModel(spec.id) }) {
-                                    Text("Unload")
-                                }
-                                OutlinedButton(onClick = { onVerifyModel(spec.id) }) {
-                                    Text("Verify")
-                                }
+                                OutlinedButton(onClick = { onDeactivateModel(spec.id) }) { Text("Unstage") }
+                                OutlinedButton(onClick = { onVerifyModel(spec.id) }) { Text("Verify") }
                                 TextButton(onClick = { onDeleteModel(spec.id) }) {
                                     Text("Delete", color = MaterialTheme.colorScheme.error)
                                 }
@@ -399,7 +496,7 @@ fun LocalAiSettingsScreen(
             }
         }
 
-        // Local AI Memory Manager (Strictly On-Device)
+        // Local AI Memory Manager
         item {
             Surface(
                 shape = RoundedCornerShape(18.dp),
@@ -416,12 +513,11 @@ fun LocalAiSettingsScreen(
                             Icon(Icons.Rounded.Security, contentDescription = null, tint = MaterialTheme.colorScheme.tertiary)
                             Column {
                                 Text("Local AI Memory", style = MaterialTheme.typography.titleMedium)
-                                Text("Stored on-device only • Never uploaded", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.tertiary)
+                                Text("On-device only • Never uploaded", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.tertiary)
                             }
                         }
                         Switch(checked = prefs.aiMemoryEnabled, onCheckedChange = onAiMemoryToggle)
                     }
-
                     Row(
                         modifier = Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -452,7 +548,6 @@ fun LocalAiSettingsScreen(
                             Icon(Icons.Rounded.Add, contentDescription = "Add preference")
                         }
                     }
-
                     memories.forEach { mem ->
                         Row(
                             modifier = Modifier.fillMaxWidth(),
@@ -468,7 +563,6 @@ fun LocalAiSettingsScreen(
                             }
                         }
                     }
-
                     if (memories.isNotEmpty()) {
                         TextButton(onClick = onClearMemories) {
                             Text("Clear All Local Memory", color = MaterialTheme.colorScheme.error)
@@ -480,4 +574,85 @@ fun LocalAiSettingsScreen(
 
         item { Spacer(Modifier.height(16.dp)) }
     }
+
+    if (showAddProviderDialog) {
+        AddCustomProviderDialog(
+            onDismiss = { showAddProviderDialog = false },
+            onSave = { provider, apiKey ->
+                onSaveCustomProvider(provider, apiKey)
+                showAddProviderDialog = false
+            },
+        )
+    }
+}
+
+@Composable
+private fun AddCustomProviderDialog(
+    onDismiss: () -> Unit,
+    onSave: (CustomAiProvider, String?) -> Unit,
+) {
+    var name by remember { mutableStateOf("OpenRouter") }
+    var baseUrl by remember { mutableStateOf("https://openrouter.ai/api") }
+    var endpoint by remember { mutableStateOf("/v1/chat/completions") }
+    var modelId by remember { mutableStateOf("meta-llama/llama-3.1-8b-instruct") }
+    var apiKey by remember { mutableStateOf("") }
+    var timeoutSec by remember { mutableIntStateOf(30) }
+    var temperature by remember { mutableFloatStateOf(0.7f) }
+    var priority by remember { mutableIntStateOf(1) }
+    var isFallback by remember { mutableStateOf(false) }
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("Add OpenAI-Compatible Provider") },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                OutlinedTextField(value = name, onValueChange = { name = it }, label = { Text("Provider Name") }, singleLine = true)
+                OutlinedTextField(value = baseUrl, onValueChange = { baseUrl = it }, label = { Text("Base URL") }, singleLine = true)
+                OutlinedTextField(value = endpoint, onValueChange = { endpoint = it }, label = { Text("Endpoint") }, singleLine = true)
+                OutlinedTextField(value = modelId, onValueChange = { modelId = it }, label = { Text("Model ID") }, singleLine = true)
+                OutlinedTextField(
+                    value = apiKey,
+                    onValueChange = { apiKey = it },
+                    label = { Text("API Key (Keystore encrypted)") },
+                    visualTransformation = PasswordVisualTransformation(),
+                    singleLine = true,
+                )
+                Text("Priority: $priority • Timeout: ${timeoutSec}s • Temp: ${"%.1f".format(temperature)}", style = MaterialTheme.typography.labelSmall)
+                Slider(value = temperature, onValueChange = { temperature = it }, valueRange = 0f..1.5f)
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Text("Fallback Provider")
+                    Switch(checked = isFallback, onCheckedChange = { isFallback = it })
+                }
+            }
+        },
+        confirmButton = {
+            TextButton(onClick = {
+                if (name.isNotBlank() && baseUrl.isNotBlank() && modelId.isNotBlank()) {
+                    onSave(
+                        CustomAiProvider(
+                            id = "prov_${UUID.randomUUID().toString().take(8)}",
+                            name = name.trim(),
+                            baseUrl = baseUrl.trim(),
+                            endpoint = endpoint.trim().ifBlank { "/v1/chat/completions" },
+                            modelId = modelId.trim(),
+                            timeoutSec = timeoutSec,
+                            temperature = temperature,
+                            enabled = true,
+                            priority = priority,
+                            isFallback = isFallback,
+                            hasApiKeyStored = apiKey.isNotBlank(),
+                        ),
+                        apiKey.ifBlank { null },
+                    )
+                }
+            }) { Text("Save Encrypted") }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss) { Text("Cancel") }
+        },
+    )
 }

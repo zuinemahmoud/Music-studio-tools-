@@ -4,7 +4,6 @@ import android.os.Bundle
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
-import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Row
@@ -19,10 +18,12 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.AutoAwesome
 import androidx.compose.material.icons.outlined.GraphicEq
 import androidx.compose.material.icons.outlined.Home
+import androidx.compose.material.icons.outlined.Palette
 import androidx.compose.material.icons.outlined.Settings
 import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material.icons.rounded.GraphicEq
 import androidx.compose.material.icons.rounded.Home
+import androidx.compose.material.icons.rounded.Palette
 import androidx.compose.material.icons.rounded.Settings
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
@@ -36,7 +37,6 @@ import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -57,6 +57,7 @@ import com.example.domain.ai.configureAppCheck
 import com.example.domain.model.IntelligenceMode
 import com.example.ui.MainViewModel
 import com.example.ui.screens.AiDirectorScreen
+import com.example.ui.screens.CreativeStudioScreen
 import com.example.ui.screens.HomeScreen
 import com.example.ui.screens.LocalAiSettingsScreen
 import com.example.ui.screens.StudioWorkspaceScreen
@@ -68,10 +69,11 @@ private enum class StudioDestination(
     val selectedIcon: ImageVector,
     val unselectedIcon: ImageVector,
 ) {
-    HOME("home", "Studio", Icons.Rounded.Home, Icons.Outlined.Home),
-    DIRECTOR("director", "AI Director", Icons.Rounded.AutoAwesome, Icons.Outlined.AutoAwesome),
-    WORKSPACE("workspace", "Mixer & Roll", Icons.Rounded.GraphicEq, Icons.Outlined.GraphicEq),
-    SETTINGS("settings", "AI & Theme", Icons.Rounded.Settings, Icons.Outlined.Settings),
+    HOME("home", "Home", Icons.Rounded.Home, Icons.Outlined.Home),
+    DIRECTOR("director", "AI", Icons.Rounded.AutoAwesome, Icons.Outlined.AutoAwesome),
+    WORKSPACE("workspace", "Studio", Icons.Rounded.GraphicEq, Icons.Outlined.GraphicEq),
+    CREATE("create", "Create", Icons.Rounded.Palette, Icons.Outlined.Palette),
+    SETTINGS("settings", "Settings", Icons.Rounded.Settings, Icons.Outlined.Settings),
 }
 
 class MainActivity : ComponentActivity() {
@@ -115,6 +117,8 @@ private fun MelodyLabRootApp(vm: MainViewModel) {
     val memories by vm.memories.collectAsStateWithLifecycle()
     val activities by vm.activities.collectAsStateWithLifecycle()
     val snapshots by vm.snapshots.collectAsStateWithLifecycle()
+    val savedLyrics by vm.savedLyrics.collectAsStateWithLifecycle()
+    val customProviders by vm.customProviders.collectAsStateWithLifecycle()
     val localModels by vm.localModels.collectAsStateWithLifecycle()
     val memoryTelemetry by vm.memoryTelemetry.collectAsStateWithLifecycle()
     val isPlaying by vm.isPlaying.collectAsStateWithLifecycle()
@@ -208,7 +212,7 @@ private fun MelodyLabRootApp(vm: MainViewModel) {
                         startDestination = StudioDestination.HOME.route,
                         modifier = Modifier
                             .fillMaxWidth()
-                            .widthIn(max = 840.dp),
+                            .widthIn(max = 900.dp),
                     ) {
                         composable(StudioDestination.HOME.route) {
                             HomeScreen(
@@ -264,9 +268,33 @@ private fun MelodyLabRootApp(vm: MainViewModel) {
                                 currentStep = currentStep,
                                 waveform = waveform,
                                 onTogglePlay = vm::togglePlayback,
+                                onUndo = vm::undo,
+                                onRedo = vm::redo,
+                                onDuplicateProject = vm::duplicateCurrentProject,
+                                onToggleFavorite = vm::toggleProjectFavorite,
                                 onBpmChange = vm::updateBpm,
+                                onSetStepCount = vm::setSequencerStepCount,
+                                onSelectPatternSlot = vm::selectPatternSlot,
+                                onApplyGroovePreset = vm::applyGroovePreset,
                                 onToggleDrumStep = vm::toggleDrumStep,
+                                onUpdateStepDetail = vm::updateStepDetail,
+                                onApplyEuclidean = vm::applyEuclidean,
+                                onReverseRow = vm::reverseDrumRow,
+                                onShiftRow = vm::shiftDrumRow,
+                                onDuplicateFirstBar = vm::duplicateFirstBar,
+                                onClearRow = vm::clearDrumRow,
+                                onToggleRowMute = vm::toggleDrumRowMute,
+                                onToggleRowSolo = vm::toggleDrumRowSolo,
+                                onToggleRowLock = vm::toggleDrumRowLock,
+                                onHumanizeBank = vm::humanizeBank,
+                                onApplyFill = vm::applyFillToBank,
+                                onSaveDrumPreset = vm::saveCurrentDrumPreset,
+                                onAuditionDrum = { voice -> vm.auditionDrum(voice) },
+                                onUpdatePatternChain = vm::updatePatternChain,
                                 onTogglePianoRollNote = vm::togglePianoRollNote,
+                                onUpdateNoteVelocity = vm::updateNoteVelocityAtStep,
+                                onAnalyzeMonophonicAudio = vm::analyzeDemoMonophonicAudioToMidi,
+                                onSendTranscribedToMelody = vm::sendTranscribedNotesToMelody,
                                 onAuditionNote = vm::auditionNote,
                                 onUpdateWaveform = vm::updateTrackWaveform,
                                 onUpdateCutoff = vm::updateTrackCutoff,
@@ -276,10 +304,32 @@ private fun MelodyLabRootApp(vm: MainViewModel) {
                                 onToggleTrackLock = vm::toggleTrackLock,
                                 onUpdateMixSidechain = vm::updateMixSidechain,
                                 onUpdateMixReverb = vm::updateMixReverb,
+                                onUpdateMixChorus = vm::updateMixChorus,
+                                onUpdateMixDistortion = vm::updateMixDistortion,
                                 onUpdateMasteringLufs = vm::updateMasteringTargetLufs,
                                 onExportMidi = vm::exportMidi,
                                 onExportWav = vm::exportWav,
                                 onShareScript = vm::shareScriptIntent,
+                            )
+                        }
+
+                        composable(StudioDestination.CREATE.route) {
+                            CreativeStudioScreen(
+                                project = uiState.currentProject,
+                                activeLyrics = uiState.activeLyrics,
+                                savedLyrics = savedLyrics,
+                                activeCover = uiState.activeCover,
+                                scriptBundle = uiState.scriptBundle,
+                                onGenerateLyrics = vm::generateLyrics,
+                                onRegenerateLyricsSection = vm::regenerateLyricsSection,
+                                onUpdateLyricsLine = vm::updateLyricsLine,
+                                onSaveLyrics = vm::saveActiveLyrics,
+                                onSelectSavedLyrics = vm::selectSavedLyrics,
+                                onRebuildScript = vm::rebuildScriptBundle,
+                                onUpdateCover = vm::updateCover,
+                                onExportCoverSvg = vm::exportCoverSvg,
+                                onExportCoverPng = vm::exportCoverPng,
+                                onNotify = { msg -> vm.showBanner(msg) },
                             )
                         }
 
@@ -289,11 +339,19 @@ private fun MelodyLabRootApp(vm: MainViewModel) {
                                 models = localModels,
                                 memoryTelemetry = memoryTelemetry,
                                 memories = memories,
+                                customProviders = customProviders,
+                                providerTestStatus = uiState.providerTestStatus,
                                 onThemeModeChange = vm::setThemeMode,
                                 onAccentChange = vm::setAccentPalette,
+                                onRoutingModeChange = vm::setRoutingMode,
                                 onProviderChange = vm::setPreferredProvider,
                                 onLowRamChange = vm::setLowRamMode,
                                 onAiMemoryToggle = vm::setAiMemoryEnabled,
+                                onSaveCustomProvider = vm::saveCustomProvider,
+                                onDeleteCustomProvider = vm::deleteCustomProvider,
+                                onToggleProviderEnabled = vm::toggleProviderEnabled,
+                                onTestCustomProvider = vm::testCustomProvider,
+                                onRunFailoverTest = vm::runFailoverTest,
                                 onDownloadOrResume = vm.modelManager::startOrResumeDownload,
                                 onPauseDownload = vm.modelManager::pauseDownload,
                                 onCancelDownload = vm.modelManager::cancelDownload,
