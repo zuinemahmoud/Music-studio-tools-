@@ -669,4 +669,85 @@ class MelodyLabV2UnitTest {
         assertFalse(parsed[1].commercialAllowed)
         assertTrue(parsed[1].attributionRequired)
     }
+
+    @Test
+    fun `polyphonic audio-to-midi detects simultaneous chord notes`() {
+        val sr = 16000
+        val bpm = 120
+        val stepSamples = (sr * (60.0 / bpm) / 4.0).toInt()
+        val pcm = ShortArray(stepSamples * 4)
+        val freqs = listOf(220.0, 261.63, 329.63)
+        for (i in 0 until stepSamples) {
+            var sum = 0.0
+            for (f in freqs) {
+                sum += kotlin.math.sin(2.0 * kotlin.math.PI * f * i / sr) * 0.3
+            }
+            pcm[i] = (sum * 28000).toInt().toShort()
+        }
+        val report = com.example.domain.audio.AudioToMidiAnalyzer.analyzeFullReport(
+            pcm = pcm,
+            sampleRate = sr,
+            fallbackBpm = bpm,
+            sensitivity = 0.6f,
+            confidenceThreshold = 0.35f,
+            polyphonic = true,
+        )
+        assertTrue(report.notes.isNotEmpty())
+        assertEquals("Polyphonic (Spectral Chroma Chords)", report.modeLabel)
+        val detectedMidis = report.notes.map { it.midiNote }.toSet()
+        assertTrue("Expected chord notes, got $detectedMidis", detectedMidis.size >= 2)
+    }
+
+    @Test
+    fun `flac encoder produces valid fLaC binary header and verbatim audio frames`() {
+        val dummyFloats = FloatArray(4096 * 2) { idx ->
+            kotlin.math.sin(idx * 0.1).toFloat() * 0.5f
+        }
+        val flacBytes = com.example.domain.audio.AudioAndMidiExporter.encodeStereoFloatsToFlac(
+            interleavedLeftRight = dummyFloats,
+            sampleRate = 44100,
+            bitsPerSample = 16,
+        )
+        assertTrue("FLAC data too small", flacBytes.size > 100)
+        val magic = String(flacBytes.sliceArray(0..3), Charsets.US_ASCII)
+        assertEquals("fLaC", magic)
+        assertEquals(0x80.toByte(), flacBytes[4])
+    }
+
+    @Test
+    fun `3-band equalizer boosts and cuts low mid and high bands accurately`() {
+        val unity = com.example.domain.audio.DspAudioEngine.apply3BandEq(1.0f, 0f, 0f, 0f)
+        assertEquals(1.0f, unity, 0.05f)
+
+        val boostedLow = com.example.domain.audio.DspAudioEngine.apply3BandEq(1.0f, 6f, 0f, 0f)
+        assertTrue(boostedLow > unity)
+
+        val cutHigh = com.example.domain.audio.DspAudioEngine.apply3BandEq(1.0f, 0f, 0f, -6f)
+        assertTrue(cutHigh < unity)
+    }
+
+    @Test
+    fun `dsp audio engine plays custom drum samples when assigned`() {
+        val customPcm = ShortArray(512) { 15000 }
+        com.example.domain.audio.DspAudioEngine.assignSampleToVoice(com.example.domain.model.DrumVoice.KICK, customPcm)
+        assertTrue(com.example.domain.audio.DspAudioEngine.isSampleAssigned(com.example.domain.model.DrumVoice.KICK))
+        assertEquals(512, com.example.domain.audio.DspAudioEngine.getAssignedSample(com.example.domain.model.DrumVoice.KICK)?.size)
+
+        com.example.domain.audio.DspAudioEngine.clearSampleForVoice(com.example.domain.model.DrumVoice.KICK)
+        assertFalse(com.example.domain.audio.DspAudioEngine.isSampleAssigned(com.example.domain.model.DrumVoice.KICK))
+    }
+
+    @Test
+    fun `on-device local inference engine generates valid structured plan json`() {
+        val engine = com.example.domain.ai.LocalLlmInferenceEngine()
+        val json = engine.generatePlanJson(
+            brief = "Create a deep house track at 124 BPM in F# minor",
+            activeModelName = "SmolLM2-135M",
+            memorySummary = "mood=hypnotic",
+        )
+        assertTrue(json.contains("F#") || json.contains("minor"))
+        val validator = com.example.domain.ai.PlanSchemaValidator()
+        val validation = validator.validateJson(json, "LocalTest")
+        assertTrue("Validation should pass: ${validation.errors}", validation.isValid)
+    }
 }

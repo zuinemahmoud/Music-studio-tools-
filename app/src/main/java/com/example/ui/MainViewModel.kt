@@ -711,6 +711,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         sensitivity: Float = 0.5f,
         confidenceThreshold: Float = 0.5f,
         quantizeToDetectedKey: Boolean = true,
+        polyphonic: Boolean = false,
     ) {
         val fallbackBpm = _uiState.value.currentProject.bpm
         _uiState.update { it.copy(isTranscribingAudio = true) }
@@ -726,6 +727,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                         confidenceThreshold = confidenceThreshold,
                         quantizeToDetectedKey = quantizeToDetectedKey,
                         maxSteps = _uiState.value.currentProject.sequencerStepCount.coerceIn(16, 64),
+                        polyphonic = polyphonic,
                     )
                 }
                 val truncNote = if (decoded.truncated) " (first 30s analyzed)" else ""
@@ -2067,6 +2069,95 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             }.onFailure { err ->
                 _uiState.update { it.copy(bannerMessage = "Stems export failed: ${err.message}", isErrorBanner = true) }
             }
+        }
+    }
+
+    fun exportFlac(bitsPerSample: Int = _uiState.value.exportBitDepth) {
+        val validBits = if (bitsPerSample == 24) 24 else 16
+        viewModelScope.launch {
+            runCatching {
+                withContext(Dispatchers.IO) {
+                    AudioAndMidiExporter.exportFlac(
+                        context = context,
+                        project = _uiState.value.currentProject,
+                        engine = audioEngine,
+                        bitDepth = validBits,
+                    )
+                }
+            }.onSuccess { artifact ->
+                _uiState.update {
+                    it.copy(
+                        lastExport = artifact,
+                        bannerMessage = "Exported lossless ${artifact.fileName} (${artifact.sizeBytes / 1024} KB, ${validBits}-bit FLAC).",
+                        isErrorBanner = false,
+                    )
+                }
+            }.onFailure { err ->
+                _uiState.update { it.copy(bannerMessage = "FLAC export failed: ${err.message}", isErrorBanner = true) }
+            }
+        }
+    }
+
+    fun exportCompressedAudio() {
+        viewModelScope.launch {
+            runCatching {
+                withContext(Dispatchers.IO) {
+                    AudioAndMidiExporter.exportCompressedAudio(
+                        context = context,
+                        project = _uiState.value.currentProject,
+                        engine = audioEngine,
+                    )
+                }
+            }.onSuccess { artifact ->
+                _uiState.update {
+                    it.copy(
+                        lastExport = artifact,
+                        bannerMessage = "Exported compressed audio ${artifact.fileName} (${artifact.sizeBytes / 1024} KB).",
+                        isErrorBanner = false,
+                    )
+                }
+            }.onFailure { err ->
+                _uiState.update { it.copy(bannerMessage = "Compressed export failed: ${err.message}", isErrorBanner = true) }
+            }
+        }
+    }
+
+    fun assignSampleToDrumVoice(sampleItem: com.example.domain.model.AudioSampleItem, voice: DrumVoice) {
+        viewModelScope.launch {
+            runCatching {
+                withContext(Dispatchers.IO) {
+                    val uri = Uri.parse(sampleItem.uriString)
+                    val decodeResult = AudioFileDecoder.decodeUriToMonoPcm(context, uri)
+                    decodeResult.getOrThrow().pcmMono
+                }
+            }.onSuccess { pcm ->
+                DspAudioEngine.assignSampleToVoice(voice, pcm)
+                showBanner("Assigned sample '${sampleItem.name}' to drum voice ${voice.name}.")
+            }.onFailure { err ->
+                showBanner("Failed to assign sample: ${err.message}", isError = true)
+            }
+        }
+    }
+
+    fun clearSampleFromDrumVoice(voice: DrumVoice) {
+        DspAudioEngine.clearSampleForVoice(voice)
+        showBanner("Cleared custom sample for drum voice ${voice.name}.")
+    }
+
+    fun isDrumVoiceSampleAssigned(voice: DrumVoice): Boolean = DspAudioEngine.isSampleAssigned(voice)
+
+    fun updateTrackEq(trackId: String, lowDb: Float, midDb: Float, highDb: Float) {
+        mutateProject(saveSnapshot = false) { p ->
+            val updated = p.tracks.map { trk ->
+                if (trk.id == trackId) {
+                    trk.copy(
+                        eqLowDb = lowDb.coerceIn(-12f, 12f),
+                        eqMidDb = midDb.coerceIn(-12f, 12f),
+                        eqHighDb = highDb.coerceIn(-12f, 12f),
+                    )
+                } else trk
+            }
+            p.copy(tracks = updated)
         }
     }
 

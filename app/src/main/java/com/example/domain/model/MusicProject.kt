@@ -245,6 +245,9 @@ data class TrackModel(
     val notes: List<NoteEvent> = emptyList(),
     val drumRows: List<DrumPatternRow> = emptyList(),
     val samplePack: String = "Internal Analog DSP",
+    val eqLowDb: Float = 0f,
+    val eqMidDb: Float = 0f,
+    val eqHighDb: Float = 0f,
 )
 
 @JsonClass(generateAdapter = true)

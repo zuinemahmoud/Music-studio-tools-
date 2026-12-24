@@ -534,11 +534,38 @@ fun CreativeStudioScreen(
                                 )
                             }
                             Text(
-                                "Procedural SVG vector composer (NOT generative AI image synthesis). Optionally attach a local photo via zero-permission Android Photo Picker.",
+                                "Generative Vector & High-Res Cover Studio. Procedural synthesis + local photo compositing + high-resolution PNG export (up to 3000×3000).",
                                 style = MaterialTheme.typography.bodySmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                             )
-                            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .horizontalScroll(rememberScrollState()),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            ) {
+                                Button(
+                                    onClick = {
+                                        val randomStyle = CoverStyle.entries.random()
+                                        val randomPalette = SvgCoverGenerator.palettes.random()
+                                        onUpdateCover(
+                                            activeCover.copy(
+                                                style = randomStyle,
+                                                bgStartHex = randomPalette.bgStart,
+                                                bgEndHex = randomPalette.bgEnd,
+                                                accentHex = randomPalette.accent,
+                                                secondaryHex = randomPalette.secondary,
+                                                textHex = randomPalette.text,
+                                                seed = kotlin.random.Random.nextLong(),
+                                            )
+                                        )
+                                    },
+                                    modifier = Modifier.testTag("ai_generate_cover_style_btn"),
+                                ) {
+                                    Icon(Icons.Rounded.AutoAwesome, contentDescription = null, modifier = Modifier.size(16.dp))
+                                    Spacer(Modifier.width(4.dp))
+                                    Text("AI Generate Style")
+                                }
                                 OutlinedButton(
                                     onClick = {
                                         coverPhotoPicker.launch(

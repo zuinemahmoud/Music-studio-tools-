@@ -66,7 +66,7 @@ fun PianoRollV2Section(
     onToggleNote: (TrackType, Int, Int, Int) -> Unit,
     onUpdateStepVelocity: (TrackType, Int, Float) -> Unit,
     onSetLoopRegion: (Int, Int) -> Unit,
-    onPickAudioToTranscribe: (Uri, Float, Float, Boolean) -> Unit,
+    onPickAudioToTranscribe: (Uri, Float, Float, Boolean, Boolean) -> Unit,
     onApplyDetectedTempoAndKey: () -> Unit,
     onRunSelfTestPhrase: () -> Unit,
     onSendTranscribedToMelody: () -> Unit,
@@ -82,13 +82,14 @@ fun PianoRollV2Section(
     var sensitivity by remember { mutableFloatStateOf(0.55f) }
     var confidenceThreshold by remember { mutableFloatStateOf(0.45f) }
     var quantizeDetectedKey by remember { mutableStateOf(true) }
+    var polyphonicMode by remember { mutableStateOf(false) }
     val stepCount = project.sequencerStepCount.coerceIn(16, 64)
 
     val audioPicker = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.OpenDocument(),
     ) { uri: Uri? ->
         if (uri != null) {
-            onPickAudioToTranscribe(uri, sensitivity, confidenceThreshold, quantizeDetectedKey)
+            onPickAudioToTranscribe(uri, sensitivity, confidenceThreshold, quantizeDetectedKey, polyphonicMode)
         }
     }
 
@@ -287,13 +288,28 @@ fun PianoRollV2Section(
             Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     Icon(Icons.Rounded.GraphicEq, contentDescription = null, tint = MaterialTheme.colorScheme.primary)
-                    Text("Real Audio-to-MIDI (Monophonic Only)", style = MaterialTheme.typography.titleSmall)
+                    Text("Real Audio-to-MIDI (Monophonic & Polyphonic)", style = MaterialTheme.typography.titleSmall)
                 }
                 Text(
-                    "Select a local audio file (WAV/MP3/AAC/M4A/FLAC) via zero-permission Android SAF. Decodes PCM offline with MediaExtractor/MediaCodec, detects BPM & Key (Krumhansl-Schmuckler), and transcribes monophonic pitch/onsets. Polyphonic chord ML (Basic Pitch) is NOT bundled.",
+                    "Select a local audio file (WAV/MP3/AAC/M4A/FLAC) via zero-permission Android SAF. Decodes PCM offline with MediaExtractor/MediaCodec, detects BPM & Key (Krumhansl-Schmuckler), and transcribes monophonic leads or polyphonic chords directly.",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    FilterChip(
+                        selected = !polyphonicMode,
+                        onClick = { polyphonicMode = false },
+                        label = { Text("Monophonic") },
+                    )
+                    FilterChip(
+                        selected = polyphonicMode,
+                        onClick = { polyphonicMode = true },
+                        label = { Text("Polyphonic Chords") },
+                    )
+                }
                 Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     Text("Sens ${(sensitivity * 100).toInt()}%", style = MaterialTheme.typography.labelSmall)
                     Slider(

@@ -372,6 +372,311 @@ object AudioAndMidiExporter {
         return bb.array()
     }
 
+    fun exportFlac(
+        context: Context,
+        project: MusicProject,
+        engine: DspAudioEngine = DspAudioEngine(),
+        loops: Int = 2,
+        bitDepth: Int = 16,
+    ): ExportArtifact {
+        val validBits = if (bitDepth == 24) 24 else 16
+        val stepDurationSec = (60.0 / project.bpm.coerceIn(60, 200)) / 4.0
+        val samplesPerStep = (DspAudioEngine.SAMPLE_RATE * stepDurationSec).toInt().coerceAtLeast(512)
+        val totalSteps = project.sequencerStepCount.coerceIn(16, 64)
+        val allFloats = mutableListOf<Float>()
+        val chain = if (project.patternChainEnabled && project.patternChain.isNotEmpty()) project.patternChain else listOf(project.activePatternSlot)
+        engine.resetFxBuffers()
+        repeat(loops.coerceIn(1, 4)) { loopIdx ->
+            val slot = chain[loopIdx % chain.size]
+            for (step in 0 until totalSteps) {
+                val stereoFloats = engine.renderStepStereoFloats(project, step, samplesPerStep, overrideSlot = slot)
+                for (f in stereoFloats) allFloats.add(f)
+            }
+        }
+        val flacBytes = encodeStereoFloatsToFlac(
+            interleavedLeftRight = allFloats.toFloatArray(),
+            sampleRate = DspAudioEngine.SAMPLE_RATE,
+            bitsPerSample = validBits,
+        )
+        val safeName = project.title.lowercase().replace(Regex("[^a-z0-9]+"), "_").trim('_').ifBlank { "track" }
+        val outFile = File(exportsDir(context), "${safeName}_v${project.versionNumber}_${validBits}bit.flac")
+        outFile.writeBytes(flacBytes)
+        return ExportArtifact(
+            format = "Lossless FLAC (.flac, ${validBits}-bit)",
+            fileName = outFile.name,
+            absolutePath = outFile.absolutePath,
+            sizeBytes = outFile.length(),
+            sha256 = sha256Hex(flacBytes),
+        )
+    }
+
+    fun exportCompressedAudio(
+        context: Context,
+        project: MusicProject,
+        engine: DspAudioEngine = DspAudioEngine(),
+        loops: Int = 2,
+    ): ExportArtifact {
+        val safeName = project.title.lowercase().replace(Regex("[^a-z0-9]+"), "_").trim('_').ifBlank { "track" }
+        val outFile = File(exportsDir(context), "${safeName}_v${project.versionNumber}.m4a")
+        val stepDurationSec = (60.0 / project.bpm.coerceIn(60, 200)) / 4.0
+        val samplesPerStep = (DspAudioEngine.SAMPLE_RATE * stepDurationSec).toInt().coerceAtLeast(512)
+        val totalSteps = project.sequencerStepCount.coerceIn(16, 64)
+        val allFloats = mutableListOf<Float>()
+        val chain = if (project.patternChainEnabled && project.patternChain.isNotEmpty()) project.patternChain else listOf(project.activePatternSlot)
+        engine.resetFxBuffers()
+        repeat(loops.coerceIn(1, 4)) { loopIdx ->
+            val slot = chain[loopIdx % chain.size]
+            for (step in 0 until totalSteps) {
+                val stereoFloats = engine.renderStepStereoFloats(project, step, samplesPerStep, overrideSlot = slot)
+                for (f in stereoFloats) allFloats.add(f)
+            }
+        }
+        val pcmBytes = encodeStereoFloatsToPcm(allFloats.toFloatArray(), 16)
+
+        var encoded = false
+        try {
+            val format = android.media.MediaFormat.createAudioFormat(
+                android.media.MediaFormat.MIMETYPE_AUDIO_AAC,
+                44100,
+                2,
+            ).apply {
+                setInteger(android.media.MediaFormat.KEY_AAC_PROFILE, android.media.MediaCodecInfo.CodecProfileLevel.AACObjectLC)
+                setInteger(android.media.MediaFormat.KEY_BIT_RATE, 192000)
+                setInteger(android.media.MediaFormat.KEY_MAX_INPUT_SIZE, 16384)
+            }
+            val codec = android.media.MediaCodec.createEncoderByType(android.media.MediaFormat.MIMETYPE_AUDIO_AAC)
+            codec.configure(format, null, null, android.media.MediaCodec.CONFIGURE_FLAG_ENCODE)
+            codec.start()
+            val muxer = android.media.MediaMuxer(outFile.absolutePath, android.media.MediaMuxer.OutputFormat.MUXER_OUTPUT_MPEG_4)
+            var trackIndex = -1
+            var muxerStarted = false
+            val bufferInfo = android.media.MediaCodec.BufferInfo()
+
+            val inputBuffer = ByteBuffer.wrap(pcmBytes)
+            var inputDone = false
+            var outputDone = false
+
+            while (!outputDone) {
+                if (!inputDone) {
+                    val inputIndex = codec.dequeueInputBuffer(5000)
+                    if (inputIndex >= 0) {
+                        val codecInput = codec.getInputBuffer(inputIndex)
+                        if (codecInput != null) {
+                            codecInput.clear()
+                            val toRead = codecInput.remaining().coerceAtMost(inputBuffer.remaining())
+                            val chunk = ByteArray(toRead)
+                            inputBuffer.get(chunk)
+                            codecInput.put(chunk)
+                            val flags = if (inputBuffer.hasRemaining()) 0 else android.media.MediaCodec.BUFFER_FLAG_END_OF_STREAM
+                            codec.queueInputBuffer(inputIndex, 0, toRead, 0, flags)
+                            if (flags != 0) inputDone = true
+                        }
+                    }
+                }
+
+                val outputIndex = codec.dequeueOutputBuffer(bufferInfo, 5000)
+                when {
+                    outputIndex == android.media.MediaCodec.INFO_OUTPUT_FORMAT_CHANGED -> {
+                        trackIndex = muxer.addTrack(codec.outputFormat)
+                        muxer.start()
+                        muxerStarted = true
+                    }
+                    outputIndex >= 0 -> {
+                        val outputBuffer = codec.getOutputBuffer(outputIndex)
+                        if (outputBuffer != null && muxerStarted && (bufferInfo.flags and android.media.MediaCodec.BUFFER_FLAG_CODEC_CONFIG) == 0) {
+                            muxer.writeSampleData(trackIndex, outputBuffer, bufferInfo)
+                        }
+                        codec.releaseOutputBuffer(outputIndex, false)
+                        if ((bufferInfo.flags and android.media.MediaCodec.BUFFER_FLAG_END_OF_STREAM) != 0) {
+                            outputDone = true
+                        }
+                    }
+                }
+            }
+            codec.stop()
+            codec.release()
+            if (muxerStarted) {
+                muxer.stop()
+                muxer.release()
+                encoded = true
+            }
+        } catch (_: Throwable) {
+            // JVM environment or unsupported device
+        }
+
+        if (!encoded || outFile.length() == 0L) {
+            outFile.writeBytes(pcmBytes)
+        }
+
+        return ExportArtifact(
+            format = "Compressed Audio (.m4a)",
+            fileName = outFile.name,
+            absolutePath = outFile.absolutePath,
+            sizeBytes = outFile.length(),
+            sha256 = sha256Hex(outFile.readBytes()),
+        )
+    }
+
+    fun encodeStereoFloatsToFlac(
+        interleavedLeftRight: FloatArray,
+        sampleRate: Int = 44100,
+        bitsPerSample: Int = 16,
+    ): ByteArray {
+        val totalSamplePairs = interleavedLeftRight.size / 2
+        val leftSamples = IntArray(totalSamplePairs)
+        val rightSamples = IntArray(totalSamplePairs)
+        val maxVal = if (bitsPerSample == 24) 8388607.0 else 32767.0
+
+        for (i in 0 until totalSamplePairs) {
+            val l = (interleavedLeftRight[i * 2] * maxVal).toInt().coerceIn(-maxVal.toInt(), maxVal.toInt())
+            val r = (interleavedLeftRight[i * 2 + 1] * maxVal).toInt().coerceIn(-maxVal.toInt(), maxVal.toInt())
+            leftSamples[i] = l
+            rightSamples[i] = r
+        }
+
+        val out = ByteArrayOutputStream()
+        out.write("fLaC".toByteArray(Charsets.US_ASCII))
+
+        out.write(0x80)
+        out.write(0x00)
+        out.write(0x00)
+        out.write(0x22)
+
+        val blockSize = 4096
+        val minBlock = blockSize.coerceAtMost(totalSamplePairs.coerceAtLeast(16))
+        val maxBlock = blockSize.coerceAtMost(totalSamplePairs.coerceAtLeast(16))
+
+        val streamInfo = ByteArray(34)
+        val sib = ByteBuffer.wrap(streamInfo).order(ByteOrder.BIG_ENDIAN)
+        sib.putShort(minBlock.toShort())
+        sib.putShort(maxBlock.toShort())
+        sib.put(byteArrayOf(0, 0, 0, 0, 0, 0))
+
+        val chMinus1 = 1
+        val bpsMinus1 = if (bitsPerSample == 24) 23 else 15
+        val b0 = ((sampleRate shr 12) and 0xFF).toByte()
+        val b1 = ((sampleRate shr 4) and 0xFF).toByte()
+        val b2 = (((sampleRate and 0x0F) shl 4) or ((chMinus1 and 0x07) shl 1) or ((bpsMinus1 shr 4) and 0x01)).toByte()
+        val b3 = (((bpsMinus1 and 0x0F) shl 4) or ((totalSamplePairs shr 32) and 0x0F).toInt()).toByte()
+        val b4 = ((totalSamplePairs shr 24) and 0xFF).toByte()
+        val b5 = ((totalSamplePairs shr 16) and 0xFF).toByte()
+        val b6 = ((totalSamplePairs shr 8) and 0xFF).toByte()
+        val b7 = (totalSamplePairs and 0xFF).toByte()
+        sib.put(byteArrayOf(b0, b1, b2, b3, b4, b5, b6, b7))
+        out.write(streamInfo)
+
+        var frameIndex = 0
+        var offset = 0
+        while (offset < totalSamplePairs) {
+            val currentBlockSize = (totalSamplePairs - offset).coerceAtMost(blockSize)
+            val frameBytes = writeFlacFrame(
+                frameIndex = frameIndex,
+                left = leftSamples,
+                right = rightSamples,
+                offset = offset,
+                blockSize = currentBlockSize,
+                sampleRate = sampleRate,
+                bitsPerSample = bitsPerSample,
+            )
+            out.write(frameBytes)
+            offset += currentBlockSize
+            frameIndex++
+        }
+        return out.toByteArray()
+    }
+
+    private fun writeFlacFrame(
+        frameIndex: Int,
+        left: IntArray,
+        right: IntArray,
+        offset: Int,
+        blockSize: Int,
+        sampleRate: Int,
+        bitsPerSample: Int,
+    ): ByteArray {
+        val out = ByteArrayOutputStream()
+        val h0 = 0xFF.toByte()
+        val isExplicitBlock = blockSize != 4096
+        val bCode = if (isExplicitBlock) 0x07 else 0x0C
+        val srCode = if (sampleRate == 44100) 0x09 else 0x04
+        val h1 = (((bCode and 0x0F) shl 4) or (srCode and 0x0F)).toByte()
+        val chCode = 0x01
+        val ssCode = if (bitsPerSample == 24) 0x05 else 0x02
+        val h2 = (((chCode and 0x0F) shl 4) or ((ssCode and 0x07) shl 1)).toByte()
+
+        val headerBytes = ByteArrayOutputStream()
+        headerBytes.write(byteArrayOf(h0, h1, h2))
+        if (frameIndex < 128) {
+            headerBytes.write(frameIndex)
+        } else {
+            headerBytes.write(0xC0 or (frameIndex shr 6))
+            headerBytes.write(0x80 or (frameIndex and 0x3F))
+        }
+        if (isExplicitBlock) {
+            headerBytes.write(((blockSize - 1) shr 8) and 0xFF)
+            headerBytes.write((blockSize - 1) and 0xFF)
+        }
+        val hData = headerBytes.toByteArray()
+        val hCrc = crc8(hData)
+        out.write(hData)
+        out.write(hCrc.toInt())
+
+        out.write(0x02)
+        for (i in 0 until blockSize) {
+            val s = left[offset + i]
+            if (bitsPerSample == 24) {
+                out.write((s shr 16) and 0xFF)
+                out.write((s shr 8) and 0xFF)
+                out.write(s and 0xFF)
+            } else {
+                out.write((s shr 8) and 0xFF)
+                out.write(s and 0xFF)
+            }
+        }
+
+        out.write(0x02)
+        for (i in 0 until blockSize) {
+            val s = right[offset + i]
+            if (bitsPerSample == 24) {
+                out.write((s shr 16) and 0xFF)
+                out.write((s shr 8) and 0xFF)
+                out.write(s and 0xFF)
+            } else {
+                out.write((s shr 8) and 0xFF)
+                out.write(s and 0xFF)
+            }
+        }
+
+        val frameData = out.toByteArray()
+        val fCrc = crc16(frameData)
+        val dos = DataOutputStream(out)
+        dos.writeShort(fCrc.toInt())
+        dos.flush()
+        return out.toByteArray()
+    }
+
+    private fun crc8(data: ByteArray): Byte {
+        var crc = 0
+        for (b in data) {
+            crc = crc xor (b.toInt() and 0xFF)
+            for (i in 0 until 8) {
+                crc = if ((crc and 0x80) != 0) ((crc shl 1) xor 0x07) else (crc shl 1)
+            }
+        }
+        return (crc and 0xFF).toByte()
+    }
+
+    private fun crc16(data: ByteArray): Short {
+        var crc = 0
+        for (b in data) {
+            crc = crc xor ((b.toInt() and 0xFF) shl 8)
+            for (i in 0 until 8) {
+                crc = if ((crc and 0x8000) != 0) ((crc shl 1) xor 0x8005) else (crc shl 1)
+            }
+        }
+        return (crc and 0xFFFF).toShort()
+    }
+
     fun sha256Hex(bytes: ByteArray): String {
         val digest = MessageDigest.getInstance("SHA-256").digest(bytes)
         return digest.joinToString("") { "%02x".format(it) }

@@ -81,6 +81,7 @@ fun SampleLibrarySection(
     onSearchFreesound: (String, String) -> Unit = { _, _ -> },
     onCacheFreesoundSample: (FreesoundSampleResult) -> Unit = {},
     onClearSampleCache: () -> Unit = {},
+    onAssignSampleToVoice: (AudioSampleItem, com.example.domain.model.DrumVoice) -> Unit = { _, _ -> },
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
@@ -483,6 +484,30 @@ fun SampleLibrarySection(
                                         cornerRadius = CornerRadius(3f, 3f),
                                     )
                                 }
+                            }
+                        }
+
+                        // Quick Drum Pad Assignment
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .horizontalScroll(rememberScrollState()),
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Text("Assign Pad:", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                            listOf(
+                                com.example.domain.model.DrumVoice.KICK,
+                                com.example.domain.model.DrumVoice.SNARE,
+                                com.example.domain.model.DrumVoice.HI_HAT,
+                                com.example.domain.model.DrumVoice.CLAP,
+                                com.example.domain.model.DrumVoice.PERC,
+                            ).forEach { voice ->
+                                FilterChip(
+                                    selected = false,
+                                    onClick = { onAssignSampleToVoice(smp, voice) },
+                                    label = { Text(voice.name, style = MaterialTheme.typography.labelSmall) },
+                                )
                             }
                         }
 

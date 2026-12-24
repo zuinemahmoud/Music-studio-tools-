@@ -4,8 +4,12 @@ import com.example.domain.model.MusicalKey
 import com.example.domain.model.MusicalScale
 import com.example.domain.model.TranscribedMidiNote
 import com.example.domain.music.MusicTheory
+import kotlin.math.PI
+import kotlin.math.cos
 import kotlin.math.ln
+import kotlin.math.pow
 import kotlin.math.roundToInt
+import kotlin.math.sin
 import kotlin.math.sqrt
 
 data class AudioAnalysisReport(
@@ -18,14 +22,10 @@ data class AudioAnalysisReport(
 )
 
 /**
- * Lightweight, honest **Monophonic** Audio-to-MIDI Pitch, Onset, BPM & Key Analyzer.
+ * Audio-to-MIDI Pitch, Onset, BPM & Key Analyzer with Monophonic and Polyphonic chord modes.
  *
- * Uses normalized autocorrelation (with octave-error suppression) + RMS energy onset detection
- * + pitch-class histogram matching (Krumhansl-Schmuckler) in pure Kotlin.
- *
- * IMPORTANT: Strictly designed for **monophonic** leads, basslines, or humming.
- * Does NOT claim polyphonic chord separation (which requires a dedicated ML model
- * such as Basic Pitch / ONNX).
+ * Monophonic mode: Normalized autocorrelation + RMS energy onset detection.
+ * Polyphonic mode: Multi-pitch spectral chromagram detection for chords and concurrent voices.
  */
 object AudioToMidiAnalyzer {
 
@@ -43,18 +43,32 @@ object AudioToMidiAnalyzer {
         overrideKey: MusicalKey? = null,
         overrideScale: MusicalScale? = null,
         maxSteps: Int = 64,
+        polyphonic: Boolean = false,
     ): AudioAnalysisReport {
         val estBpm = estimateBpm(pcm, sampleRate, fallbackBpm)
-        val rawNotes = analyzeMonophonicPcm(
-            pcm = pcm,
-            sampleRate = sampleRate,
-            bpm = estBpm,
-            quantizeKey = overrideKey,
-            quantizeScale = overrideScale,
-            sensitivity = sensitivity,
-            confidenceThreshold = confidenceThreshold,
-            maxSteps = maxSteps,
-        )
+        val rawNotes = if (polyphonic) {
+            analyzePolyphonicPcm(
+                pcm = pcm,
+                sampleRate = sampleRate,
+                bpm = estBpm,
+                quantizeKey = overrideKey,
+                quantizeScale = overrideScale,
+                sensitivity = sensitivity,
+                confidenceThreshold = confidenceThreshold,
+                maxSteps = maxSteps,
+            )
+        } else {
+            analyzeMonophonicPcm(
+                pcm = pcm,
+                sampleRate = sampleRate,
+                bpm = estBpm,
+                quantizeKey = overrideKey,
+                quantizeScale = overrideScale,
+                sensitivity = sensitivity,
+                confidenceThreshold = confidenceThreshold,
+                maxSteps = maxSteps,
+            )
+        }
         val (estKey, estScale) = estimateKeyAndScale(rawNotes)
         val finalNotes = if (quantizeToDetectedKey && overrideKey == null && rawNotes.isNotEmpty()) {
             rawNotes.map { n ->
@@ -68,7 +82,90 @@ object AudioToMidiAnalyzer {
             detectedKey = overrideKey ?: estKey,
             detectedScale = overrideScale ?: estScale,
             durationSec = if (sampleRate > 0) pcm.size.toDouble() / sampleRate else 0.0,
+            modeLabel = if (polyphonic) "Polyphonic (Spectral Chroma Chords)" else "Monophonic (Autocorrelation)",
         )
+    }
+
+    fun analyzePolyphonicPcm(
+        pcm: ShortArray,
+        sampleRate: Int,
+        bpm: Int,
+        quantizeKey: MusicalKey? = null,
+        quantizeScale: MusicalScale? = null,
+        sensitivity: Float = 0.5f,
+        confidenceThreshold: Float = 0.40f,
+        maxSteps: Int = 64,
+        maxVoicesPerStep: Int = 4,
+    ): List<TranscribedMidiNote> {
+        if (pcm.isEmpty() || sampleRate <= 0) return emptyList()
+        val stepDurationSec = (60.0 / bpm.coerceIn(60, 200)) / 4.0
+        val samplesPerStep = (sampleRate * stepDurationSec).toInt().coerceAtLeast(256)
+        val totalSteps = (pcm.size / samplesPerStep).coerceIn(1, maxSteps.coerceIn(16, 64))
+        val rmsGate = (0.075 - sensitivity.coerceIn(0f, 1f) * 0.06).coerceIn(0.01, 0.08)
+
+        val results = mutableListOf<TranscribedMidiNote>()
+        val candidateMidis = (36..84).toList()
+
+        for (step in 0 until totalSteps) {
+            val start = step * samplesPerStep
+            val end = (start + samplesPerStep).coerceAtMost(pcm.size)
+            if (end - start < 128) continue
+            val window = pcm.sliceArray(start until end)
+            val rms = computeRms(window)
+            if (rms < rmsGate) continue
+
+            val energies = mutableListOf<Pair<Int, Double>>()
+            for (midi in candidateMidis) {
+                val freq = 440.0 * 2.0.pow((midi - 69) / 12.0)
+                val omega = 2.0 * PI * freq / sampleRate
+                var cosSum = 0.0
+                var sinSum = 0.0
+                val limit = window.size.coerceAtMost(1024)
+                for (i in 0 until limit step 2) {
+                    val s = window[i] / 32768.0
+                    cosSum += s * cos(omega * i)
+                    sinSum += s * sin(omega * i)
+                }
+                val energy = cosSum * cosSum + sinSum * sinSum
+                energies.add(midi to energy)
+            }
+
+            val maxEnergy = energies.maxOfOrNull { it.second } ?: 0.0
+            if (maxEnergy <= 1e-5) continue
+
+            val threshold = maxEnergy * confidenceThreshold.coerceIn(0.2f, 0.9f)
+            val activeCandidates = energies
+                .filter { it.second >= threshold }
+                .sortedByDescending { it.second }
+                .take(maxVoicesPerStep)
+
+            for ((midi, energy) in activeCandidates) {
+                val finalMidi = if (quantizeKey != null && quantizeScale != null) {
+                    MusicTheory.quantizeToScale(midi, quantizeKey, quantizeScale)
+                } else midi
+
+                val conf = (energy / maxEnergy).toFloat().coerceIn(0.2f, 1.0f)
+                val existing = results.find { it.midiNote == finalMidi && it.startStep + it.durationSteps == step }
+                if (existing != null) {
+                    val idx = results.indexOf(existing)
+                    results[idx] = existing.copy(
+                        durationSteps = existing.durationSteps + 1,
+                        confidence = ((existing.confidence + conf) / 2f).coerceIn(0f, 1f),
+                    )
+                } else {
+                    results.add(
+                        TranscribedMidiNote(
+                            midiNote = finalMidi,
+                            startStep = step,
+                            durationSteps = 1,
+                            confidence = conf,
+                            frequencyHz = 440.0 * 2.0.pow((finalMidi - 69) / 12.0),
+                        )
+                    )
+                }
+            }
+        }
+        return results
     }
 
     fun analyzeMonophonicPcm(

@@ -137,7 +137,7 @@ fun StudioWorkspaceScreen(
     onTogglePianoRollNote: (TrackType, Int, Int, Int) -> Unit,
     onUpdateNoteVelocity: (TrackType, Int, Float) -> Unit,
     onSetLoopRegion: (Int, Int) -> Unit,
-    onPickAudioToTranscribe: (Uri, Float, Float, Boolean) -> Unit,
+    onPickAudioToTranscribe: (Uri, Float, Float, Boolean, Boolean) -> Unit,
     onApplyDetectedTempoAndKey: () -> Unit,
     onRunSelfTestPhrase: () -> Unit,
     onSendTranscribedToMelody: () -> Unit,
@@ -153,6 +153,7 @@ fun StudioWorkspaceScreen(
     onUpdateCutoff: (TrackType, Float) -> Unit,
     onUpdateTrackVolume: (String, Float) -> Unit,
     onUpdateTrackPan: (String, Float) -> Unit = { _, _ -> },
+    onUpdateTrackEq: (String, Float, Float, Float) -> Unit = { _, _, _, _ -> },
     onToggleTrackMute: (String) -> Unit,
     onToggleTrackSolo: (String) -> Unit,
     onToggleTrackLock: (String) -> Unit,
@@ -166,12 +167,15 @@ fun StudioWorkspaceScreen(
     onSetExportBitDepth: (Int) -> Unit = {},
     onExportArrangementWav: (Int) -> Unit = {},
     onExportTrackStems: (Int) -> Unit = {},
+    onExportFlac: (Int) -> Unit = {},
+    onExportCompressedAudio: () -> Unit = {},
     onApplySynthPreset: (TrackType, SynthPreset) -> Unit = { _, _ -> },
     onUpdateFilterType: (TrackType, FilterType) -> Unit = { _, _ -> },
     onUpdateResonance: (TrackType, Float) -> Unit = { _, _ -> },
     onUpdateDetune: (TrackType, Float, Int) -> Unit = { _, _, _ -> },
     onUpdateLfo: (TrackType, Float, Float) -> Unit = { _, _, _ -> },
     onUpdateAdsr: (TrackType, Int, Int, Float, Int) -> Unit = { _, _, _, _, _ -> },
+    onAssignSampleToVoice: (AudioSampleItem, com.example.domain.model.DrumVoice) -> Unit = { _, _ -> },
     onSaveFreesoundKey: (String) -> Unit = {},
     onSearchFreesound: (String, String) -> Unit = { _, _ -> },
     onCacheFreesoundSample: (FreesoundSampleResult) -> Unit = {},
@@ -646,6 +650,32 @@ fun StudioWorkspaceScreen(
                                     modifier = Modifier.weight(1f),
                                 )
                             }
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(4.dp),
+                            ) {
+                                Text("EQ Low ${trk.eqLowDb.toInt()}dB", style = MaterialTheme.typography.labelSmall)
+                                Slider(
+                                    value = trk.eqLowDb,
+                                    onValueChange = { onUpdateTrackEq(trk.id, it, trk.eqMidDb, trk.eqHighDb) },
+                                    valueRange = -12f..12f,
+                                    modifier = Modifier.weight(1f),
+                                )
+                                Text("Mid ${trk.eqMidDb.toInt()}dB", style = MaterialTheme.typography.labelSmall)
+                                Slider(
+                                    value = trk.eqMidDb,
+                                    onValueChange = { onUpdateTrackEq(trk.id, trk.eqLowDb, it, trk.eqHighDb) },
+                                    valueRange = -12f..12f,
+                                    modifier = Modifier.weight(1f),
+                                )
+                                Text("Hi ${trk.eqHighDb.toInt()}dB", style = MaterialTheme.typography.labelSmall)
+                                Slider(
+                                    value = trk.eqHighDb,
+                                    onValueChange = { onUpdateTrackEq(trk.id, trk.eqLowDb, trk.eqMidDb, it) },
+                                    valueRange = -12f..12f,
+                                    modifier = Modifier.weight(1f),
+                                )
+                            }
                         }
                     }
                 }
@@ -704,12 +734,12 @@ fun StudioWorkspaceScreen(
                                 verticalAlignment = Alignment.CenterVertically,
                                 horizontalArrangement = Arrangement.spacedBy(8.dp),
                             ) {
-                                Text("WAV Depth:", style = MaterialTheme.typography.labelMedium)
+                                Text("WAV / FLAC Depth:", style = MaterialTheme.typography.labelMedium)
                                 listOf(16, 24).forEach { bits ->
                                     FilterChip(
                                         selected = uiState.exportBitDepth == bits,
                                         onClick = { onSetExportBitDepth(bits) },
-                                        label = { Text("$bits-bit PCM") },
+                                        label = { Text("$bits-bit") },
                                         modifier = Modifier.testTag("export_depth_${bits}"),
                                     )
                                 }
@@ -736,7 +766,7 @@ fun StudioWorkspaceScreen(
                                 ) {
                                     Icon(Icons.Rounded.Download, contentDescription = null, modifier = Modifier.size(16.dp))
                                     Spacer(Modifier.width(4.dp))
-                                    Text("Loop ${uiState.exportBitDepth}b")
+                                    Text("Loop WAV")
                                 }
                             }
                             Row(
@@ -760,11 +790,31 @@ fun StudioWorkspaceScreen(
                                     Text("Export Stems")
                                 }
                             }
-                            Text(
-                                "MP3 / FLAC encoders: Non intégré (Android APK ships WAV 16/24-bit stereo PCM, Stems WAV, Arrangement WAV, MIDI .mid, SVG/PNG).",
-                                style = MaterialTheme.typography.labelSmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            )
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            ) {
+                                Button(
+                                    onClick = { onExportFlac(uiState.exportBitDepth) },
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .testTag("export_flac_button"),
+                                ) {
+                                    Icon(Icons.Rounded.Download, contentDescription = null, modifier = Modifier.size(16.dp))
+                                    Spacer(Modifier.width(4.dp))
+                                    Text("Lossless FLAC")
+                                }
+                                Button(
+                                    onClick = onExportCompressedAudio,
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .testTag("export_compressed_button"),
+                                ) {
+                                    Icon(Icons.Rounded.Download, contentDescription = null, modifier = Modifier.size(16.dp))
+                                    Spacer(Modifier.width(4.dp))
+                                    Text("Compressed M4A")
+                                }
+                            }
                             if (uiState.lastStemExports.isNotEmpty()) {
                                 Text(
                                     "Stems exported: ${uiState.lastStemExports.size} files (${uiState.lastStemExports.joinToString { it.fileName }})",
@@ -838,6 +888,7 @@ fun StudioWorkspaceScreen(
                         onSearchFreesound = onSearchFreesound,
                         onCacheFreesoundSample = onCacheFreesoundSample,
                         onClearSampleCache = onClearSampleCache,
+                        onAssignSampleToVoice = onAssignSampleToVoice,
                     )
                 }
             }

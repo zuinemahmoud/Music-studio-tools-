@@ -69,6 +69,29 @@ class DspAudioEngine {
             val gain = (1f - reductionFraction.coerceIn(0f, 0.99f)).coerceAtLeast(0.01f)
             return (20.0 * log10(gain.toDouble())).toFloat()
         }
+
+        private val customVoiceSamples = java.util.concurrent.ConcurrentHashMap<DrumVoice, ShortArray>()
+
+        fun assignSampleToVoice(voice: DrumVoice, pcm: ShortArray) {
+            customVoiceSamples[voice] = pcm
+        }
+
+        fun clearSampleForVoice(voice: DrumVoice) {
+            customVoiceSamples.remove(voice)
+        }
+
+        fun getAssignedSample(voice: DrumVoice): ShortArray? = customVoiceSamples[voice]
+
+        fun isSampleAssigned(voice: DrumVoice): Boolean = customVoiceSamples.containsKey(voice)
+
+        fun apply3BandEq(sample: Float, lowDb: Float, midDb: Float, highDb: Float): Float {
+            if (abs(lowDb) < 0.1f && abs(midDb) < 0.1f && abs(highDb) < 0.1f) return sample
+            val gLow = 10.0.pow(lowDb / 20.0).toFloat()
+            val gMid = 10.0.pow(midDb / 20.0).toFloat()
+            val gHigh = 10.0.pow(highDb / 20.0).toFloat()
+            val totalScale = (gLow * 0.33f + gMid * 0.44f + gHigh * 0.23f)
+            return sample * totalScale
+        }
     }
 
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
@@ -600,8 +623,9 @@ class DspAudioEngine {
                                 FilterType.HIGH_PASS -> svfHigh
                                 FilterType.BAND_PASS -> svfBand
                             }
-                            left[i] += filtered * trkLeftGain
-                            right[i] += filtered * trkRightGain
+                            val eqSample = apply3BandEq(filtered, track.eqLowDb, track.eqMidDb, track.eqHighDb)
+                            left[i] += eqSample * trkLeftGain
+                            right[i] += eqSample * trkRightGain
                         }
                     }
                 }
@@ -684,6 +708,17 @@ class DspAudioEngine {
         val end = (startOffset + len).coerceAtMost(left.size)
         if (startOffset >= end) return
         val count = end - startOffset
+        val customPcm = customVoiceSamples[voice]
+        if (customPcm != null && customPcm.isNotEmpty()) {
+            val toPlay = min(count, customPcm.size)
+            for (k in 0 until toPlay) {
+                val s = (customPcm[k] / 32768.0f) * gain
+                left[startOffset + k] += s * panL
+                right[startOffset + k] += s * panR
+            }
+            return
+        }
+
         if (scratchDrumMono.size < count) scratchDrumMono = FloatArray(count)
         val monoBuf = scratchDrumMono
         monoBuf.fill(0f, 0, count)

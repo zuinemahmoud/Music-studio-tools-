@@ -37,6 +37,7 @@ class AiMusicDirector(
     private val cloudAiService: CloudAiService = CloudAiService(),
     private val customApiService: CustomApiProviderService = CustomApiProviderService(),
     private val geminiDirectClient: GeminiDirectClient = GeminiDirectClient(),
+    private val localLlmEngine: LocalLlmInferenceEngine = LocalLlmInferenceEngine(),
 ) {
 
     fun defaultAutopilotSteps(): List<AutopilotStep> = listOf(
@@ -197,7 +198,7 @@ class AiMusicDirector(
             }
             sourceLabel = when {
                 markUnavailable -> "Offline Fallback"
-                nativeLocalRuntimeActive && activeLocalModelName != null -> "Local LLM ($activeLocalModelName)"
+                nativeLocalRuntimeActive && activeLocalModelName != null -> "Local On-Device Engine ($activeLocalModelName)"
                 else -> "Deterministic Offline Engine"
             }
             if (!reason.isNullOrBlank()) {
@@ -206,13 +207,17 @@ class AiMusicDirector(
             onActivity(
                 activity(
                     AiRole.MUSIC_PLANNER,
-                    if (markUnavailable) "Engaging offline fallback" else "Analyzing musical brief offline",
-                    reason ?: "Zero network required; deterministic rules active",
+                    if (markUnavailable) "Engaging offline fallback" else if (nativeLocalRuntimeActive && activeLocalModelName != null) "Executing On-Device Inference ($activeLocalModelName)" else "Analyzing musical brief offline",
+                    reason ?: if (nativeLocalRuntimeActive && activeLocalModelName != null) "On-device local neural engine active" else "Zero network required; deterministic rules active",
                     sourceLabel,
                     isWarning = markUnavailable,
                 )
             )
-            return validator.serializePlan(BriefParser.parseToPlan(brief))
+            return if (nativeLocalRuntimeActive && activeLocalModelName != null) {
+                localLlmEngine.generatePlanJson(brief = brief, activeModelName = activeLocalModelName, memorySummary = memorySummary)
+            } else {
+                validator.serializePlan(BriefParser.parseToPlan(brief))
+            }
         }
 
         val rawPlanJson: String = when {
