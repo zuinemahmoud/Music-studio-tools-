@@ -36,6 +36,7 @@ class AiMusicDirector(
     val validator: PlanSchemaValidator = PlanSchemaValidator(),
     private val cloudAiService: CloudAiService = CloudAiService(),
     private val customApiService: CustomApiProviderService = CustomApiProviderService(),
+    private val geminiDirectClient: GeminiDirectClient = GeminiDirectClient(),
 ) {
 
     fun defaultAutopilotSteps(): List<AutopilotStep> = listOf(
@@ -66,6 +67,8 @@ class AiMusicDirector(
         nativeLocalRuntimeActive: Boolean = false,
         customProviders: List<CustomAiProvider> = emptyList(),
         keyLookup: (String) -> String? = { null },
+        geminiApiKey: String? = null,
+        geminiModelId: String = GeminiDirectClient.DEFAULT_MODEL,
         memories: List<AiMemoryPreference>,
         seed: Long,
         randomnessPercent: Int,
@@ -74,156 +77,249 @@ class AiMusicDirector(
         onActivity: (AiActivityEntry) -> Unit,
     ): PlanningOutcome {
         val memorySummary = memories.take(6).joinToString("; ") { "${it.key}=${it.value}" }
-        val enabledCustom = customProviders.filter { it.enabled }
+        val enabledCustom = customProviders.filter { it.enabled }.sortedWith(
+            compareBy({ it.isFallback }, { it.priority })
+        )
+        val bestLatencyCustom = if (routingMode == AiRoutingMode.BEST_AVAILABLE) {
+            enabledCustom.sortedWith(
+                compareBy(
+                    { if (it.lastLatencyMs > 0L) 0 else 1 },
+                    { if (it.lastLatencyMs > 0L) it.lastLatencyMs else Long.MAX_VALUE },
+                    { it.priority },
+                )
+            )
+        } else {
+            enabledCustom
+        }
+        val hasGeminiDirect = !geminiApiKey.isNullOrBlank()
         var engineStatus: AiEngineStatus = AiEngineStatus.OFFLINE_MODE
         var sourceLabel = "Offline BriefParser + DSP Rules"
         var errorBanner: String? = null
 
-        val rawPlanJson: String = when {
-            routingMode == AiRoutingMode.OFFLINE || preferredProvider == PreferredAiProvider.ALGORITHMIC_ONLY -> {
-                if (nativeLocalRuntimeActive && activeLocalModelName != null) {
-                    engineStatus = AiEngineStatus.LOCAL_AI_ACTIVE
-                    sourceLabel = "Local LLM ($activeLocalModelName)"
-                    onActivity(
-                        activity(
-                            AiRole.MUSIC_PLANNER,
-                            "Planning offline with $activeLocalModelName",
-                            "Native on-device inference (no network)",
-                            sourceLabel,
-                        )
-                    )
-                } else {
-                    engineStatus = AiEngineStatus.OFFLINE_MODE
-                    sourceLabel = "Deterministic Offline Engine"
-                    onActivity(
-                        activity(
-                            AiRole.MUSIC_PLANNER,
-                            "Analyzing musical brief offline",
-                            "Zero network required; deterministic rules active",
-                            sourceLabel,
-                        )
-                    )
-                }
-                validator.serializePlan(BriefParser.parseToPlan(brief))
-            }
-
-            // Try Custom OpenAI-compatible APIs first when enabled in ONLINE or HYBRID mode
-            enabledCustom.isNotEmpty() && (routingMode == AiRoutingMode.ONLINE || routingMode == AiRoutingMode.HYBRID) -> {
+        suspend fun tryCustomApis(chain: List<CustomAiProvider>): ProviderCallResult? {
+            if (chain.isEmpty()) return null
+            onActivity(
+                activity(
+                    AiRole.MUSIC_PLANNER,
+                    "Calling Custom API (${chain.first().name})",
+                    "Mode: ${routingMode.label} • Failover chain: ${chain.size}",
+                    "Custom API",
+                )
+            )
+            val res = customApiService.generatePlanJsonWithFailover(
+                providers = chain,
+                keyLookup = keyLookup,
+                brief = brief,
+                memorySummary = memorySummary,
+            )
+            if (res.ok) {
+                engineStatus = AiEngineStatus.CLOUD_AI_ACTIVE
+                sourceLabel = "Custom API (${res.providerName})"
                 onActivity(
                     activity(
                         AiRole.MUSIC_PLANNER,
-                        "Calling Custom API provider (${enabledCustom.first().name})",
-                        "Routing mode: ${routingMode.label} • Failover chain: ${enabledCustom.size}",
-                        "Custom API",
+                        "Received plan from ${res.providerName} (${res.latencyMs}ms)",
+                        "Passing raw output to zero-trust schema validator",
+                        sourceLabel,
                     )
                 )
-                val customRes = customApiService.generatePlanJsonWithFailover(
-                    providers = enabledCustom,
-                    keyLookup = keyLookup,
-                    brief = brief,
-                    memorySummary = memorySummary,
+            } else {
+                onActivity(
+                    activity(
+                        AiRole.DECISION_ENGINE,
+                        "Custom API failed — checking fallback",
+                        res.errorMessage ?: "Custom API error",
+                        "Failover",
+                        isWarning = true,
+                    )
                 )
-                if (customRes.ok) {
-                    engineStatus = AiEngineStatus.CLOUD_AI_ACTIVE
-                    sourceLabel = "Custom API (${customRes.providerName})"
-                    onActivity(
-                        activity(
-                            AiRole.MUSIC_PLANNER,
-                            "Received plan from ${customRes.providerName} (${customRes.latencyMs}ms)",
-                            "Passing raw output to zero-trust schema validator",
-                            sourceLabel,
+            }
+            return res
+        }
+
+        suspend fun tryGeminiDirect(): ProviderCallResult? {
+            val key = geminiApiKey?.trim().orEmpty()
+            if (key.isBlank()) return null
+            val sys = """
+                You are the AI Music Director planner for Melody Lab Studio.
+                Output ONLY raw valid JSON matching MusicProjectPlan (no markdown fences).
+                schemaVersion: 1, title, genre, bpm (60..200), key, scale (MINOR/MAJOR/DORIAN/PHRYGIAN/LYDIAN/MIXOLYDIAN/HARMONIC_MINOR/MELODIC_MINOR),
+                swing (0..0.35), mood, chordProgression, activeTracks, drumPatternKick, drumPatternSnare, drumPatternHiHat, drumPatternPerc,
+                arrangementOrder, mixSidechain, mixReverb, masteringTargetLufs, allowedCommands.
+                User preferences: $memorySummary
+            """.trimIndent()
+            onActivity(
+                activity(
+                    AiRole.MUSIC_PLANNER,
+                    "Calling Gemini Direct REST ($geminiModelId)",
+                    "Direct API key (no Firebase required) • Mode: ${routingMode.label}",
+                    "Gemini Direct",
+                )
+            )
+            val res = geminiDirectClient.generateContent(
+                apiKey = key,
+                modelId = geminiModelId,
+                systemPrompt = sys,
+                userPrompt = brief,
+                expectJson = true,
+                temperature = 0.65f,
+            )
+            if (res.ok) {
+                engineStatus = AiEngineStatus.CLOUD_AI_ACTIVE
+                sourceLabel = res.providerName
+                onActivity(
+                    activity(
+                        AiRole.MUSIC_PLANNER,
+                        "Received plan from ${res.providerName} (${res.latencyMs}ms)",
+                        "Passing raw output to zero-trust schema validator",
+                        sourceLabel,
+                    )
+                )
+            } else {
+                onActivity(
+                    activity(
+                        AiRole.DECISION_ENGINE,
+                        "Gemini Direct unavailable — checking fallback",
+                        res.errorMessage ?: "Gemini Direct error",
+                        "Failover",
+                        isWarning = true,
+                    )
+                )
+            }
+            return res
+        }
+
+        fun offlineFallback(reason: String? = null, markUnavailable: Boolean = false): String {
+            engineStatus = when {
+                markUnavailable -> AiEngineStatus.AI_UNAVAILABLE
+                nativeLocalRuntimeActive && activeLocalModelName != null -> AiEngineStatus.LOCAL_AI_ACTIVE
+                else -> AiEngineStatus.OFFLINE_MODE
+            }
+            sourceLabel = when {
+                markUnavailable -> "Offline Fallback"
+                nativeLocalRuntimeActive && activeLocalModelName != null -> "Local LLM ($activeLocalModelName)"
+                else -> "Deterministic Offline Engine"
+            }
+            if (!reason.isNullOrBlank()) {
+                errorBanner = reason
+            }
+            onActivity(
+                activity(
+                    AiRole.MUSIC_PLANNER,
+                    if (markUnavailable) "Engaging offline fallback" else "Analyzing musical brief offline",
+                    reason ?: "Zero network required; deterministic rules active",
+                    sourceLabel,
+                    isWarning = markUnavailable,
+                )
+            )
+            return validator.serializePlan(BriefParser.parseToPlan(brief))
+        }
+
+        val rawPlanJson: String = when {
+            routingMode == AiRoutingMode.OFFLINE ||
+                routingMode == AiRoutingMode.LOCAL_FIRST ||
+                preferredProvider == PreferredAiProvider.ALGORITHMIC_ONLY -> {
+                if (routingMode == AiRoutingMode.LOCAL_FIRST && !nativeLocalRuntimeActive && (bestLatencyCustom.isNotEmpty() || hasGeminiDirect)) {
+                    // Local native LLM runtime isn't bundled in this APK — fallback cleanly if cloud is ready
+                    val custom = tryCustomApis(bestLatencyCustom)
+                    if (custom != null && custom.ok) custom.content
+                    else {
+                        val gemini = tryGeminiDirect()
+                        if (gemini != null && gemini.ok) gemini.content
+                        else offlineFallback(
+                            reason = listOfNotNull(custom?.errorMessage, gemini?.errorMessage)
+                                .joinToString(" | ")
+                                .takeIf { it.isNotBlank() }
+                                ?.let { "Cloud fallback unavailable ($it). Used deterministic offline engine." },
+                            markUnavailable = custom != null || gemini != null,
                         )
-                    )
-                    customRes.content
+                    }
                 } else {
-                    val customErr = customRes.errorMessage ?: "Custom API error"
-                    onActivity(
-                        activity(
-                            AiRole.DECISION_ENGINE,
-                            "Custom API failed — attempting fallback",
-                            customErr,
-                            "Failover",
-                            isWarning = true,
-                        )
-                    )
-                    if (routingMode == AiRoutingMode.HYBRID && preferredProvider == PreferredAiProvider.CLOUD_GEMINI) {
-                        val cloudResult = cloudAiService.generatePlanJson(brief, memorySummary)
-                        if (cloudResult.isSuccess) {
-                            engineStatus = AiEngineStatus.CLOUD_AI_ACTIVE
-                            sourceLabel = "Cloud AI (Gemini fallback)"
-                            cloudResult.getOrThrow()
-                        } else {
-                            errorBanner = "Custom API ($customErr) and Cloud AI unavailable. Used deterministic offline engine."
-                            engineStatus = AiEngineStatus.AI_UNAVAILABLE
-                            sourceLabel = "Offline Fallback"
-                            validator.serializePlan(BriefParser.parseToPlan(brief))
+                    offlineFallback()
+                }
+            }
+
+            routingMode == AiRoutingMode.MANUAL -> {
+                when (preferredProvider) {
+                    PreferredAiProvider.CLOUD_GEMINI -> {
+                        val gemini = tryGeminiDirect()
+                        if (gemini != null && gemini.ok) gemini.content
+                        else {
+                            val cloudResult = cloudAiService.generatePlanJson(brief, memorySummary)
+                            if (cloudResult.isSuccess) {
+                                engineStatus = AiEngineStatus.CLOUD_AI_ACTIVE
+                                sourceLabel = "Cloud AI (Gemini Firebase)"
+                                cloudResult.getOrThrow()
+                            } else {
+                                offlineFallback(
+                                    reason = gemini?.errorMessage
+                                        ?: cloudResult.exceptionOrNull()?.localizedMessage
+                                        ?: "Gemini provider unavailable; used offline engine.",
+                                    markUnavailable = true,
+                                )
+                            }
                         }
-                    } else {
-                        errorBanner = "Custom API unavailable: $customErr. Used deterministic offline engine."
-                        engineStatus = AiEngineStatus.AI_UNAVAILABLE
-                        sourceLabel = "Offline Fallback (after Custom API error)"
-                        validator.serializePlan(BriefParser.parseToPlan(brief))
+                    }
+                    else -> {
+                        val custom = tryCustomApis(enabledCustom.take(1))
+                        if (custom != null && custom.ok) custom.content
+                        else offlineFallback(
+                            reason = custom?.errorMessage?.let { "Manual provider failed: $it. Used offline engine." },
+                            markUnavailable = custom != null,
+                        )
                     }
                 }
             }
 
-            preferredProvider == PreferredAiProvider.CLOUD_GEMINI -> {
-                onActivity(
-                    activity(
-                        AiRole.MUSIC_PLANNER,
-                        "Calling optional Cloud AI (Gemini)",
-                        "Streaming structured MusicProjectPlan schema via Firebase AI Logic",
-                        "Cloud AI",
-                    )
-                )
-                val cloudResult = cloudAiService.generatePlanJson(brief, memorySummary)
-                if (cloudResult.isSuccess) {
-                    engineStatus = AiEngineStatus.CLOUD_AI_ACTIVE
-                    sourceLabel = "Cloud AI (Gemini)"
-                    cloudResult.getOrThrow()
+            routingMode == AiRoutingMode.ONLINE ||
+                routingMode == AiRoutingMode.CLOUD_FIRST ||
+                routingMode == AiRoutingMode.BEST_AVAILABLE ||
+                routingMode == AiRoutingMode.HYBRID -> {
+                val customRes = tryCustomApis(bestLatencyCustom)
+                if (customRes != null && customRes.ok) {
+                    customRes.content
                 } else {
-                    val reason = cloudResult.exceptionOrNull()?.localizedMessage ?: "Cloud AI unavailable"
-                    errorBanner = "Cloud AI error: $reason. Falling back to deterministic offline engine."
-                    engineStatus = AiEngineStatus.AI_UNAVAILABLE
-                    sourceLabel = "Offline Fallback (after Cloud error)"
-                    onActivity(
-                        activity(
-                            AiRole.DECISION_ENGINE,
-                            "Cloud AI unavailable — engaging offline fallback",
-                            reason,
-                            "Decision Engine",
-                            isWarning = true,
+                    val geminiRes = tryGeminiDirect()
+                    if (geminiRes != null && geminiRes.ok) {
+                        geminiRes.content
+                    } else if (preferredProvider == PreferredAiProvider.CLOUD_GEMINI) {
+                        onActivity(
+                            activity(
+                                AiRole.MUSIC_PLANNER,
+                                "Calling optional Cloud AI (Firebase Gemini)",
+                                "Fallback via Firebase AI Logic",
+                                "Cloud AI",
+                            )
                         )
-                    )
-                    validator.serializePlan(BriefParser.parseToPlan(brief))
+                        val cloudResult = cloudAiService.generatePlanJson(brief, memorySummary)
+                        if (cloudResult.isSuccess) {
+                            engineStatus = AiEngineStatus.CLOUD_AI_ACTIVE
+                            sourceLabel = "Cloud AI (Gemini Firebase)"
+                            cloudResult.getOrThrow()
+                        } else {
+                            val reason = listOfNotNull(
+                                customRes?.errorMessage,
+                                geminiRes?.errorMessage,
+                                cloudResult.exceptionOrNull()?.localizedMessage,
+                            ).joinToString(" | ").ifBlank { "All cloud providers unavailable" }
+                            offlineFallback(
+                                reason = "$reason. Falling back to deterministic offline engine.",
+                                markUnavailable = true,
+                            )
+                        }
+                    } else {
+                        val err = listOfNotNull(customRes?.errorMessage, geminiRes?.errorMessage)
+                            .joinToString(" | ")
+                            .takeIf { it.isNotBlank() }
+                        offlineFallback(
+                            reason = err?.let { "Cloud APIs unavailable ($it). Used deterministic offline engine." },
+                            markUnavailable = err != null,
+                        )
+                    }
                 }
             }
 
-            else -> {
-                engineStatus = if (nativeLocalRuntimeActive && activeLocalModelName != null) {
-                    AiEngineStatus.LOCAL_AI_ACTIVE
-                } else {
-                    AiEngineStatus.OFFLINE_MODE
-                }
-                sourceLabel = if (nativeLocalRuntimeActive && activeLocalModelName != null) {
-                    "Local LLM ($activeLocalModelName)"
-                } else {
-                    "Deterministic Offline Engine"
-                }
-                onActivity(
-                    activity(
-                        AiRole.MUSIC_PLANNER,
-                        "Analyzing musical brief offline",
-                        if (activeLocalModelName != null && !nativeLocalRuntimeActive) {
-                            "Native llama.cpp runtime not bundled; deterministic rules active"
-                        } else {
-                            "Zero network required; deterministic rules active"
-                        },
-                        sourceLabel,
-                    )
-                )
-                validator.serializePlan(BriefParser.parseToPlan(brief))
-            }
+            else -> offlineFallback()
         }
 
         // Strict zero-trust schema validation & security check

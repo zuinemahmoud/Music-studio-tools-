@@ -223,6 +223,41 @@ class MelodyLabRobolectricTest {
         assertTrue(artifact.sizeBytes > 40L)
         assertEquals(64, artifact.sha256.length)
     }
+
+    @Test
+    fun `wav 24bit export writes genuine 24-bit pcm header and larger payload than 16bit`() {
+        val project = AlgorithmicMusicEngine.buildDefaultProject()
+        val engine = com.example.domain.audio.DspAudioEngine()
+        val wav16 = AudioAndMidiExporter.exportWavLoop(context, project, engine, loops = 1, bitsPerSample = 16)
+        val wav24 = AudioAndMidiExporter.exportWavLoop(context, project, engine, loops = 1, bitsPerSample = 24)
+
+        val bytes24 = java.io.File(wav24.absolutePath).readBytes()
+        val bitsField = (bytes24[34].toInt() and 0xFF) or ((bytes24[35].toInt() and 0xFF) shl 8)
+        assertEquals("WAV header bitsPerSample must be 24", 24, bitsField)
+        assertEquals("RIFF", String(bytes24.copyOfRange(0, 4)))
+        assertTrue("24-bit PCM payload must be ~1.5x larger than 16-bit (${wav24.sizeBytes} vs ${wav16.sizeBytes})", wav24.sizeBytes > wav16.sizeBytes * 1.4)
+    }
+
+    @Test
+    fun `arrangement wav and track stems export real playable files`() {
+        val base = AlgorithmicMusicEngine.buildDefaultProject()
+        val shortProj = base.copy(
+            arrangement = listOf(
+                com.example.domain.model.ArrangementSection("sec_intro", com.example.domain.model.SectionType.INTRO, "Intro", 2, 0.5f, listOf(com.example.domain.model.TrackType.DRUMS)),
+                com.example.domain.model.ArrangementSection("sec_drop", com.example.domain.model.SectionType.DROP, "Drop", 2, 1.0f, listOf(com.example.domain.model.TrackType.DRUMS, com.example.domain.model.TrackType.MAIN_BASS)),
+            )
+        )
+        val engine = com.example.domain.audio.DspAudioEngine()
+        val arr = AudioAndMidiExporter.exportArrangementWav(context, shortProj, engine, bitsPerSample = 16, maxBars = 4)
+        assertTrue(arr.fileName.endsWith(".wav"))
+        assertTrue(arr.sizeBytes > 10_000L)
+
+        val stems = AudioAndMidiExporter.exportTrackStems(context, shortProj, engine, bitsPerSample = 16)
+        assertTrue("Expected at least 2 unmuted track stems", stems.size >= 2)
+        stems.forEach { stem ->
+            assertTrue(stem.fileName.contains("_stem_"))
+            assertTrue(stem.sizeBytes > 10_000L)
+            assertEquals(64, stem.sha256.length)
+        }
+    }
 }
-
-

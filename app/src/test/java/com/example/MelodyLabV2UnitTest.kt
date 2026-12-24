@@ -528,5 +528,145 @@ class MelodyLabV2UnitTest {
         assertTrue("Synth pan -1 should strongly favor L ($leftL) over R ($leftR)", leftL > leftR * 10.0)
         assertTrue("Synth pan +1 should strongly favor R ($rightR) over L ($rightL)", rightR > rightL * 10.0)
     }
-}
 
+    @Test
+    fun `music theory parses extended chords, inverts voicings, and validates harmonic coherence`() {
+        val m9 = com.example.domain.music.MusicTheory.parseChordSymbolToMidi("Fm9", com.example.domain.model.MusicalKey.F, com.example.domain.model.MusicalScale.MINOR, 0, 3)
+        assertTrue("Fm9 should have 5 chord tones", m9.size == 5)
+        val maj9 = com.example.domain.music.MusicTheory.parseChordSymbolToMidi("Cmaj9", com.example.domain.model.MusicalKey.C, com.example.domain.model.MusicalScale.MAJOR, 0, 3)
+        assertTrue("Cmaj9 should have 5 chord tones", maj9.size == 5)
+        val dim7 = com.example.domain.music.MusicTheory.parseChordSymbolToMidi("Bdim7", com.example.domain.model.MusicalKey.B, com.example.domain.model.MusicalScale.MINOR, 0, 3)
+        assertEquals(4, dim7.size)
+        val inv = com.example.domain.music.MusicTheory.invertChord(listOf(60, 64, 67), 1)
+        assertEquals(listOf(64, 67, 72), inv)
+
+        val base = AlgorithmicMusicEngine.buildDefaultProject()
+        val withOutOfScale = base.copy(
+            tracks = base.tracks.map { t ->
+                if (t.type == com.example.domain.model.TrackType.MAIN_MELODY) {
+                    val outNote = (base.rootKey.semitoneOffset + 1) % 12 + 60 // minor 2nd (out of minor scale)
+                    t.copy(notes = listOf(com.example.domain.model.NoteEvent(outNote, 0, 2, 0.85f)))
+                } else t
+            }
+        )
+        val before = com.example.domain.music.MusicTheory.validateHarmonicCoherence(withOutOfScale)
+        assertTrue("Expected out-of-scale note detected", before.outOfKeyNotes >= 1)
+        val fixed = com.example.domain.music.MusicTheory.quantizeProjectToScale(withOutOfScale)
+        val after = com.example.domain.music.MusicTheory.validateHarmonicCoherence(fixed)
+        assertEquals(0, after.outOfKeyNotes)
+    }
+
+    @Test
+    fun `composition variant generator creates playable batch while preserving locked tracks`() {
+        val base = AlgorithmicMusicEngine.buildDefaultProject()
+        val lockedProject = base.copy(
+            tracks = base.tracks.map { t ->
+                if (t.type == com.example.domain.model.TrackType.MAIN_BASS) t.copy(locked = true) else t
+            }
+        )
+        val lockedBass = lockedProject.tracks.first { it.type == com.example.domain.model.TrackType.MAIN_BASS }
+        val batch = com.example.domain.music.CompositionVariantGenerator.generateBatch(lockedProject, 777L)
+        assertEquals(6, batch.size)
+        batch.forEach { proposal ->
+            val afterBass = proposal.project.tracks.first { it.type == com.example.domain.model.TrackType.MAIN_BASS }
+            assertEquals("Locked bass notes must stay unchanged in ${proposal.title}", lockedBass.notes, afterBass.notes)
+            assertTrue("Expected lockedPreservedCount >= 1", proposal.lockedPreservedCount >= 1)
+        }
+    }
+
+    @Test
+    fun `synth preset library ships 16 distinct presets and sequencer has 12 groove presets`() {
+        val presets = com.example.domain.music.SynthPresetLibrary.allPresets
+        assertEquals(16, presets.size)
+        assertEquals(16, presets.map { it.id }.toSet().size)
+        assertEquals(12, SequencerEngine.groovePresetNames.size)
+        SequencerEngine.groovePresetNames.forEach { name ->
+            val bank = SequencerEngine.buildPresetBank(name, PatternSlot.A, 16)
+            assertEquals(DrumVoice.entries.size, bank.rows.size)
+        }
+    }
+
+    @Test
+    fun `custom api model discovery parses openai and ollama catalogs`() {
+        val openAiJson = """{"object":"list","data":[{"id":"gpt-4o-mini"},{"id":"llama-3.3-70b"}]}"""
+        val ollamaJson = """{"models":[{"name":"llama3.2:1b"},{"name":"models/gemini-2.5-flash"}]}"""
+        val svc = CustomApiProviderService()
+        assertEquals(listOf("gpt-4o-mini", "llama-3.3-70b"), svc.parseDiscoveredModels(openAiJson))
+        assertEquals(listOf("llama3.2:1b", "gemini-2.5-flash"), svc.parseDiscoveredModels(ollamaJson))
+    }
+
+    @Test
+    fun `gemini direct client parses content response and surfaces 429 quota clearly`() = runBlocking {
+        val mockOk = Interceptor { chain ->
+            val body = if (chain.request().url.toString().contains("discover")) {
+                """{"models":[{"name":"models/gemini-2.5-flash","supportedGenerationMethods":["generateContent"]}]}"""
+            } else {
+                """{"candidates":[{"content":{"parts":[{"text":"{\"bpm\":124}"}]}}]}"""
+            }
+            Response.Builder().request(chain.request()).protocol(Protocol.HTTP_1_1)
+                .code(200).message("OK").body(body.toResponseBody("application/json".toMediaType())).build()
+        }
+        val okClient = com.example.domain.ai.GeminiDirectClient(OkHttpClient.Builder().addInterceptor(mockOk).build())
+        val genRes = okClient.generateContent("fake-key", "gemini-2.5-flash", "sys", "usr", expectJson = true)
+        assertTrue(genRes.ok)
+        assertEquals("{\"bpm\":124}", genRes.content)
+
+        val mock429 = Interceptor { chain ->
+            Response.Builder().request(chain.request()).protocol(Protocol.HTTP_1_1)
+                .code(429).message("Too Many Requests")
+                .body("quota exceeded".toResponseBody("text/plain".toMediaType())).build()
+        }
+        val rateClient = com.example.domain.ai.GeminiDirectClient(OkHttpClient.Builder().addInterceptor(mock429).build())
+        val rateRes = rateClient.generateContent("fake-key", "gemini-2.5-flash", "sys", "usr")
+        assertFalse(rateRes.ok)
+        assertTrue("Expected quota hint: ${rateRes.errorMessage}", rateRes.errorMessage?.contains("429") == true)
+    }
+
+    @Test
+    fun `dsp svf high pass vs low pass, pulse and noise oscillators, and unison render cleanly`() {
+        val base = AlgorithmicMusicEngine.buildDefaultProject()
+        val note = com.example.domain.model.NoteEvent(midiNote = 57, startStep = 0, durationSteps = 4, velocity = 0.9f)
+        fun render(wf: com.example.domain.model.OscillatorWaveform, ft: com.example.domain.model.FilterType, cutoff: Float, unison: Int = 1): ShortArray {
+            val proj = base.copy(
+                mix = base.mix.copy(reverbMix = 0f, chorusDepth = 0f, sidechainAmount = 0f),
+                tracks = base.tracks.map { t ->
+                    if (t.type == com.example.domain.model.TrackType.MAIN_MELODY) {
+                        t.copy(
+                            muted = false, solo = true, volume = 0.9f, pan = 0f, notes = listOf(note),
+                            preset = t.preset.copy(
+                                waveform = wf, filterType = ft, filterCutoffHz = cutoff,
+                                resonance = 0.35f, attackMs = 5, decayMs = 200, sustain = 0.8f, releaseMs = 80,
+                                detuneCents = if (unison == 2) 12f else 0f, unisonVoices = unison,
+                                lfoRateHz = 4f, lfoDepth = 0.25f,
+                            ),
+                        )
+                    } else t.copy(muted = true, solo = false)
+                },
+            )
+            return com.example.domain.audio.DspAudioEngine().renderStepStereoPcm(proj, 0, 2048, PatternSlot.A)
+        }
+        val lp = render(com.example.domain.model.OscillatorWaveform.PULSE, com.example.domain.model.FilterType.LOW_PASS, 400f, unison = 2)
+        val hp = render(com.example.domain.model.OscillatorWaveform.PULSE, com.example.domain.model.FilterType.HIGH_PASS, 2200f)
+        val noise = render(com.example.domain.model.OscillatorWaveform.NOISE, com.example.domain.model.FilterType.BAND_PASS, 1500f)
+        fun energy(pcm: ShortArray) = (0 until 2048).sumOf { kotlin.math.abs(pcm[it * 2].toDouble()) }
+        assertTrue("Expected audible PULSE LP unison output", energy(lp) > 50_000.0)
+        assertTrue("Expected audible PULSE HP output", energy(hp) > 10_000.0)
+        assertTrue("Expected audible NOISE BP output", energy(noise) > 10_000.0)
+    }
+
+    @Test
+    fun `freesound client parses results with accurate cc0 and attribution flags`() {
+        val sampleJson = """
+            {"results":[
+              {"id":"101","name":"Kick 01","username":"dj_alpha","license":"http://creativecommons.org/publicdomain/zero/1.0/","url":"https://freesound.org/s/101/","previews":{"preview-hq-mp3":"https://freesound.org/data/101.mp3"},"duration":1.4,"tags":["kick","house"]},
+              {"id":"202","name":"Pad Loop","username":"synth_lab","license":"https://creativecommons.org/licenses/by-nc/4.0/","url":"https://freesound.org/s/202/","previews":{"preview-lq-mp3":"https://freesound.org/data/202.mp3"},"duration":6.2,"tags":["pad"]}
+            ]}
+        """.trimIndent()
+        val parsed = com.example.domain.audio.FreesoundCatalogClient().parseSearchJson(sampleJson)
+        assertEquals(2, parsed.size)
+        assertTrue(parsed[0].commercialAllowed)
+        assertFalse(parsed[0].attributionRequired)
+        assertFalse(parsed[1].commercialAllowed)
+        assertTrue(parsed[1].attributionRequired)
+    }
+}

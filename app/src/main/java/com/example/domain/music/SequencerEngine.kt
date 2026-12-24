@@ -19,9 +19,15 @@ object SequencerEngine {
 
     val groovePresetNames: List<String> = listOf(
         "Deep House",
+        "House Classic",
+        "Melodic Techno",
         "UK Garage 2-Step",
         "Afro House",
         "Tech House",
+        "Minimal Micro",
+        "Tribal Perc",
+        "Hip-Hop Boom Bap",
+        "Ambient Pulse",
         "Breakbeat",
         "Trap Bounce",
     )
@@ -136,6 +142,50 @@ object SequencerEngine {
                     row.copy(stepDetails = det, accentVelocity = det.map { it.velocity })
                 },
                 buildRowFromIndices(DrumVoice.OPEN_HAT, tile(listOf(4, 12)), n, 0.64f),
+            )
+            "House Classic" -> listOf(
+                buildRowFromIndices(DrumVoice.KICK, tile(listOf(0, 4, 8, 12)), n, 0.96f),
+                buildRowFromIndices(DrumVoice.CLAP, tile(listOf(4, 12)), n, 0.82f),
+                buildRowFromIndices(DrumVoice.OPEN_HAT, tile(listOf(2, 6, 10, 14)), n, 0.72f),
+                buildRowFromIndices(DrumVoice.HI_HAT, tile((0..15).toList()), n, 0.50f),
+                buildRowFromIndices(DrumVoice.RIDE, tile(listOf(0, 2, 4, 6, 8, 10, 12, 14)), n, 0.42f),
+                buildRowFromIndices(DrumVoice.CRASH, listOf(0), n, 0.48f),
+            )
+            "Melodic Techno" -> listOf(
+                buildRowFromIndices(DrumVoice.KICK, tile(listOf(0, 4, 8, 12)), n, 0.98f),
+                buildRowFromIndices(DrumVoice.CLAP, tile(listOf(4, 12)), n, 0.76f),
+                buildRowFromIndices(DrumVoice.HI_HAT, tile(listOf(2, 6, 10, 14)), n, 0.70f),
+                buildRowFromIndices(DrumVoice.SHAKER, tile(listOf(1, 3, 5, 7, 9, 11, 13, 15)), n, 0.46f),
+                buildRowFromIndices(DrumVoice.PERC, tile(listOf(3, 6, 11, 14)), n, 0.60f),
+                buildRowFromIndices(DrumVoice.RIDE, tile(listOf(2, 6, 10, 14)), n, 0.38f),
+            )
+            "Minimal Micro" -> listOf(
+                buildRowFromIndices(DrumVoice.KICK, tile(listOf(0, 4, 8, 12)), n, 0.88f),
+                buildRowFromIndices(DrumVoice.RIM, tile(listOf(4, 12, 15)), n, 0.64f),
+                buildRowFromIndices(DrumVoice.HI_HAT, tile(listOf(2, 6, 10, 14)), n, 0.56f),
+                buildRowFromIndices(DrumVoice.SHAKER, euclideanIndices(n, (n * 7) / 16, 1), n, 0.38f),
+                buildRowFromIndices(DrumVoice.PERC, tile(listOf(7, 13)), n, 0.52f),
+            )
+            "Tribal Perc" -> listOf(
+                buildRowFromIndices(DrumVoice.KICK, tile(listOf(0, 4, 8, 12)), n, 0.94f),
+                buildRowFromIndices(DrumVoice.CONGA, euclideanIndices(n, (n * 7) / 16, 0), n, 0.80f),
+                buildRowFromIndices(DrumVoice.BONGO, euclideanIndices(n, (n * 5) / 16, 2), n, 0.72f),
+                buildRowFromIndices(DrumVoice.TOM, tile(listOf(6, 11, 14)), n, 0.76f),
+                buildRowFromIndices(DrumVoice.SHAKER, tile((0..15).toList()), n, 0.44f),
+                buildRowFromIndices(DrumVoice.CLAP, tile(listOf(4, 12)), n, 0.62f),
+            )
+            "Hip-Hop Boom Bap" -> listOf(
+                buildRowFromIndices(DrumVoice.KICK, tile(listOf(0, 3, 7, 10)), n, 0.95f),
+                buildRowFromIndices(DrumVoice.SNARE, tile(listOf(4, 12)), n, 0.92f),
+                buildRowFromIndices(DrumVoice.HI_HAT, tile(listOf(0, 2, 4, 6, 8, 10, 12, 14)), n, 0.62f),
+                buildRowFromIndices(DrumVoice.OPEN_HAT, tile(listOf(14)), n, 0.58f),
+                buildRowFromIndices(DrumVoice.RIM, tile(listOf(9)), n, 0.50f),
+            )
+            "Ambient Pulse" -> listOf(
+                buildRowFromIndices(DrumVoice.KICK, listOf(0, 16).filter { it < n }, n, 0.62f),
+                buildRowFromIndices(DrumVoice.SHAKER, euclideanIndices(n, (n * 3) / 16, 2), n, 0.34f),
+                buildRowFromIndices(DrumVoice.RIM, tile(listOf(6, 14)), n, 0.38f),
+                buildRowFromIndices(DrumVoice.RIDE, listOf(0), n, 0.30f),
             )
             else -> listOf(
                 buildRowFromIndices(DrumVoice.KICK, tile(listOf(0, 4, 8, 12)), n, 0.95f),

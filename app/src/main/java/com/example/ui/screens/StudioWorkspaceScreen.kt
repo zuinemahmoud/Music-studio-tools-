@@ -63,13 +63,17 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import com.example.domain.audio.FreesoundSampleResult
 import com.example.domain.model.AudioSampleItem
 import com.example.domain.model.DrumStepDetail
 import com.example.domain.model.DrumVoice
+import com.example.domain.model.FilterType
 import com.example.domain.model.OscillatorWaveform
 import com.example.domain.model.PatternSlot
+import com.example.domain.model.SynthPreset
 import com.example.domain.model.TrackType
 import com.example.domain.music.MusicTheory
+import com.example.domain.music.SynthPresetLibrary
 import com.example.ui.StudioUiState
 import com.example.ui.components.CompactTransportBar
 import com.example.ui.screens.workspace.DrumSequencerV2Section
@@ -158,7 +162,20 @@ fun StudioWorkspaceScreen(
     onUpdateMixDistortion: (Float) -> Unit,
     onUpdateMasteringLufs: (Float) -> Unit,
     onExportMidi: () -> Unit,
-    onExportWav: () -> Unit,
+    onExportWav: (Int) -> Unit = {},
+    onSetExportBitDepth: (Int) -> Unit = {},
+    onExportArrangementWav: (Int) -> Unit = {},
+    onExportTrackStems: (Int) -> Unit = {},
+    onApplySynthPreset: (TrackType, SynthPreset) -> Unit = { _, _ -> },
+    onUpdateFilterType: (TrackType, FilterType) -> Unit = { _, _ -> },
+    onUpdateResonance: (TrackType, Float) -> Unit = { _, _ -> },
+    onUpdateDetune: (TrackType, Float, Int) -> Unit = { _, _, _ -> },
+    onUpdateLfo: (TrackType, Float, Float) -> Unit = { _, _, _ -> },
+    onUpdateAdsr: (TrackType, Int, Int, Float, Int) -> Unit = { _, _, _, _, _ -> },
+    onSaveFreesoundKey: (String) -> Unit = {},
+    onSearchFreesound: (String, String) -> Unit = { _, _ -> },
+    onCacheFreesoundSample: (FreesoundSampleResult) -> Unit = {},
+    onClearSampleCache: () -> Unit = {},
     onShareScript: () -> Intent,
     modifier: Modifier = Modifier,
 ) {
@@ -349,28 +366,122 @@ fun StudioWorkspaceScreen(
                         ) {
                             Text("Oscillator Synthesizer • ${track.name}", style = MaterialTheme.typography.titleMedium)
                             Text(
-                                "Preset: ${track.preset.name} • Filter: ${track.preset.filterCutoffHz.toInt()} Hz • ADSR ${track.preset.attackMs}/${track.preset.decayMs}/${(track.preset.sustain * 100).toInt()}%/${track.preset.releaseMs}ms",
+                                "Preset: ${track.preset.name} • ${track.preset.filterType.label} ${track.preset.filterCutoffHz.toInt()} Hz • ADSR ${track.preset.attackMs}/${track.preset.decayMs}/${(track.preset.sustain * 100).toInt()}%/${track.preset.releaseMs}ms",
                                 style = MaterialTheme.typography.bodySmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                             )
-                            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            Text("16 Instrument Presets", style = MaterialTheme.typography.labelMedium)
+                            Row(
+                                modifier = Modifier.horizontalScroll(rememberScrollState()),
+                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            ) {
+                                SynthPresetLibrary.allPresets.forEach { preset ->
+                                    FilterChip(
+                                        selected = track.preset.id == preset.id,
+                                        onClick = { onApplySynthPreset(track.type, preset) },
+                                        label = { Text(preset.name, maxLines = 1) },
+                                    )
+                                }
+                            }
+                            Text("Oscillator Waveform", style = MaterialTheme.typography.labelMedium)
+                            Row(
+                                modifier = Modifier.horizontalScroll(rememberScrollState()),
+                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            ) {
                                 OscillatorWaveform.entries.forEach { wf ->
                                     FilterChip(
                                         selected = track.preset.waveform == wf,
                                         onClick = { onUpdateWaveform(track.type, wf) },
-                                        label = { Text(wf.label) },
+                                        label = { Text(wf.label, maxLines = 1) },
+                                    )
+                                }
+                            }
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            ) {
+                                Text("SVF Filter", style = MaterialTheme.typography.labelMedium)
+                                FilterType.entries.forEach { ft ->
+                                    FilterChip(
+                                        selected = track.preset.filterType == ft,
+                                        onClick = { onUpdateFilterType(track.type, ft) },
+                                        label = { Text(ft.label) },
                                     )
                                 }
                             }
                             Column {
                                 Text(
-                                    "Low-Pass Filter Cutoff: ${track.preset.filterCutoffHz.toInt()} Hz",
+                                    "Cutoff: ${track.preset.filterCutoffHz.toInt()} Hz • Resonance: ${(track.preset.resonance * 100).toInt()}%",
                                     style = MaterialTheme.typography.labelMedium,
                                 )
                                 Slider(
                                     value = track.preset.filterCutoffHz,
                                     onValueChange = { onUpdateCutoff(track.type, it) },
-                                    valueRange = 120f..8000f,
+                                    valueRange = 80f..8500f,
+                                )
+                                Slider(
+                                    value = track.preset.resonance,
+                                    onValueChange = { onUpdateResonance(track.type, it) },
+                                    valueRange = 0f..0.88f,
+                                )
+                            }
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                            ) {
+                                Text(
+                                    "Unison & Detune (${track.preset.unisonVoices}x • ${track.preset.detuneCents.toInt()} ct)",
+                                    style = MaterialTheme.typography.labelMedium,
+                                )
+                                FilterChip(
+                                    selected = track.preset.unisonVoices >= 2,
+                                    onClick = {
+                                        val nextVoices = if (track.preset.unisonVoices >= 2) 1 else 2
+                                        onUpdateDetune(track.type, if (nextVoices == 2) 12f else 0f, nextVoices)
+                                    },
+                                    label = { Text(if (track.preset.unisonVoices >= 2) "2x Unison" else "1x Mono") },
+                                )
+                            }
+                            Slider(
+                                value = track.preset.detuneCents,
+                                onValueChange = { onUpdateDetune(track.type, it, track.preset.unisonVoices) },
+                                valueRange = 0f..45f,
+                            )
+                            Text(
+                                "LFO Vibrato/Tremolo: ${"%.1f".format(track.preset.lfoRateHz)} Hz • ${(track.preset.lfoDepth * 100).toInt()}%",
+                                style = MaterialTheme.typography.labelMedium,
+                            )
+                            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                Slider(
+                                    value = track.preset.lfoRateHz,
+                                    onValueChange = { onUpdateLfo(track.type, it, track.preset.lfoDepth) },
+                                    valueRange = 0f..12f,
+                                    modifier = Modifier.weight(1f),
+                                )
+                                Slider(
+                                    value = track.preset.lfoDepth,
+                                    onValueChange = { onUpdateLfo(track.type, track.preset.lfoRateHz, it) },
+                                    valueRange = 0f..1f,
+                                    modifier = Modifier.weight(1f),
+                                )
+                            }
+                            Text(
+                                "ADSR Envelope: A ${track.preset.attackMs}ms • D ${track.preset.decayMs}ms • S ${(track.preset.sustain * 100).toInt()}% • R ${track.preset.releaseMs}ms",
+                                style = MaterialTheme.typography.labelMedium,
+                            )
+                            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                Slider(
+                                    value = track.preset.attackMs.toFloat(),
+                                    onValueChange = { onUpdateAdsr(track.type, it.toInt(), track.preset.decayMs, track.preset.sustain, track.preset.releaseMs) },
+                                    valueRange = 1f..600f,
+                                    modifier = Modifier.weight(1f),
+                                )
+                                Slider(
+                                    value = track.preset.releaseMs.toFloat(),
+                                    onValueChange = { onUpdateAdsr(track.type, track.preset.attackMs, track.preset.decayMs, track.preset.sustain, it.toInt()) },
+                                    valueRange = 20f..1200f,
+                                    modifier = Modifier.weight(1f),
                                 )
                             }
                             Text("Playable Virtual Keyboard (${project.rootKey.displayName} ${project.scale.displayName})", style = MaterialTheme.typography.titleSmall)
@@ -590,6 +701,20 @@ fun StudioWorkspaceScreen(
                             Slider(value = project.mastering.targetLufs, onValueChange = onUpdateMasteringLufs, valueRange = -18f..-7f)
 
                             Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            ) {
+                                Text("WAV Depth:", style = MaterialTheme.typography.labelMedium)
+                                listOf(16, 24).forEach { bits ->
+                                    FilterChip(
+                                        selected = uiState.exportBitDepth == bits,
+                                        onClick = { onSetExportBitDepth(bits) },
+                                        label = { Text("$bits-bit PCM") },
+                                        modifier = Modifier.testTag("export_depth_${bits}"),
+                                    )
+                                }
+                            }
+                            Row(
                                 modifier = Modifier.fillMaxWidth(),
                                 horizontalArrangement = Arrangement.spacedBy(8.dp),
                             ) {
@@ -604,15 +729,50 @@ fun StudioWorkspaceScreen(
                                     Text("Export .MID")
                                 }
                                 Button(
-                                    onClick = onExportWav,
+                                    onClick = { onExportWav(uiState.exportBitDepth) },
                                     modifier = Modifier
                                         .weight(1f)
                                         .testTag("export_wav_button"),
                                 ) {
                                     Icon(Icons.Rounded.Download, contentDescription = null, modifier = Modifier.size(16.dp))
                                     Spacer(Modifier.width(4.dp))
-                                    Text("Render .WAV")
+                                    Text("Loop ${uiState.exportBitDepth}b")
                                 }
+                            }
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            ) {
+                                OutlinedButton(
+                                    onClick = { onExportArrangementWav(uiState.exportBitDepth) },
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .testTag("export_arrangement_wav_button"),
+                                ) {
+                                    Text("Full Arrange WAV")
+                                }
+                                OutlinedButton(
+                                    onClick = { onExportTrackStems(uiState.exportBitDepth) },
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .testTag("export_stems_button"),
+                                ) {
+                                    Text("Export Stems")
+                                }
+                            }
+                            Text(
+                                "MP3 / FLAC encoders: Non intégré (Android APK ships WAV 16/24-bit stereo PCM, Stems WAV, Arrangement WAV, MIDI .mid, SVG/PNG).",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                            if (uiState.lastStemExports.isNotEmpty()) {
+                                Text(
+                                    "Stems exported: ${uiState.lastStemExports.size} files (${uiState.lastStemExports.joinToString { it.fileName }})",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.primary,
+                                    maxLines = 2,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
                             }
                             uiState.lastExport?.let { exp ->
                                 Text(
@@ -669,6 +829,15 @@ fun StudioWorkspaceScreen(
                         onUpdateSample = onUpdateSample,
                         onDeleteSample = onDeleteSample,
                         onError = onShowError,
+                        freesoundKeyConfigured = uiState.freesoundKeyConfigured,
+                        freesoundResults = uiState.freesoundResults,
+                        freesoundSearching = uiState.freesoundSearching,
+                        freesoundStatus = uiState.freesoundStatus,
+                        sampleCacheSizeBytes = uiState.sampleCacheSizeBytes,
+                        onSaveFreesoundKey = onSaveFreesoundKey,
+                        onSearchFreesound = onSearchFreesound,
+                        onCacheFreesoundSample = onCacheFreesoundSample,
+                        onClearSampleCache = onClearSampleCache,
                     )
                 }
             }

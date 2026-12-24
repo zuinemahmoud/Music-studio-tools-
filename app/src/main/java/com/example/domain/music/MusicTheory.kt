@@ -73,28 +73,53 @@ object MusicTheory {
         val key = MusicalKey.parse(rootToken) ?: fallbackKey
         val rootMidi = (octave + 1) * 12 + key.semitoneOffset
         val intervals = when {
-            quality.contains("dim") -> listOf(0, 3, 6, 9)
+            quality.contains("dim7") -> listOf(0, 3, 6, 9)
+            quality.contains("dim") -> listOf(0, 3, 6)
+            quality.contains("aug7") -> listOf(0, 4, 8, 10)
+            quality.contains("aug") -> listOf(0, 4, 8)
+            quality.contains("maj9") -> listOf(0, 4, 7, 11, 14)
+            quality.contains("m9") || quality.contains("min9") -> listOf(0, 3, 7, 10, 14)
+            quality.contains("add9") -> listOf(0, 4, 7, 14)
+            quality.contains("11") -> listOf(0, 3, 7, 10, 14, 17)
             quality.contains("m7") || quality.contains("min7") -> listOf(0, 3, 7, 10)
             quality.contains("maj7") -> listOf(0, 4, 7, 11)
             quality.contains("sus2") -> listOf(0, 2, 7)
             quality.contains("sus4") -> listOf(0, 5, 7)
             quality.startsWith("m") && !quality.startsWith("maj") -> listOf(0, 3, 7)
+            quality.contains("9") -> listOf(0, 4, 7, 10, 14)
             quality.contains("7") -> listOf(0, 4, 7, 10)
             else -> listOf(0, 4, 7)
         }
         return intervals.map { rootMidi + it }
     }
 
+    fun invertChord(midiNotes: List<Int>, inversion: Int): List<Int> {
+        if (midiNotes.size < 2 || inversion == 0) return midiNotes
+        val list = midiNotes.sorted().toMutableList()
+        val steps = inversion.coerceIn(0, list.size - 1)
+        repeat(steps) {
+            val lowest = list.removeAt(0)
+            list.add((lowest + 12).coerceAtMost(96))
+        }
+        return list.sorted()
+    }
+
     fun progressionDegreesForGenre(genre: String, scale: MusicalScale): List<Int> {
         val g = genre.lowercase()
         return when {
-            "deep house" in g || "house" in g -> listOf(0, 5, 3, 4) // i - VI - IV - V (or i-iv-VII-VI feel)
-            "techno" in g -> listOf(0, 0, 5, 6)
+            "uk garage" in g || "2-step" in g -> listOf(0, 3, 5, 4)
+            "afro" in g || "tribal" in g -> listOf(0, 6, 3, 4)
+            "deep house" in g || "house" in g -> listOf(0, 5, 3, 4)
+            "melodic techno" in g -> listOf(0, 5, 6, 3)
+            "techno" in g || "minimal" in g -> listOf(0, 0, 5, 6)
+            "breakbeat" in g || "dnb" in g -> listOf(0, 2, 5, 6)
             "synthwave" in g || "retro" in g -> listOf(0, 5, 2, 6)
             "lo-fi" in g || "lofi" in g || "jazz" in g -> listOf(1, 4, 0, 5)
             "ambient" in g || "cinematic" in g -> listOf(0, 3, 5, 2)
             "trap" in g || "hip" in g -> listOf(0, 5, 6, 0)
             scale == MusicalScale.MAJOR -> listOf(0, 4, 5, 3)
+            scale == MusicalScale.DORIAN -> listOf(0, 3, 0, 4)
+            scale == MusicalScale.PHRYGIAN -> listOf(0, 1, 6, 0)
             else -> listOf(0, 5, 2, 6)
         }
     }
@@ -138,5 +163,48 @@ object MusicTheory {
         } ?: 0
         val delta = closest - pc
         return (midiNote + delta).coerceIn(24, 96)
+    }
+
+    fun isInScale(midiNote: Int, rootKey: MusicalKey, scale: MusicalScale): Boolean {
+        val pc = ((midiNote - rootKey.semitoneOffset) % 12 + 12) % 12
+        return pc in scale.intervals
+    }
+
+    data class HarmonicCoherenceReport(
+        val scorePercent: Int,
+        val totalNotes: Int,
+        val outOfKeyNotes: Int,
+        val summary: String,
+    )
+
+    fun validateHarmonicCoherence(project: com.example.domain.model.MusicProject): HarmonicCoherenceReport {
+        val melodicNotes = project.tracks
+            .filter { !it.type.isPercussive && it.type != com.example.domain.model.TrackType.FX }
+            .flatMap { it.notes }
+        if (melodicNotes.isEmpty()) {
+            return HarmonicCoherenceReport(100, 0, 0, "No melodic notes to validate.")
+        }
+        val outOfKey = melodicNotes.count { !isInScale(it.midiNote, project.rootKey, project.scale) }
+        val score = (((melodicNotes.size - outOfKey).toDouble() / melodicNotes.size) * 100.0).toInt().coerceIn(0, 100)
+        val summary = if (outOfKey == 0) {
+            "100% in key (${project.rootKey.displayName} ${project.scale.displayName})"
+        } else {
+            "$outOfKey/${melodicNotes.size} notes outside ${project.rootKey.displayName} ${project.scale.displayName} — tap Fix Key"
+        }
+        return HarmonicCoherenceReport(score, melodicNotes.size, outOfKey, summary)
+    }
+
+    fun quantizeProjectToScale(project: com.example.domain.model.MusicProject): com.example.domain.model.MusicProject {
+        return project.copy(
+            tracks = project.tracks.map { track ->
+                if (track.type.isPercussive || track.locked || track.type == com.example.domain.model.TrackType.FX) track
+                else track.copy(
+                    notes = track.notes.map { n ->
+                        n.copy(midiNote = quantizeToScale(n.midiNote, project.rootKey, project.scale))
+                    }
+                )
+            },
+            updatedAtMs = System.currentTimeMillis(),
+        )
     }
 }

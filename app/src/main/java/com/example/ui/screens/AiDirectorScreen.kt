@@ -64,6 +64,7 @@ import com.example.domain.model.AutopilotStepStatus
 import com.example.domain.model.IntelligenceMode
 import com.example.domain.model.ProjectSnapshot
 import com.example.domain.model.TrackType
+import com.example.domain.music.CompositionProposal
 import com.example.ui.StudioUiState
 import com.example.ui.components.AiStatusChip
 import com.example.ui.components.SchemaAuditCard
@@ -87,6 +88,9 @@ fun AiDirectorScreen(
     onGenerateRandomTrack: (Long?) -> Unit,
     onRawJsonChange: (String) -> Unit,
     onValidateApplyJson: () -> Unit,
+    onGenerateVariants: () -> Unit = {},
+    onApplyProposal: (CompositionProposal) -> Unit = {},
+    onFixKey: () -> Unit = {},
     modifier: Modifier = Modifier,
 ) {
     var seedText by remember(uiState.randomConfig.seed) { mutableStateOf(uiState.randomConfig.seed.toString()) }
@@ -212,6 +216,116 @@ fun AiDirectorScreen(
                                         Icon(Icons.Rounded.Stop, contentDescription = "Stop AI", modifier = Modifier.size(18.dp))
                                         Spacer(Modifier.width(4.dp))
                                         Text("Stop")
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        // V2.3.0 Harmonic Coherence + Multi-Variant Composition Proposals
+        item {
+            val report = uiState.harmonicReport
+            Surface(
+                shape = RoundedCornerShape(18.dp),
+                color = MaterialTheme.colorScheme.surfaceContainer,
+                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+            ) {
+                Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text("Harmonic Coherence & Proposals", style = MaterialTheme.typography.titleMedium)
+                            val scoreText = if (report != null) {
+                                "${report.scorePercent}% in-key • ${report.outOfKeyNotes} out-of-scale note(s)"
+                            } else {
+                                "Key check ready"
+                            }
+                            Text(
+                                scoreText,
+                                style = MaterialTheme.typography.labelSmall,
+                                color = if ((report?.outOfKeyNotes ?: 0) == 0) MaterialTheme.colorScheme.tertiary else MaterialTheme.colorScheme.secondary,
+                            )
+                        }
+                        if ((report?.outOfKeyNotes ?: 0) > 0) {
+                            OutlinedButton(
+                                onClick = onFixKey,
+                                modifier = Modifier.testTag("fix_key_button"),
+                            ) { Text("Fix Key") }
+                        }
+                    }
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Text(
+                            "${uiState.compositionProposals.size} playable variants (locked tracks preserved)",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.weight(1f),
+                        )
+                        TextButton(
+                            onClick = onGenerateVariants,
+                            modifier = Modifier.testTag("generate_variants_button"),
+                        ) {
+                            Text("New Variants")
+                        }
+                    }
+                    if (uiState.compositionProposals.isNotEmpty()) {
+                        Row(
+                            modifier = Modifier.horizontalScroll(rememberScrollState()),
+                            horizontalArrangement = Arrangement.spacedBy(10.dp),
+                        ) {
+                            uiState.compositionProposals.forEach { proposal ->
+                                Surface(
+                                    modifier = Modifier.width(210.dp),
+                                    shape = RoundedCornerShape(14.dp),
+                                    color = MaterialTheme.colorScheme.surfaceContainerLow,
+                                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+                                ) {
+                                    Column(
+                                        modifier = Modifier.padding(12.dp),
+                                        verticalArrangement = Arrangement.spacedBy(6.dp),
+                                    ) {
+                                        Text(
+                                            proposal.direction.label.uppercase(),
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = MaterialTheme.colorScheme.primary,
+                                        )
+                                        Text(
+                                            proposal.title,
+                                            style = MaterialTheme.typography.titleSmall,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis,
+                                        )
+                                        Text(
+                                            proposal.rationale,
+                                            style = MaterialTheme.typography.bodySmall,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                            maxLines = 2,
+                                            overflow = TextOverflow.Ellipsis,
+                                        )
+                                        if (proposal.lockedPreservedCount > 0) {
+                                            Text(
+                                                "Preserves ${proposal.lockedPreservedCount} locked track(s)",
+                                                style = MaterialTheme.typography.labelSmall,
+                                                color = MaterialTheme.colorScheme.tertiary,
+                                            )
+                                        }
+                                        Button(
+                                            onClick = { onApplyProposal(proposal) },
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .testTag("apply_proposal_${proposal.direction.name.lowercase()}"),
+                                        ) {
+                                            Text("Apply")
+                                        }
                                     }
                                 }
                             }

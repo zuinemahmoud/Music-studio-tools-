@@ -116,33 +116,155 @@ object AudioAndMidiExporter {
         return out.toByteArray()
     }
 
-    fun exportWavLoop(context: Context, project: MusicProject, engine: DspAudioEngine, loops: Int = 2): ExportArtifact {
+    fun exportWavLoop(
+        context: Context,
+        project: MusicProject,
+        engine: DspAudioEngine,
+        loops: Int = 2,
+        bitsPerSample: Int = 16,
+    ): ExportArtifact {
+        val validBits = if (bitsPerSample == 24) 24 else 16
         val stepDurationSec = (60.0 / project.bpm.coerceIn(60, 200)) / 4.0
         val samplesPerStep = (DspAudioEngine.SAMPLE_RATE * stepDurationSec).toInt().coerceAtLeast(512)
         val totalSteps = project.sequencerStepCount.coerceIn(16, 64)
         val allSamples = ByteArrayOutputStream()
         val chain = if (project.patternChainEnabled && project.patternChain.isNotEmpty()) project.patternChain else listOf(project.activePatternSlot)
+        engine.resetFxBuffers()
         repeat(loops.coerceIn(1, 4)) { loopIdx ->
             val slot = chain[loopIdx % chain.size]
             for (step in 0 until totalSteps) {
-                val stereoPcm = engine.renderStepStereoPcm(project, step, samplesPerStep, overrideSlot = slot)
-                val bb = ByteBuffer.allocate(stereoPcm.size * 2).order(ByteOrder.LITTLE_ENDIAN)
-                stereoPcm.forEach { bb.putShort(it) }
-                allSamples.write(bb.array())
+                val stereoFloats = engine.renderStepStereoFloats(project, step, samplesPerStep, overrideSlot = slot)
+                allSamples.write(encodeStereoFloatsToPcm(stereoFloats, validBits))
             }
         }
         val pcmBytes = allSamples.toByteArray()
-        val wavBytes = wrapPcmAsWav(pcmBytes, DspAudioEngine.SAMPLE_RATE, 2, 16)
+        val wavBytes = wrapPcmAsWav(pcmBytes, DspAudioEngine.SAMPLE_RATE, 2, validBits)
         val safeName = project.title.lowercase().replace(Regex("[^a-z0-9]+"), "_").trim('_').ifBlank { "track" }
-        val outFile = File(exportsDir(context), "${safeName}_v${project.versionNumber}_stereo.wav")
+        val outFile = File(exportsDir(context), "${safeName}_v${project.versionNumber}_${validBits}bit_stereo.wav")
         outFile.writeBytes(wavBytes)
         return ExportArtifact(
-            format = "WAV (Stereo 16-bit PCM)",
+            format = "WAV (Stereo ${validBits}-bit PCM)",
             fileName = outFile.name,
             absolutePath = outFile.absolutePath,
             sizeBytes = outFile.length(),
             sha256 = sha256Hex(wavBytes),
         )
+    }
+
+    /**
+     * Renders the full Arrangement timeline (every section's bars, energy, activeTracks & pattern chain)
+     * into a single stereo 16-bit or genuine 24-bit WAV file. Safely capped at 64 bars to avoid OOM.
+     */
+    fun exportArrangementWav(
+        context: Context,
+        project: MusicProject,
+        engine: DspAudioEngine,
+        bitsPerSample: Int = 24,
+        maxBars: Int = 64,
+    ): ExportArtifact {
+        val validBits = if (bitsPerSample == 24) 24 else 16
+        val sections = if (project.arrangement.isNotEmpty()) project.arrangement else emptyList()
+        if (sections.isEmpty()) {
+            return exportWavLoop(context, project, engine, loops = 2, bitsPerSample = validBits)
+        }
+        val stepDurationSec = (60.0 / project.bpm.coerceIn(60, 200)) / 4.0
+        val samplesPerStep = (DspAudioEngine.SAMPLE_RATE * stepDurationSec).toInt().coerceAtLeast(512)
+        val chain = if (project.patternChainEnabled && project.patternChain.isNotEmpty()) project.patternChain else listOf(project.activePatternSlot)
+        val allSamples = ByteArrayOutputStream()
+        engine.resetFxBuffers()
+        var barsRendered = 0
+        for (section in sections) {
+            val sectionBars = section.bars.coerceIn(1, 32)
+            for (b in 0 until sectionBars) {
+                if (barsRendered >= maxBars) break
+                val slot = chain[barsRendered % chain.size]
+                for (stepInBar in 0 until 16) {
+                    val globalStep = (barsRendered * 16 + stepInBar) % project.sequencerStepCount.coerceIn(16, 64)
+                    val stereoFloats = engine.renderStepStereoFloats(
+                        project = project,
+                        step = globalStep,
+                        sampleCount = samplesPerStep,
+                        overrideSlot = slot,
+                        sectionOverride = section,
+                    )
+                    allSamples.write(encodeStereoFloatsToPcm(stereoFloats, validBits))
+                }
+                barsRendered++
+            }
+            if (barsRendered >= maxBars) break
+        }
+        val pcmBytes = allSamples.toByteArray()
+        val wavBytes = wrapPcmAsWav(pcmBytes, DspAudioEngine.SAMPLE_RATE, 2, validBits)
+        val safeName = project.title.lowercase().replace(Regex("[^a-z0-9]+"), "_").trim('_').ifBlank { "track" }
+        val outFile = File(exportsDir(context), "${safeName}_arrangement_${barsRendered}bars_${validBits}bit.wav")
+        outFile.writeBytes(wavBytes)
+        return ExportArtifact(
+            format = "Arrangement WAV (${barsRendered} bars, ${validBits}-bit)",
+            fileName = outFile.name,
+            absolutePath = outFile.absolutePath,
+            sizeBytes = outFile.length(),
+            sha256 = sha256Hex(wavBytes),
+        )
+    }
+
+    /**
+     * Exports individual stereo WAV stems for every unmuted track (reusing exact project mix & FX).
+     */
+    fun exportTrackStems(
+        context: Context,
+        project: MusicProject,
+        engine: DspAudioEngine,
+        bitsPerSample: Int = 16,
+    ): List<ExportArtifact> {
+        val validBits = if (bitsPerSample == 24) 24 else 16
+        val activeTracks = project.tracks.filter { !it.muted && it.volume > 0.01f }
+        if (activeTracks.isEmpty()) return emptyList()
+        val stepDurationSec = (60.0 / project.bpm.coerceIn(60, 200)) / 4.0
+        val samplesPerStep = (DspAudioEngine.SAMPLE_RATE * stepDurationSec).toInt().coerceAtLeast(512)
+        val totalSteps = project.sequencerStepCount.coerceIn(16, 64)
+        val safeName = project.title.lowercase().replace(Regex("[^a-z0-9]+"), "_").trim('_').ifBlank { "track" }
+
+        return activeTracks.map { target ->
+            val soloedProject = project.copy(
+                tracks = project.tracks.map { t -> t.copy(solo = (t.type == target.type), muted = (t.type != target.type)) },
+            )
+            val allSamples = ByteArrayOutputStream()
+            engine.resetFxBuffers()
+            for (step in 0 until totalSteps) {
+                val stereoFloats = engine.renderStepStereoFloats(soloedProject, step, samplesPerStep)
+                allSamples.write(encodeStereoFloatsToPcm(stereoFloats, validBits))
+            }
+            val wavBytes = wrapPcmAsWav(allSamples.toByteArray(), DspAudioEngine.SAMPLE_RATE, 2, validBits)
+            val outFile = File(exportsDir(context), "${safeName}_stem_${target.type.name.lowercase()}_${validBits}bit.wav")
+            outFile.writeBytes(wavBytes)
+            ExportArtifact(
+                format = "Stem ${target.type.displayName} (${validBits}-bit WAV)",
+                fileName = outFile.name,
+                absolutePath = outFile.absolutePath,
+                sizeBytes = outFile.length(),
+                sha256 = sha256Hex(wavBytes),
+            )
+        }
+    }
+
+    internal fun encodeStereoFloatsToPcm(floats: FloatArray, bitsPerSample: Int): ByteArray {
+        return if (bitsPerSample == 24) {
+            val out = ByteArray(floats.size * 3)
+            var idx = 0
+            for (f in floats) {
+                val scaled = (f.coerceIn(-1f, 1f) * 8_388_607.0).toInt().coerceIn(-8_388_608, 8_388_607)
+                out[idx++] = (scaled and 0xFF).toByte()
+                out[idx++] = ((scaled shr 8) and 0xFF).toByte()
+                out[idx++] = ((scaled shr 16) and 0xFF).toByte()
+            }
+            out
+        } else {
+            val bb = ByteBuffer.allocate(floats.size * 2).order(ByteOrder.LITTLE_ENDIAN)
+            for (f in floats) {
+                bb.putShort((f.coerceIn(-1f, 1f) * 32767f).toInt().coerceIn(-32767, 32767).toShort())
+            }
+            bb.array()
+        }
     }
 
     fun buildMidiBytes(project: MusicProject): ByteArray {

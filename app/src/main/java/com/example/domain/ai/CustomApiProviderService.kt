@@ -120,6 +120,100 @@ class CustomApiProviderService(
         )
     }
 
+    data class ModelDiscoveryResult(
+        val ok: Boolean,
+        val models: List<String> = emptyList(),
+        val endpointUsed: String = "",
+        val latencyMs: Long = 0L,
+        val errorMessage: String? = null,
+    )
+
+    /**
+     * Automatically queries `/v1/models` and `/models` (OpenAI, Ollama, Gemini formats)
+     * with strict TLS-by-default/LAN-only guard and 256 KB read cap.
+     * Manual model ID entry remains supported when a provider does not expose a catalog.
+     */
+    suspend fun discoverModels(
+        provider: CustomAiProvider,
+        apiKey: String?,
+    ): ModelDiscoveryResult = withContext(Dispatchers.IO) {
+        val base = provider.baseUrl.trim().trimEnd('/')
+        val candidates = listOf(
+            "$base/v1/models",
+            "$base/models",
+            "$base/api/tags", // Ollama native fallback
+        ).distinct()
+
+        val client = baseClient.newBuilder()
+            .connectTimeout(provider.timeoutSec.toLong().coerceIn(5, 30), TimeUnit.SECONDS)
+            .readTimeout(provider.timeoutSec.toLong().coerceIn(5, 30), TimeUnit.SECONDS)
+            .build()
+
+        val errors = mutableListOf<String>()
+        for (url in candidates) {
+            val (allowed, policyError) = isUrlAllowed(url)
+            if (!allowed) {
+                return@withContext ModelDiscoveryResult(
+                    ok = false,
+                    errorMessage = policyError ?: "URL rejected by transport security policy.",
+                )
+            }
+            val reqBuilder = Request.Builder().url(url).get()
+            if (!apiKey.isNullOrBlank()) {
+                reqBuilder.addHeader("Authorization", "Bearer $apiKey")
+            }
+            val start = System.currentTimeMillis()
+            try {
+                client.newCall(reqBuilder.build()).execute().use { resp ->
+                    val elapsed = System.currentTimeMillis() - start
+                    if (!resp.isSuccessful) {
+                        errors.add("$url -> HTTP ${resp.code}")
+                        return@use
+                    }
+                    val raw = readBoundedUtf8(resp, MAX_RESPONSE_BYTES)
+                    if (raw == null) {
+                        errors.add("$url -> response exceeded safety cap")
+                        return@use
+                    }
+                    val parsed = parseDiscoveredModels(raw)
+                    if (parsed.isNotEmpty()) {
+                        return@withContext ModelDiscoveryResult(
+                            ok = true,
+                            models = parsed,
+                            endpointUsed = url,
+                            latencyMs = elapsed,
+                        )
+                    } else {
+                        errors.add("$url -> no model IDs found")
+                    }
+                }
+            } catch (e: Exception) {
+                errors.add("$url -> ${e.localizedMessage ?: "error"}")
+            }
+        }
+        ModelDiscoveryResult(
+            ok = false,
+            errorMessage = "Could not discover models (${errors.joinToString("; ")}). You can enter a model ID manually.",
+        )
+    }
+
+    internal fun parseDiscoveredModels(rawJson: String): List<String> {
+        val found = linkedSetOf<String>()
+        // OpenAI format: {"data":[{"id":"gpt-4o-mini"}, ...]}
+        Regex("\"id\"\\s*:\\s*\"([^\"]{2,120})\"").findAll(rawJson).forEach { m ->
+            val id = m.groupValues[1].trim()
+            if (id.isNotBlank() && !id.equals("list", true)) found.add(id)
+        }
+        // Ollama / Gemini format: {"models":[{"name":"models/gemini-..."}]} or {"name":"llama3.2"}
+        if (found.isEmpty()) {
+            Regex("\"name\"\\s*:\\s*\"([^\"]{2,120})\"").findAll(rawJson).forEach { m ->
+                val clean = m.groupValues[1].removePrefix("models/").trim()
+                if (clean.isNotBlank()) found.add(clean)
+            }
+        }
+        return found.toList().take(60)
+    }
+
     suspend fun generateTextWithFailover(
         providers: List<CustomAiProvider>,
         keyLookup: (String) -> String?,
@@ -152,12 +246,17 @@ class CustomApiProviderService(
 
         val errors = mutableListOf<String>()
         for (provider in ordered) {
+            val effectiveMaxTokens = if (provider.maxTokens > 0) {
+                minOf(maxTokens, provider.maxTokens.coerceIn(64, 4096))
+            } else {
+                maxTokens
+            }
             val res = sendChatCompletion(
                 provider = provider,
                 apiKey = keyLookup(provider.id),
                 systemPrompt = systemPrompt,
                 userPrompt = userPrompt,
-                maxTokens = maxTokens,
+                maxTokens = effectiveMaxTokens,
             )
             if (res.ok) return res
             errors.add("${provider.name}: ${res.errorMessage ?: "failed"}")

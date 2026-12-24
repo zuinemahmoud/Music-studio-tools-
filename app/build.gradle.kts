@@ -16,8 +16,8 @@ android {
     applicationId = "com.aistudio.melodylab.krqmtx"
     minSdk = 24
     targetSdk = 37
-    versionCode = 4
-    versionName = "2.2.2"
+    versionCode = 5
+    versionName = "2.3.0"
 
     testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
   }

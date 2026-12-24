@@ -1,15 +1,22 @@
-# Architecture — Melody Lab Studio V2.2.2
+# Architecture — Melody Lab Studio V2.3.0
 
 - **UI Layer (`com.example.ui`)**: Jetpack Compose + Material 3, adaptive Compact bottom bar / Medium & Expanded navigation rail, 5 routes (`home`, `director`, `workspace`, `create`, `settings`). State held in `MainViewModel` via `StateFlow`. Workspace tabs are modularized into `DrumSequencerV2Section`, `PianoRollV2Section`, and `SampleLibrarySection`.
+- **Domain Music (`com.example.domain.music`)**:
+  - `MusicTheory`: Extended scales & chords, `invertChord()`, genre progressions, `isInScale()`, `HarmonicCoherenceReport`, `validateHarmonicCoherence()`, and `quantizeProjectToScale()`.
+  - `SynthPresetLibrary`: 16 procedural instrument presets with waveform, SVF filter, resonance, ADSR, unison/detune, and LFO settings.
+  - `CompositionVariantGenerator`: Multi-direction composition proposals preserving locked tracks and locked drum rows.
+  - `SequencerEngine`: **12** groove presets, pattern banks A/B/C/D, pattern chaining, Euclidean rhythms, humanize, and fills.
 - **Domain Audio (`com.example.domain.audio`)**:
-  - `DspAudioEngine`: True interleaved Stereo 16-bit PCM synthesizer (`CHANNEL_OUT_STEREO`), equal-power pan law, one-pole LP filter, circular stereo Reverb (clamped feedback) & Chorus delay lines, continuous Attack/Release (`5ms`/`120ms`) kick-triggered sidechain respecting Mute/Solo/Arrangement/Probability with real linear + dB `GR` telemetry, `dspLock` + `sessionEpoch` thread-safe session ownership, reusable scratch buffers, guaranteed `AudioTrack` release.
-  - `AudioAndMidiExporter`: 2-channel stereo WAV writer, multi-voice project `.mid` exporter, and direct Audio-to-MIDI `.mid` exporter.
-  - `AudioFileDecoder`: Offline SAF URI → `MediaExtractor` + `MediaCodec` → mono 16-bit PCM (30s cap for RAM safety) + `computeWaveformPeaks()`.
+  - `DspAudioEngine`: True interleaved Stereo PCM synthesizer (`CHANNEL_OUT_STEREO`), `PULSE` (0.28 duty) & deterministic SplitMix64 `NOISE` waveforms, Chamberlin SVF (`LOW_PASS` / `HIGH_PASS` / `BAND_PASS`) with resonance, multi-step ADSR, unison/detune (1–2 voices), LFO vibrato/tremolo, soft-limited float output (`0.93f`), continuous Attack/Release (`5ms`/`120ms`) kick-triggered sidechain with real linear + dB `GR` telemetry, clamped stereo Reverb & Chorus, `dspLock` + `sessionEpoch` thread safety, and `renderStepStereoFloats(...)`.
+  - `AudioAndMidiExporter`: **16-bit & 24-bit** stereo WAV loop exporter (`encodeStereoFloatsToPcm`), `exportArrangementWav(...)` (up to 64 bars), per-track `exportTrackStems(...)` with SHA-256 checksums, 13-voice project `.mid` exporter, and direct Audio-to-MIDI `.mid` exporter. (MP3/FLAC encoders: **Non intégré**.)
+  - `FreesoundCatalogClient`: Official Freesound API v2 pure-Kotlin **Moshi** client with `CC0` / `ATTRIBUTION` / `ALL` filters, commercial/attribution flags (incl. `by-nc`), and private preview cache (`cacheDir/sample_cache`, 8 MB cap).
+  - `AudioFileDecoder`: Offline SAF URI → `MediaExtractor` + `MediaCodec` → mono 16-bit PCM (30s cap) + `computeWaveformPeaks()`.
   - `AudioToMidiAnalyzer`: Monophonic autocorrelation pitch tracker + RMS onset BPM estimator + Krumhansl-Schmuckler key/scale detector.
 - **Domain AI (`com.example.domain.ai`)**:
-  - `AiMusicDirector`: Routes across `OFFLINE`, `ONLINE`, and `HYBRID`. All plans pass zero-trust `PlanSchemaValidator`.
-  - `CustomApiProviderService`: OpenAI-compatible Moshi client with TLS-by-default / LAN-only HTTP guard, 256 KB response cap, priority failover, and structured `MusicProjectPlan` connection test.
+  - `AiMusicDirector`: Routes across 7 `AiRoutingMode` values (`OFFLINE`, `LOCAL_FIRST`, `CLOUD_FIRST`, `BEST_AVAILABLE`, `ONLINE`, `HYBRID`, `MANUAL`) with latency-aware `BEST_AVAILABLE` sorting; chain: custom API failover → `GeminiDirectClient` → optional Firebase `cloudAiService` → deterministic offline engine. All plans pass zero-trust `PlanSchemaValidator`.
+  - `CustomApiProviderService`: OpenAI-compatible pure-Kotlin **Moshi** client with TLS-by-default / LAN-only HTTP guard, 256 KB cap, `discoverModels()` (`/v1/models`, `/models`, `/api/tags`), `maxTokens` clamping (`64..4096`), priority failover, and structured `MusicProjectPlan` connection test.
+  - `GeminiDirectClient`: Direct REST client (`generativelanguage.googleapis.com/v1beta/models/{model}:generateContent` & `/v1beta/models`) using pure-Kotlin **Moshi**, Keystore-stored key, zero Firebase dependency, 256 KB cap, and clear HTTP 400/403/429 messages.
   - `LocalModelCatalog` & `LocalModelManager`: Resumable downloader, 1 GB hard cap (priority ≤ 900 MB), strict digest verifier (no fake hashes), native runtime gatekeeper (`NATIVE_LLAMA_RUNTIME_AVAILABLE = false`).
-- **Domain Security (`com.example.domain.security`)**: `KeystoreSecretVault` (`AES/GCM/NoPadding`) for API keys.
+- **Domain Security (`com.example.domain.security`)**: `KeystoreSecretVault` (`AES/GCM/NoPadding`) for custom provider keys, `gemini_direct_api_key`, and `freesound_api_token`.
 - **Domain Creative (`com.example.domain.creative`)**: `LyricsGenerator`, `MusicScriptGenerator`, `SvgCoverGenerator` (5 distinct styles + downsampled background photo compositing).
-- **Data Layer (`com.example.data`)**: Room v3 (`MelodyLabDatabase`, non-destructive `MIGRATION_1_2` and `MIGRATION_2_3` adding `samples`) + DataStore (`StudioPreferences`) + logged JSON decode resilience in `StudioRepository`.
+- **Data Layer (`com.example.data`)**: Room v3 (`MelodyLabDatabase`, non-destructive `MIGRATION_1_2` and `MIGRATION_2_3` adding `samples`) + DataStore (`StudioPreferences`) + backward-compatible defaulted Moshi fields + logged JSON decode resilience in `StudioRepository`.

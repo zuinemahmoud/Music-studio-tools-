@@ -13,6 +13,7 @@ import com.example.data.preferences.StudioPrefsState
 import com.example.domain.ai.AiMusicDirector
 import com.example.domain.ai.BriefParser
 import com.example.domain.ai.CustomApiProviderService
+import com.example.domain.ai.GeminiDirectClient
 import com.example.domain.ai.LocalModelManager
 import com.example.domain.ai.MusicDirectorCommand
 import com.example.domain.audio.AudioAnalysisReport
@@ -21,6 +22,8 @@ import com.example.domain.audio.AudioFileDecoder
 import com.example.domain.audio.AudioToMidiAnalyzer
 import com.example.domain.audio.DspAudioEngine
 import com.example.domain.audio.ExportArtifact
+import com.example.domain.audio.FreesoundCatalogClient
+import com.example.domain.audio.FreesoundSampleResult
 import com.example.domain.creative.LyricsGenerator
 import com.example.domain.creative.MusicScriptGenerator
 import com.example.domain.creative.SvgCoverGenerator
@@ -40,6 +43,7 @@ import com.example.domain.model.DrumPatternBank
 import com.example.domain.model.DrumPatternRow
 import com.example.domain.model.DrumStepDetail
 import com.example.domain.model.DrumVoice
+import com.example.domain.model.FilterType
 import com.example.domain.model.IntelligenceMode
 import com.example.domain.model.LocalModelRuntimeState
 import com.example.domain.model.LyricsDocument
@@ -51,11 +55,15 @@ import com.example.domain.model.PatternSlot
 import com.example.domain.model.PlanValidationReport
 import com.example.domain.model.ProjectSnapshot
 import com.example.domain.model.RandomCreativeConfig
+import com.example.domain.model.SynthPreset
 import com.example.domain.model.TrackType
 import com.example.domain.model.TranscribedMidiNote
 import com.example.domain.music.AlgorithmicMusicEngine
+import com.example.domain.music.CompositionProposal
+import com.example.domain.music.CompositionVariantGenerator
 import com.example.domain.music.MusicTheory
 import com.example.domain.music.SequencerEngine
+import com.example.domain.music.SynthPresetLibrary
 import com.example.domain.security.KeystoreSecretVault
 import com.example.ui.theme.AccentPalette
 import com.example.ui.theme.ThemeMode
@@ -114,6 +122,20 @@ data class StudioUiState(
     val autoSaveLabel: String = "Synced locally",
     val isGeneratingCreativeAi: Boolean = false,
     val providerTestStatus: String? = null,
+    // V2.3.0 Studio state
+    val compositionProposals: List<CompositionProposal> = emptyList(),
+    val harmonicReport: MusicTheory.HarmonicCoherenceReport? = null,
+    val geminiDirectKeyConfigured: Boolean = false,
+    val geminiDirectModelId: String = GeminiDirectClient.DEFAULT_MODEL,
+    val geminiDiscoveredModels: List<String> = emptyList(),
+    val geminiTestStatus: String? = null,
+    val freesoundKeyConfigured: Boolean = false,
+    val freesoundResults: List<FreesoundSampleResult> = emptyList(),
+    val freesoundSearching: Boolean = false,
+    val freesoundStatus: String? = null,
+    val sampleCacheSizeBytes: Long = 0L,
+    val exportBitDepth: Int = 24,
+    val lastStemExports: List<ExportArtifact> = emptyList(),
 )
 
 @OptIn(ExperimentalCoroutinesApi::class)
@@ -122,11 +144,21 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     private val prefs = StudioPreferences(context)
     private val repository = StudioRepository(MelodyLabDatabase.getInstance(context).dao())
     private val customApiService = CustomApiProviderService()
-    private val director = AiMusicDirector(customApiService = customApiService)
+    private val geminiDirectClient = GeminiDirectClient()
+    private val freesoundClient = FreesoundCatalogClient()
+    private val director = AiMusicDirector(
+        customApiService = customApiService,
+        geminiDirectClient = geminiDirectClient,
+    )
     val modelManager = LocalModelManager(context)
     val audioEngine = DspAudioEngine()
     val secretVault = KeystoreSecretVault(context)
     private var patternClipboardBank: DrumPatternBank? = null
+
+    private companion object {
+        const val GEMINI_DIRECT_KEY_ALIAS = "gemini_direct_api_key"
+        const val FREESOUND_KEY_ALIAS = "freesound_api_token"
+    }
 
     private val undoStack = ArrayDeque<MusicProject>()
     private val redoStack = ArrayDeque<MusicProject>()
@@ -247,10 +279,15 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     rawPlanJsonEditor = report.rawJsonPreview,
                     activeLyrics = seedLyrics,
                     scriptBundle = MusicScriptGenerator.buildBundle(initialProject),
+                    harmonicReport = MusicTheory.validateHarmonicCoherence(initialProject),
+                    compositionProposals = CompositionVariantGenerator.generateBatch(initialProject, 101L),
+                    geminiDirectKeyConfigured = secretVault.hasSecret(GEMINI_DIRECT_KEY_ALIAS),
+                    freesoundKeyConfigured = secretVault.hasSecret(FREESOUND_KEY_ALIAS),
+                    sampleCacheSizeBytes = freesoundClient.getCacheSizeBytes(context),
                 )
             }
             repository.saveProject(initialProject)
-            repository.saveSnapshot(initialProject, "v2 Baseline", "Initial Melody Lab V2 Session", "Offline Engine")
+            repository.saveSnapshot(initialProject, "v2.3 Baseline", "Initial Melody Lab V2.3 Session", "Offline Engine")
             repository.logActivity(
                 AiActivityEntry(
                     id = "boot_${UUID.randomUUID().toString().take(6)}",
@@ -278,9 +315,15 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     private fun computeAiStatus(p: StudioPrefsState): AiEngineStatus {
         val hasEnabledCustom = customProviders.value.any { it.enabled }
+        val hasGeminiKey = secretVault.hasSecret(GEMINI_DIRECT_KEY_ALIAS)
         return when {
             p.routingMode == AiRoutingMode.OFFLINE || p.preferredProvider == PreferredAiProvider.ALGORITHMIC_ONLY -> AiEngineStatus.OFFLINE_MODE
-            hasEnabledCustom && (p.routingMode == AiRoutingMode.ONLINE || p.routingMode == AiRoutingMode.HYBRID) -> AiEngineStatus.CLOUD_AI_ACTIVE
+            (hasEnabledCustom || hasGeminiKey) && p.routingMode in listOf(
+                AiRoutingMode.ONLINE,
+                AiRoutingMode.HYBRID,
+                AiRoutingMode.CLOUD_FIRST,
+                AiRoutingMode.BEST_AVAILABLE,
+            ) -> AiEngineStatus.CLOUD_AI_ACTIVE
             p.preferredProvider == PreferredAiProvider.CLOUD_GEMINI -> AiEngineStatus.CLOUD_AI_ACTIVE
             modelManager.isNativeRuntimeBundled && p.activeLocalModelId != null -> AiEngineStatus.LOCAL_AI_ACTIVE
             else -> AiEngineStatus.OFFLINE_MODE
@@ -820,10 +863,139 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         mutateProject(saveSnapshot = false, recordUndo = false) { p ->
             p.copy(
                 tracks = p.tracks.map {
-                    if (it.type == trackType) it.copy(preset = it.preset.copy(filterCutoffHz = cutoffHz.coerceIn(120f, 8000f))) else it
+                    if (it.type == trackType) it.copy(preset = it.preset.copy(filterCutoffHz = cutoffHz.coerceIn(80f, 8500f))) else it
                 }
             )
         }
+    }
+
+    fun applySynthPreset(trackType: TrackType, preset: SynthPreset) {
+        mutateProject(saveSnapshot = false) { p ->
+            p.copy(
+                tracks = p.tracks.map {
+                    if (it.type == trackType) it.copy(preset = preset) else it
+                }
+            )
+        }
+        showBanner("Loaded preset '${preset.name}' on ${trackType.displayName}.")
+    }
+
+    fun updateTrackFilterType(trackType: TrackType, filterType: FilterType) {
+        mutateProject(saveSnapshot = false, recordUndo = false) { p ->
+            p.copy(tracks = p.tracks.map { if (it.type == trackType) it.copy(preset = it.preset.copy(filterType = filterType)) else it })
+        }
+    }
+
+    fun updateTrackResonance(trackType: TrackType, resonance: Float) {
+        mutateProject(saveSnapshot = false, recordUndo = false) { p ->
+            p.copy(tracks = p.tracks.map { if (it.type == trackType) it.copy(preset = it.preset.copy(resonance = resonance.coerceIn(0f, 0.88f))) else it })
+        }
+    }
+
+    fun updateTrackDetune(trackType: TrackType, detuneCents: Float, unisonVoices: Int) {
+        mutateProject(saveSnapshot = false, recordUndo = false) { p ->
+            p.copy(
+                tracks = p.tracks.map {
+                    if (it.type == trackType) it.copy(
+                        preset = it.preset.copy(
+                            detuneCents = detuneCents.coerceIn(0f, 45f),
+                            unisonVoices = unisonVoices.coerceIn(1, 2),
+                        )
+                    ) else it
+                }
+            )
+        }
+    }
+
+    fun updateTrackLfo(trackType: TrackType, rateHz: Float, depth: Float) {
+        mutateProject(saveSnapshot = false, recordUndo = false) { p ->
+            p.copy(
+                tracks = p.tracks.map {
+                    if (it.type == trackType) it.copy(
+                        preset = it.preset.copy(
+                            lfoRateHz = rateHz.coerceIn(0f, 12f),
+                            lfoDepth = depth.coerceIn(0f, 1f),
+                        )
+                    ) else it
+                }
+            )
+        }
+    }
+
+    fun updateTrackAdsr(trackType: TrackType, attackMs: Int, decayMs: Int, sustain: Float, releaseMs: Int) {
+        mutateProject(saveSnapshot = false, recordUndo = false) { p ->
+            p.copy(
+                tracks = p.tracks.map {
+                    if (it.type == trackType) it.copy(
+                        preset = it.preset.copy(
+                            attackMs = attackMs.coerceIn(1, 1500),
+                            decayMs = decayMs.coerceIn(10, 2000),
+                            sustain = sustain.coerceIn(0.05f, 1f),
+                            releaseMs = releaseMs.coerceIn(20, 2500),
+                        )
+                    ) else it
+                }
+            )
+        }
+    }
+
+    // --- V2.3.0 Composition Proposals & Harmonic Coherence ---
+    fun generateCompositionVariants() {
+        val p = _uiState.value.currentProject
+        val seed = System.currentTimeMillis() % 1_000_000L
+        val batch = CompositionVariantGenerator.generateBatch(p, seed)
+        _uiState.update {
+            it.copy(
+                compositionProposals = batch,
+                harmonicReport = MusicTheory.validateHarmonicCoherence(p),
+                bannerMessage = "Generated ${batch.size} playable composition variants (locked tracks preserved).",
+                isErrorBanner = false,
+            )
+        }
+    }
+
+    fun applyProposal(proposal: CompositionProposal) {
+        val prev = _uiState.value.currentProject
+        pushUndo(prev)
+        val next = proposal.project.copy(
+            versionNumber = prev.versionNumber + 1,
+            updatedAtMs = System.currentTimeMillis(),
+        )
+        audioEngine.updateProject(next)
+        _uiState.update {
+            it.copy(
+                currentProject = next,
+                canUndo = undoStack.isNotEmpty(),
+                canRedo = redoStack.isNotEmpty(),
+                scriptBundle = MusicScriptGenerator.buildBundle(next),
+                harmonicReport = MusicTheory.validateHarmonicCoherence(next),
+                bannerMessage = "Applied proposal '${proposal.title}' (locked tracks kept intact).",
+                isErrorBanner = false,
+            )
+        }
+        viewModelScope.launch {
+            repository.saveSnapshot(prev, "Before ${proposal.title}", "Auto-backup before applying variant", "Safety Backup")
+            repository.saveProject(next)
+        }
+    }
+
+    fun fixProjectKey() {
+        val prev = _uiState.value.currentProject
+        pushUndo(prev)
+        val fixed = MusicTheory.quantizeProjectToScale(prev)
+        val report = MusicTheory.validateHarmonicCoherence(fixed)
+        audioEngine.updateProject(fixed)
+        _uiState.update {
+            it.copy(
+                currentProject = fixed,
+                canUndo = undoStack.isNotEmpty(),
+                canRedo = redoStack.isNotEmpty(),
+                harmonicReport = report,
+                bannerMessage = "Harmonized unlocked notes to ${fixed.rootKey.displayName} ${fixed.scale.displayName} (coherence ${report.scorePercent}%).",
+                isErrorBanner = false,
+            )
+        }
+        viewModelScope.launch { repository.saveProject(fixed) }
     }
 
     fun updateMixSidechain(value: Float) {
@@ -1083,7 +1255,13 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 res.ok -> "OK (${res.latencyMs}ms)"
                 else -> "Failed: ${res.errorMessage?.take(60)}"
             }
-            repository.saveProvider(provider.copy(lastTestStatus = statusLabel, lastError = res.errorMessage))
+            repository.saveProvider(
+                provider.copy(
+                    lastTestStatus = statusLabel,
+                    lastLatencyMs = res.latencyMs,
+                    lastError = res.errorMessage,
+                )
+            )
             _uiState.update {
                 it.copy(
                     providerTestStatus = "${provider.name}: $statusLabel",
@@ -1091,6 +1269,178 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     isErrorBanner = !res.ok,
                 )
             }
+        }
+    }
+
+    fun discoverModelsForProvider(provider: CustomAiProvider) {
+        viewModelScope.launch {
+            _uiState.update { it.copy(providerTestStatus = "Discovering models on ${provider.name}...") }
+            val key = secretVault.readSecret(provider.id)
+            val res = customApiService.discoverModels(provider, key)
+            if (res.ok && res.models.isNotEmpty()) {
+                repository.saveProvider(
+                    provider.copy(
+                        discoveredModels = res.models,
+                        lastLatencyMs = res.latencyMs,
+                        lastTestStatus = "${res.models.size} models found",
+                    )
+                )
+                _uiState.update {
+                    it.copy(
+                        providerTestStatus = "${provider.name}: found ${res.models.size} models (${res.latencyMs}ms)",
+                        bannerMessage = "Discovered ${res.models.size} models on ${provider.name}.",
+                        isErrorBanner = false,
+                    )
+                }
+            } else {
+                _uiState.update {
+                    it.copy(
+                        providerTestStatus = "${provider.name}: ${res.errorMessage}",
+                        bannerMessage = res.errorMessage ?: "Model discovery failed.",
+                        isErrorBanner = true,
+                    )
+                }
+            }
+        }
+    }
+
+    // --- Direct Google Gemini REST (no Firebase required) ---
+    fun saveGeminiDirectKey(apiKeyPlaintext: String) {
+        val clean = apiKeyPlaintext.trim()
+        if (clean.isBlank()) {
+            secretVault.deleteSecret(GEMINI_DIRECT_KEY_ALIAS)
+            _uiState.update { it.copy(geminiDirectKeyConfigured = false, geminiTestStatus = "Key cleared", bannerMessage = "Cleared Gemini Direct API key.") }
+            return
+        }
+        val ok = secretVault.saveSecret(GEMINI_DIRECT_KEY_ALIAS, clean)
+        _uiState.update {
+            it.copy(
+                geminiDirectKeyConfigured = ok,
+                geminiTestStatus = if (ok) "Key saved encrypted in Android Keystore" else "Failed to encrypt key",
+                bannerMessage = if (ok) "Saved Gemini Direct API key securely (no Firebase needed)." else "Keystore error.",
+                isErrorBanner = !ok,
+            )
+        }
+    }
+
+    fun setGeminiDirectModel(modelId: String) {
+        _uiState.update { it.copy(geminiDirectModelId = modelId.trim().ifBlank { GeminiDirectClient.DEFAULT_MODEL }) }
+    }
+
+    fun discoverGeminiModels() {
+        val key = secretVault.readSecret(GEMINI_DIRECT_KEY_ALIAS).orEmpty()
+        viewModelScope.launch {
+            _uiState.update { it.copy(geminiTestStatus = "Querying Gemini /v1beta/models...") }
+            val res = geminiDirectClient.discoverModels(key)
+            if (res.ok) {
+                _uiState.update {
+                    it.copy(
+                        geminiDiscoveredModels = res.models,
+                        geminiDirectModelId = res.models.firstOrNull { m -> m.contains("flash") } ?: res.models.first(),
+                        geminiTestStatus = "Found ${res.models.size} models (${res.latencyMs}ms)",
+                        bannerMessage = "Gemini Direct OK: ${res.models.size} models available.",
+                        isErrorBanner = false,
+                    )
+                }
+            } else {
+                _uiState.update {
+                    it.copy(
+                        geminiTestStatus = res.errorMessage,
+                        bannerMessage = res.errorMessage ?: "Gemini model discovery failed.",
+                        isErrorBanner = true,
+                    )
+                }
+            }
+        }
+    }
+
+    // --- Freesound Official API v2 Sample Catalog & Private Offline Cache ---
+    fun saveFreesoundKey(apiKeyPlaintext: String) {
+        val clean = apiKeyPlaintext.trim()
+        if (clean.isBlank()) {
+            secretVault.deleteSecret(FREESOUND_KEY_ALIAS)
+            _uiState.update { it.copy(freesoundKeyConfigured = false, freesoundStatus = "Token cleared") }
+            return
+        }
+        val ok = secretVault.saveSecret(FREESOUND_KEY_ALIAS, clean)
+        _uiState.update {
+            it.copy(
+                freesoundKeyConfigured = ok,
+                freesoundStatus = if (ok) "Freesound API token saved in Keystore." else "Keystore error.",
+            )
+        }
+    }
+
+    fun searchFreesound(query: String, licenseFilter: String = "ALL") {
+        val token = secretVault.readSecret(FREESOUND_KEY_ALIAS).orEmpty()
+        _uiState.update { it.copy(freesoundSearching = true, freesoundStatus = "Searching Freesound...") }
+        viewModelScope.launch {
+            val outcome = freesoundClient.searchSamples(token, query, licenseFilter)
+            _uiState.update {
+                it.copy(
+                    freesoundSearching = false,
+                    freesoundResults = outcome.results,
+                    freesoundStatus = if (outcome.ok) "Found ${outcome.results.size} licensed samples." else outcome.errorMessage,
+                    bannerMessage = outcome.errorMessage ?: "Found ${outcome.results.size} Freesound samples.",
+                    isErrorBanner = !outcome.ok,
+                )
+            }
+        }
+    }
+
+    fun cacheFreesoundSample(item: FreesoundSampleResult) {
+        viewModelScope.launch {
+            _uiState.update { it.copy(freesoundStatus = "Caching '${item.name}' offline...") }
+            val file = freesoundClient.downloadPreviewToCache(context, item)
+            if (file != null) {
+                val sample = AudioSampleItem(
+                    id = "fs_${item.id}",
+                    name = item.name,
+                    uriString = Uri.fromFile(file).toString(),
+                    mimeType = "audio/mpeg",
+                    sizeBytes = file.length(),
+                    durationMs = (item.durationSec * 1000.0).toLong(),
+                    tags = item.tags,
+                    author = item.author,
+                    source = "Freesound",
+                    sourceUrl = item.sourceUrl,
+                    license = item.license,
+                    commercialAllowed = item.commercialAllowed,
+                    attributionRequired = item.attributionRequired,
+                    isCachedOffline = true,
+                )
+                repository.saveSample(sample)
+                val cacheBytes = freesoundClient.getCacheSizeBytes(context)
+                _uiState.update {
+                    it.copy(
+                        sampleCacheSizeBytes = cacheBytes,
+                        freesoundStatus = "Cached '${item.name}' (${item.license}).",
+                        bannerMessage = "Cached '${item.name}' to offline library (${item.license}).",
+                        isErrorBanner = false,
+                    )
+                }
+            } else {
+                _uiState.update {
+                    it.copy(
+                        freesoundStatus = "Download failed for '${item.name}'.",
+                        bannerMessage = "Failed to cache preview for '${item.name}'.",
+                        isErrorBanner = true,
+                    )
+                }
+            }
+        }
+    }
+
+    fun clearSampleCache() {
+        val removed = freesoundClient.clearCache(context)
+        val size = freesoundClient.getCacheSizeBytes(context)
+        _uiState.update {
+            it.copy(
+                sampleCacheSizeBytes = size,
+                freesoundStatus = "Cleared $removed cached preview file(s).",
+                bannerMessage = "Sample cache cleared ($removed file(s) removed).",
+                isErrorBanner = false,
+            )
         }
     }
 
@@ -1166,6 +1516,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     nativeLocalRuntimeActive = modelManager.isNativeRuntimeBundled && activeLocal != null,
                     customProviders = customProviders.value,
                     keyLookup = { id -> secretVault.readSecret(id) },
+                    geminiApiKey = secretVault.readSecret(GEMINI_DIRECT_KEY_ALIAS),
+                    geminiModelId = _uiState.value.geminiDirectModelId,
                     memories = memories.value,
                     seed = _uiState.value.randomConfig.seed,
                     randomnessPercent = _uiState.value.randomConfig.randomnessPercent,
@@ -1634,22 +1986,86 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         _uiState.update { it.copy(bannerMessage = message, isErrorBanner = true) }
     }
 
-    fun exportWav() {
+    fun setExportBitDepth(bits: Int) {
+        _uiState.update { it.copy(exportBitDepth = if (bits == 24) 24 else 16) }
+    }
+
+    fun exportWav(bitsPerSample: Int = _uiState.value.exportBitDepth) {
+        val validBits = if (bitsPerSample == 24) 24 else 16
         viewModelScope.launch {
             runCatching {
                 withContext(Dispatchers.IO) {
-                    AudioAndMidiExporter.exportWavLoop(context, _uiState.value.currentProject, audioEngine, loops = 2)
+                    AudioAndMidiExporter.exportWavLoop(
+                        context = context,
+                        project = _uiState.value.currentProject,
+                        engine = audioEngine,
+                        loops = 2,
+                        bitsPerSample = validBits,
+                    )
                 }
             }.onSuccess { artifact ->
                 _uiState.update {
                     it.copy(
                         lastExport = artifact,
-                        bannerMessage = "Rendered ${artifact.fileName} (${artifact.sizeBytes / 1024} KB Stereo PCM WAV).",
+                        bannerMessage = "Rendered ${artifact.fileName} (${artifact.sizeBytes / 1024} KB Stereo ${validBits}-bit WAV).",
                         isErrorBanner = false,
                     )
                 }
             }.onFailure { err ->
                 _uiState.update { it.copy(bannerMessage = "WAV render failed: ${err.message}", isErrorBanner = true) }
+            }
+        }
+    }
+
+    fun exportArrangementWav(bitsPerSample: Int = _uiState.value.exportBitDepth) {
+        val validBits = if (bitsPerSample == 24) 24 else 16
+        viewModelScope.launch {
+            runCatching {
+                withContext(Dispatchers.IO) {
+                    AudioAndMidiExporter.exportArrangementWav(
+                        context = context,
+                        project = _uiState.value.currentProject,
+                        engine = audioEngine,
+                        bitsPerSample = validBits,
+                    )
+                }
+            }.onSuccess { artifact ->
+                _uiState.update {
+                    it.copy(
+                        lastExport = artifact,
+                        bannerMessage = "Rendered arrangement ${artifact.fileName} (${artifact.sizeBytes / 1024} KB, ${validBits}-bit).",
+                        isErrorBanner = false,
+                    )
+                }
+            }.onFailure { err ->
+                _uiState.update { it.copy(bannerMessage = "Arrangement export failed: ${err.message}", isErrorBanner = true) }
+            }
+        }
+    }
+
+    fun exportTrackStems(bitsPerSample: Int = _uiState.value.exportBitDepth) {
+        val validBits = if (bitsPerSample == 24) 24 else 16
+        viewModelScope.launch {
+            runCatching {
+                withContext(Dispatchers.IO) {
+                    AudioAndMidiExporter.exportTrackStems(
+                        context = context,
+                        project = _uiState.value.currentProject,
+                        engine = audioEngine,
+                        bitsPerSample = validBits,
+                    )
+                }
+            }.onSuccess { stems ->
+                _uiState.update {
+                    it.copy(
+                        lastStemExports = stems,
+                        lastExport = stems.firstOrNull() ?: it.lastExport,
+                        bannerMessage = "Exported ${stems.size} stereo ${validBits}-bit WAV stems.",
+                        isErrorBanner = false,
+                    )
+                }
+            }.onFailure { err ->
+                _uiState.update { it.copy(bannerMessage = "Stems export failed: ${err.message}", isErrorBanner = true) }
             }
         }
     }

@@ -266,6 +266,9 @@ private fun MelodyLabRootApp(vm: MainViewModel) {
                                 onGenerateRandomTrack = vm::generateRandomTrack,
                                 onRawJsonChange = vm::updateRawJsonEditor,
                                 onValidateApplyJson = vm::validateAndApplyJsonEditor,
+                                onGenerateVariants = vm::generateCompositionVariants,
+                                onApplyProposal = vm::applyProposal,
+                                onFixKey = vm::fixProjectKey,
                             )
                         }
 
@@ -339,6 +342,19 @@ private fun MelodyLabRootApp(vm: MainViewModel) {
                                 onUpdateMasteringLufs = vm::updateMasteringTargetLufs,
                                 onExportMidi = vm::exportMidi,
                                 onExportWav = vm::exportWav,
+                                onSetExportBitDepth = vm::setExportBitDepth,
+                                onExportArrangementWav = vm::exportArrangementWav,
+                                onExportTrackStems = vm::exportTrackStems,
+                                onApplySynthPreset = vm::applySynthPreset,
+                                onUpdateFilterType = vm::updateTrackFilterType,
+                                onUpdateResonance = vm::updateTrackResonance,
+                                onUpdateDetune = vm::updateTrackDetune,
+                                onUpdateLfo = vm::updateTrackLfo,
+                                onUpdateAdsr = vm::updateTrackAdsr,
+                                onSaveFreesoundKey = vm::saveFreesoundKey,
+                                onSearchFreesound = vm::searchFreesound,
+                                onCacheFreesoundSample = vm::cacheFreesoundSample,
+                                onClearSampleCache = vm::clearSampleCache,
                                 onShareScript = vm::shareScriptIntent,
                             )
                         }
@@ -395,6 +411,14 @@ private fun MelodyLabRootApp(vm: MainViewModel) {
                                 onAddMemory = vm::addMemory,
                                 onDeleteMemory = vm::deleteMemory,
                                 onClearMemories = vm::clearAllMemories,
+                                geminiDirectKeyConfigured = uiState.geminiDirectKeyConfigured,
+                                geminiDirectModelId = uiState.geminiDirectModelId,
+                                geminiDiscoveredModels = uiState.geminiDiscoveredModels,
+                                geminiTestStatus = uiState.geminiTestStatus,
+                                onSaveGeminiDirectKey = vm::saveGeminiDirectKey,
+                                onSelectGeminiModel = vm::setGeminiDirectModel,
+                                onDiscoverGeminiModels = vm::discoverGeminiModels,
+                                onDiscoverProviderModels = vm::discoverModelsForProvider,
                             )
                         }
                     }

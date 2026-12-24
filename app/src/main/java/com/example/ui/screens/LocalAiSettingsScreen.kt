@@ -110,8 +110,17 @@ fun LocalAiSettingsScreen(
     onAddMemory: (String, String, String) -> Unit,
     onDeleteMemory: (String) -> Unit,
     onClearMemories: () -> Unit,
+    geminiDirectKeyConfigured: Boolean = false,
+    geminiDirectModelId: String = "gemini-2.5-flash",
+    geminiDiscoveredModels: List<String> = emptyList(),
+    geminiTestStatus: String? = null,
+    onSaveGeminiDirectKey: (String) -> Unit = {},
+    onSelectGeminiModel: (String) -> Unit = {},
+    onDiscoverGeminiModels: () -> Unit = {},
+    onDiscoverProviderModels: (CustomAiProvider) -> Unit = {},
     modifier: Modifier = Modifier,
 ) {
+    var geminiKeyDraft by remember { mutableStateOf("") }
     var memKey by remember { mutableStateOf("") }
     var memValue by remember { mutableStateOf("") }
     var showAddProviderDialog by remember { mutableStateOf(false) }
@@ -199,14 +208,17 @@ fun LocalAiSettingsScreen(
                         Icon(Icons.Rounded.SyncAlt, contentDescription = null, tint = MaterialTheme.colorScheme.primary)
                         Text("Hybrid AI Routing Mode", style = MaterialTheme.typography.titleMedium)
                     }
-                    SingleChoiceSegmentedButtonRow(modifier = Modifier.fillMaxWidth()) {
-                        AiRoutingMode.entries.forEachIndexed { idx, mode ->
-                            SegmentedButton(
-                                shape = SegmentedButtonDefaults.itemShape(idx, AiRoutingMode.entries.size),
-                                onClick = { onRoutingModeChange(mode) },
+                    Row(
+                        modifier = Modifier.horizontalScroll(rememberScrollState()),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        AiRoutingMode.entries.forEach { mode ->
+                            FilterChip(
                                 selected = prefs.routingMode == mode,
+                                onClick = { onRoutingModeChange(mode) },
+                                label = { Text(mode.label, maxLines = 1) },
                                 modifier = Modifier.testTag("routing_${mode.name.lowercase()}"),
-                            ) { Text(mode.label) }
+                            )
                         }
                     }
                     Text(prefs.routingMode.subtitle, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
@@ -236,6 +248,80 @@ fun LocalAiSettingsScreen(
                             )
                         }
                         Switch(checked = prefs.lowRamMode, onCheckedChange = onLowRamChange)
+                    }
+                }
+            }
+        }
+
+        // Direct Google Gemini REST API (No Firebase Required)
+        item {
+            Surface(
+                shape = RoundedCornerShape(18.dp),
+                color = MaterialTheme.colorScheme.surfaceContainer,
+                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+            ) {
+                Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                    ) {
+                        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            Icon(Icons.Rounded.Key, contentDescription = null, tint = MaterialTheme.colorScheme.primary)
+                            Text("Google Gemini Direct API", style = MaterialTheme.typography.titleMedium)
+                        }
+                        Text(
+                            if (geminiDirectKeyConfigured) "Key Saved" else "No Key",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = if (geminiDirectKeyConfigured) MaterialTheme.colorScheme.tertiary else MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                    Text(
+                        "Connect directly to generativelanguage.googleapis.com with your own key (stored encrypted in Android Keystore, zero Firebase required). Free tiers may hit dynamic HTTP 429 limits.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                    OutlinedTextField(
+                        value = geminiKeyDraft,
+                        onValueChange = { geminiKeyDraft = it },
+                        singleLine = true,
+                        visualTransformation = PasswordVisualTransformation(),
+                        label = { Text("Paste Gemini API key (leave empty to clear)") },
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("gemini_direct_key_input"),
+                    )
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Button(
+                            onClick = {
+                                onSaveGeminiDirectKey(geminiKeyDraft)
+                                geminiKeyDraft = ""
+                            },
+                            modifier = Modifier.testTag("save_gemini_key_button"),
+                        ) { Text("Save Key") }
+                        OutlinedButton(
+                            onClick = onDiscoverGeminiModels,
+                            enabled = geminiDirectKeyConfigured,
+                            modifier = Modifier.testTag("discover_gemini_models_button"),
+                        ) { Text("Discover Models") }
+                    }
+                    Text("Active model: $geminiDirectModelId", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.primary)
+                    geminiTestStatus?.let { st ->
+                        Text(st, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    }
+                    if (geminiDiscoveredModels.isNotEmpty()) {
+                        Row(
+                            modifier = Modifier.horizontalScroll(rememberScrollState()),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            geminiDiscoveredModels.take(10).forEach { modelName ->
+                                FilterChip(
+                                    selected = geminiDirectModelId == modelName,
+                                    onClick = { onSelectGeminiModel(modelName) },
+                                    label = { Text(modelName, maxLines = 1) },
+                                )
+                            }
+                        }
                     }
                 }
             }
@@ -334,8 +420,25 @@ fun LocalAiSettingsScreen(
                                         OutlinedButton(onClick = { onTestCustomProvider(p) }) {
                                             Text("Test")
                                         }
+                                        OutlinedButton(onClick = { onDiscoverProviderModels(p) }) {
+                                            Text("Models")
+                                        }
                                         TextButton(onClick = { onDeleteCustomProvider(p.id) }) {
                                             Text("Delete", color = MaterialTheme.colorScheme.error)
+                                        }
+                                    }
+                                    if (p.discoveredModels.isNotEmpty()) {
+                                        Row(
+                                            modifier = Modifier.horizontalScroll(rememberScrollState()),
+                                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                        ) {
+                                            p.discoveredModels.take(10).forEach { modelId ->
+                                                FilterChip(
+                                                    selected = p.modelId == modelId,
+                                                    onClick = { onSaveCustomProvider(p.copy(modelId = modelId), null) },
+                                                    label = { Text(modelId, maxLines = 1) },
+                                                )
+                                            }
                                         }
                                     }
                                 }

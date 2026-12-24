@@ -50,8 +50,14 @@ enum class MusicalScale(val displayName: String, val intervals: List<Int>) {
     MAJOR("Major", listOf(0, 2, 4, 5, 7, 9, 11)),
     DORIAN("Dorian", listOf(0, 2, 3, 5, 7, 9, 10)),
     PHRYGIAN("Phrygian", listOf(0, 1, 3, 5, 7, 8, 10)),
+    LYDIAN("Lydian", listOf(0, 2, 4, 6, 7, 9, 11)),
+    MIXOLYDIAN("Mixolydian", listOf(0, 2, 4, 5, 7, 9, 10)),
+    LOCRIAN("Locrian", listOf(0, 1, 3, 5, 6, 8, 10)),
     HARMONIC_MINOR("Harmonic Minor", listOf(0, 2, 3, 5, 7, 8, 11)),
-    PENTATONIC_MINOR("Minor Pentatonic", listOf(0, 3, 5, 7, 10));
+    MELODIC_MINOR("Melodic Minor", listOf(0, 2, 3, 5, 7, 9, 11)),
+    PENTATONIC_MINOR("Minor Pentatonic", listOf(0, 3, 5, 7, 10)),
+    PENTATONIC_MAJOR("Major Pentatonic", listOf(0, 2, 4, 7, 9)),
+    BLUES("Blues", listOf(0, 3, 5, 6, 7, 10));
 
     companion object {
         fun parse(raw: String): MusicalScale? {
@@ -61,8 +67,14 @@ enum class MusicalScale(val displayName: String, val intervals: List<Int>) {
                 norm in listOf("MAJOR", "MAJ", "IONIAN") -> MAJOR
                 norm == "DORIAN" -> DORIAN
                 norm == "PHRYGIAN" -> PHRYGIAN
+                norm == "LYDIAN" -> LYDIAN
+                norm == "MIXOLYDIAN" -> MIXOLYDIAN
+                norm == "LOCRIAN" -> LOCRIAN
                 norm in listOf("HARMONIC_MINOR", "HARM_MIN") -> HARMONIC_MINOR
+                norm in listOf("MELODIC_MINOR", "MEL_MIN") -> MELODIC_MINOR
                 norm in listOf("PENTATONIC_MINOR", "MINOR_PENTATONIC", "PENTATONIC") -> PENTATONIC_MINOR
+                norm in listOf("PENTATONIC_MAJOR", "MAJOR_PENTATONIC") -> PENTATONIC_MAJOR
+                norm == "BLUES" -> BLUES
                 else -> entries.firstOrNull { it.name == norm }
             }
         }
@@ -74,6 +86,14 @@ enum class OscillatorWaveform(val label: String) {
     TRIANGLE("Tri"),
     SAW("Saw"),
     SQUARE("Square"),
+    PULSE("Pulse"),
+    NOISE("Noise"),
+}
+
+enum class FilterType(val label: String) {
+    LOW_PASS("LP"),
+    HIGH_PASS("HP"),
+    BAND_PASS("BP"),
 }
 
 enum class TrackType(
@@ -158,6 +178,8 @@ data class SynthPreset(
     val detuneCents: Float = 0f,
     val lfoRateHz: Float = 0f,
     val lfoDepth: Float = 0f,
+    val filterType: FilterType = FilterType.LOW_PASS,
+    val unisonVoices: Int = 1,
 )
 
 @JsonClass(generateAdapter = true)

@@ -79,8 +79,12 @@ data class CoverDesign(
 
 enum class AiRoutingMode(val label: String, val subtitle: String) {
     OFFLINE("Offline", "Local deterministic engines & verified local LLM"),
-    ONLINE("Online", "Selected custom API or Cloud Gemini only"),
-    HYBRID("Hybrid", "Best available source with automatic failover"),
+    LOCAL_FIRST("Local First", "Prefer local engine, fallback to cloud API"),
+    CLOUD_FIRST("Cloud First", "Prefer configured cloud APIs, fallback offline"),
+    BEST_AVAILABLE("Best Available", "Choose best healthy endpoint by latency & RAM"),
+    ONLINE("Online", "Selected custom API or Gemini direct only"),
+    HYBRID("Hybrid", "Balanced cloud failover + offline fallback"),
+    MANUAL("Manual", "Use only the explicitly selected provider"),
 }
 
 @JsonClass(generateAdapter = true)
@@ -92,12 +96,15 @@ data class CustomAiProvider(
     val modelId: String,
     val timeoutSec: Int = 30,
     val temperature: Float = 0.7f,
+    val maxTokens: Int = 1024,
     val enabled: Boolean = true,
     val priority: Int = 1,
     val isFallback: Boolean = false,
     val hasApiKeyStored: Boolean = false, // Key stored encrypted in Android Keystore vault
     val lastTestStatus: String = "Untested",
+    val lastLatencyMs: Long = 0L,
     val lastError: String? = null,
+    val discoveredModels: List<String> = emptyList(),
 )
 
 @JsonClass(generateAdapter = true)
@@ -135,5 +142,13 @@ data class AudioSampleItem(
     val trimEndFraction: Float = 1f,
     val waveformPeaks: List<Float> = emptyList(),
     val addedAtMs: Long = System.currentTimeMillis(),
+    // Provenance & licensing (Freesound / external catalogs)
+    val author: String? = null,
+    val source: String = "Local Device (SAF)",
+    val sourceUrl: String? = null,
+    val license: String = "User local file",
+    val commercialAllowed: Boolean = true,
+    val attributionRequired: Boolean = false,
+    val isCachedOffline: Boolean = false,
 )
 

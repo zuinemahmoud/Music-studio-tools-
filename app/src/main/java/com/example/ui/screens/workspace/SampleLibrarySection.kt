@@ -54,7 +54,11 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.ui.text.input.PasswordVisualTransformation
 import com.example.domain.audio.AudioFileDecoder
+import com.example.domain.audio.FreesoundSampleResult
 import com.example.domain.model.AudioSampleItem
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -68,6 +72,15 @@ fun SampleLibrarySection(
     onUpdateSample: (AudioSampleItem) -> Unit,
     onDeleteSample: (String) -> Unit,
     onError: (String) -> Unit = {},
+    freesoundKeyConfigured: Boolean = false,
+    freesoundResults: List<FreesoundSampleResult> = emptyList(),
+    freesoundSearching: Boolean = false,
+    freesoundStatus: String? = null,
+    sampleCacheSizeBytes: Long = 0L,
+    onSaveFreesoundKey: (String) -> Unit = {},
+    onSearchFreesound: (String, String) -> Unit = { _, _ -> },
+    onCacheFreesoundSample: (FreesoundSampleResult) -> Unit = {},
+    onClearSampleCache: () -> Unit = {},
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
@@ -234,6 +247,123 @@ fun SampleLibrarySection(
             }
         }
 
+        // Legal Online Catalog (Official Freesound API v2 + Offline Cache)
+        var fsTokenDraft by remember { mutableStateOf("") }
+        var fsQuery by remember { mutableStateOf("deep house drum loop") }
+        var fsLicense by remember { mutableStateOf("CC0") }
+        Surface(
+            shape = RoundedCornerShape(16.dp),
+            color = MaterialTheme.colorScheme.surfaceContainer,
+            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+        ) {
+            Column(
+                modifier = Modifier.padding(14.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Text("Online Catalog (Freesound API v2)", style = MaterialTheme.typography.titleMedium)
+                    Text(
+                        "Cache: ${sampleCacheSizeBytes / 1024} KB",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+                Text(
+                    "Optional legal sample search preserving CC0 / CC-BY attribution metadata. Previews cache privately inside app storage.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    OutlinedTextField(
+                        value = fsTokenDraft,
+                        onValueChange = { fsTokenDraft = it },
+                        singleLine = true,
+                        visualTransformation = PasswordVisualTransformation(),
+                        label = { Text(if (freesoundKeyConfigured) "Token saved (paste to replace)" else "Freesound API token") },
+                        modifier = Modifier.weight(1f),
+                    )
+                    OutlinedButton(onClick = {
+                        onSaveFreesoundKey(fsTokenDraft)
+                        fsTokenDraft = ""
+                    }) { Text("Save") }
+                }
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    OutlinedTextField(
+                        value = fsQuery,
+                        onValueChange = { fsQuery = it },
+                        singleLine = true,
+                        label = { Text("Search query (drums, pad, bass)") },
+                        modifier = Modifier.weight(1f),
+                    )
+                    Button(
+                        onClick = { onSearchFreesound(fsQuery, fsLicense) },
+                        enabled = !freesoundSearching,
+                    ) { Text(if (freesoundSearching) "..." else "Search") }
+                }
+                Row(
+                    modifier = Modifier.horizontalScroll(rememberScrollState()),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    listOf("CC0", "ATTRIBUTION", "ALL").forEach { lic ->
+                        FilterChip(
+                            selected = fsLicense == lic,
+                            onClick = { fsLicense = lic },
+                            label = { Text(lic) },
+                        )
+                    }
+                    if (sampleCacheSizeBytes > 0L) {
+                        OutlinedButton(onClick = onClearSampleCache) {
+                            Text("Clear Cache")
+                        }
+                    }
+                }
+                freesoundStatus?.let {
+                    Text(it, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.primary)
+                }
+                freesoundResults.take(8).forEach { item ->
+                    Surface(
+                        shape = RoundedCornerShape(10.dp),
+                        color = MaterialTheme.colorScheme.surfaceContainerLow,
+                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+                    ) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(10.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(item.name, style = MaterialTheme.typography.labelLarge, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                Text(
+                                    "by ${item.author} • ${item.license} • ${"%.1f".format(item.durationSec)}s",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = if (item.commercialAllowed) MaterialTheme.colorScheme.tertiary else MaterialTheme.colorScheme.secondary,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                            }
+                            OutlinedButton(onClick = { onCacheFreesoundSample(item) }) {
+                                Text("Cache")
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
         if (filtered.isEmpty()) {
             Text(
                 if (samples.isEmpty()) {
@@ -283,6 +413,22 @@ fun SampleLibrarySection(
                                     maxLines = 1,
                                     overflow = TextOverflow.Ellipsis,
                                 )
+                                if (smp.license.isNotBlank() || !smp.author.isNullOrBlank() || smp.isCachedOffline) {
+                                    val prov = buildList {
+                                        if (smp.source.isNotBlank()) add(smp.source)
+                                        smp.author?.takeIf { it.isNotBlank() }?.let { add("by $it") }
+                                        if (smp.license.isNotBlank()) add(smp.license)
+                                        if (smp.attributionRequired) add("Attribution Req")
+                                        if (smp.isCachedOffline) add("Cached")
+                                    }.joinToString(" • ")
+                                    Text(
+                                        prov,
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = if (smp.commercialAllowed) MaterialTheme.colorScheme.tertiary else MaterialTheme.colorScheme.secondary,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                    )
+                                }
                             }
                             IconButton(
                                 onClick = { playSamplePreview(smp) },
