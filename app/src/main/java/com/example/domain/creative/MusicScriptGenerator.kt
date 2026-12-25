@@ -21,9 +21,13 @@ object MusicScriptGenerator {
         "UK Garage",
         "Afro House",
         "Melodic Techno",
-        "Ambient",
+        "Drum & Bass",
         "Synthwave",
+        "Synthpop",
         "Lo-Fi Chill",
+        "Jazz Hop",
+        "Reggaeton",
+        "Ambient",
         "Acoustic Indie",
     )
 

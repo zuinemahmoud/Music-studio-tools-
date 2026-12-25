@@ -260,4 +260,26 @@ class MelodyLabRobolectricTest {
             assertEquals(64, stem.sha256.length)
         }
     }
+
+    @Test
+    fun `flac and compressed audio exporters produce valid containers without corrupt headers`() {
+        val project = AlgorithmicMusicEngine.buildDefaultProject()
+        val engine = com.example.domain.audio.DspAudioEngine()
+
+        val flac = AudioAndMidiExporter.exportFlac(context, project, engine, loops = 1, bitDepth = 24)
+        assertTrue(flac.fileName.endsWith(".flac"))
+        val flacBytes = java.io.File(flac.absolutePath).readBytes()
+        assertEquals("fLaC", String(flacBytes.copyOfRange(0, 4)))
+        assertEquals(64, flac.sha256.length)
+
+        val compressed = AudioAndMidiExporter.exportCompressedAudio(context, project, engine, loops = 1)
+        val outBytes = java.io.File(compressed.absolutePath).readBytes()
+        assertTrue(compressed.sizeBytes > 1000L)
+        // On JVM Robolectric without hardware MediaCodec AAC, fallback must be a clean RIFF WAV file, never headerless PCM inside .m4a
+        if (compressed.fileName.endsWith(".wav")) {
+            assertEquals("RIFF", String(outBytes.copyOfRange(0, 4)))
+        } else {
+            assertTrue(compressed.fileName.endsWith(".m4a"))
+        }
+    }
 }

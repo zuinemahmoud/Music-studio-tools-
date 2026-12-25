@@ -70,17 +70,27 @@ class DspAudioEngine {
             return (20.0 * log10(gain.toDouble())).toFloat()
         }
 
-        private val customVoiceSamples = java.util.concurrent.ConcurrentHashMap<DrumVoice, ShortArray>()
+        data class AssignedDrumSample(
+            val pcmMono: ShortArray,
+            val sampleRate: Int = SAMPLE_RATE,
+        )
 
-        fun assignSampleToVoice(voice: DrumVoice, pcm: ShortArray) {
-            customVoiceSamples[voice] = pcm
+        private val customVoiceSamples = java.util.concurrent.ConcurrentHashMap<DrumVoice, AssignedDrumSample>()
+
+        fun assignSampleToVoice(voice: DrumVoice, pcm: ShortArray, sampleRate: Int = SAMPLE_RATE) {
+            customVoiceSamples[voice] = AssignedDrumSample(
+                pcmMono = pcm,
+                sampleRate = sampleRate.coerceIn(8000, 192000),
+            )
         }
 
         fun clearSampleForVoice(voice: DrumVoice) {
             customVoiceSamples.remove(voice)
         }
 
-        fun getAssignedSample(voice: DrumVoice): ShortArray? = customVoiceSamples[voice]
+        fun getAssignedSample(voice: DrumVoice): ShortArray? = customVoiceSamples[voice]?.pcmMono
+
+        fun getAssignedSampleEntry(voice: DrumVoice): AssignedDrumSample? = customVoiceSamples[voice]
 
         fun isSampleAssigned(voice: DrumVoice): Boolean = customVoiceSamples.containsKey(voice)
 
@@ -93,6 +103,39 @@ class DspAudioEngine {
             return sample * totalScale
         }
     }
+
+    /**
+     * Stateful 3-band Linkwitz-style 1st-order crossover EQ (~260 Hz low split, ~3200 Hz high split)
+     * so boosting bass, mid, or treble modifies real frequency bands independently.
+     */
+    class ThreeBandEqFilter(sampleRate: Int = SAMPLE_RATE) {
+        private val lowAlpha = (1.0 - exp(-2.0 * PI * 260.0 / sampleRate)).toFloat()
+        private val highAlpha = (1.0 - exp(-2.0 * PI * 3200.0 / sampleRate)).toFloat()
+        private var lowState = 0f
+        private var highLpState = 0f
+
+        fun reset() {
+            lowState = 0f
+            highLpState = 0f
+        }
+
+        fun process(sample: Float, lowDb: Float, midDb: Float, highDb: Float): Float {
+            if (abs(lowDb) < 0.1f && abs(midDb) < 0.1f && abs(highDb) < 0.1f) return sample
+            lowState += lowAlpha * (sample - lowState)
+            highLpState += highAlpha * (sample - highLpState)
+            val lowBand = lowState
+            val highBand = sample - highLpState
+            val midBand = highLpState - lowState
+
+            val gLow = 10.0.pow(lowDb.coerceIn(-12f, 12f) / 20.0).toFloat()
+            val gMid = 10.0.pow(midDb.coerceIn(-12f, 12f) / 20.0).toFloat()
+            val gHigh = 10.0.pow(highDb.coerceIn(-12f, 12f) / 20.0).toFloat()
+            return lowBand * gLow + midBand * gMid + highBand * gHigh
+        }
+    }
+
+    private val trackEqFiltersL = Array(TrackType.entries.size) { ThreeBandEqFilter(SAMPLE_RATE) }
+    private val trackEqFiltersR = Array(TrackType.entries.size) { ThreeBandEqFilter(SAMPLE_RATE) }
 
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
     private var playbackJob: Job? = null
@@ -294,6 +337,8 @@ class DspAudioEngine {
         chorusWriteIdx = 0
         chorusPhase = 0.0
         sidechainEnvState = 1.0f
+        trackEqFiltersL.forEach { it.reset() }
+        trackEqFiltersR.forEach { it.reset() }
     }
 
     fun resetFxBuffers() {
@@ -458,7 +503,7 @@ class DspAudioEngine {
             (!hasSolo || drumTrack.solo) &&
             drumTrack.volume > 0.01f &&
             (sectionOverride == null || TrackType.DRUMS in sectionOverride.activeTracks)
-        val drumRows = if (drumTrackAudible) (activeBank?.rows ?: drumTrack!!.drumRows) else emptyList()
+        val drumRows = if (drumTrackAudible) (activeBank?.rows ?: drumTrack.drumRows) else emptyList()
         val drumRowHasSolo = drumRows.any { it.solo }
 
         // Roll deterministic probability ONCE per row so drum trigger & sidechain agree 100%
@@ -568,6 +613,11 @@ class DspAudioEngine {
                         sidechainActuallyApplied = true
                         actualMinGainApplied = min(actualMinGainApplied, minCurveGain)
                     }
+                    val trackLeft = FloatArray(sampleCount)
+                    val trackRight = FloatArray(sampleCount)
+                    val eqL = trackEqFiltersL[track.type.ordinal]
+                    val eqR = trackEqFiltersR[track.type.ordinal]
+                    val eqActive = abs(track.eqLowDb) >= 0.1f || abs(track.eqMidDb) >= 0.1f || abs(track.eqHighDb) >= 0.1f
                     for (note in activeNotes) {
                         val freq = MusicTheory.midiToFrequency(note.midiNote)
                         val noteStepOffset = (melodicStep - note.startStep).coerceAtLeast(0)
@@ -623,9 +673,20 @@ class DspAudioEngine {
                                 FilterType.HIGH_PASS -> svfHigh
                                 FilterType.BAND_PASS -> svfBand
                             }
-                            val eqSample = apply3BandEq(filtered, track.eqLowDb, track.eqMidDb, track.eqHighDb)
-                            left[i] += eqSample * trkLeftGain
-                            right[i] += eqSample * trkRightGain
+                            trackLeft[i] += filtered * trkLeftGain
+                            trackRight[i] += filtered * trkRightGain
+                        }
+                    }
+                    // Apply continuous true stereo 3-band crossover EQ cleanly per channel
+                    if (eqActive) {
+                        for (i in 0 until sampleCount) {
+                            left[i] += eqL.process(trackLeft[i], track.eqLowDb, track.eqMidDb, track.eqHighDb)
+                            right[i] += eqR.process(trackRight[i], track.eqLowDb, track.eqMidDb, track.eqHighDb)
+                        }
+                    } else {
+                        for (i in 0 until sampleCount) {
+                            left[i] += trackLeft[i]
+                            right[i] += trackRight[i]
                         }
                     }
                 }
@@ -708,11 +769,20 @@ class DspAudioEngine {
         val end = (startOffset + len).coerceAtMost(left.size)
         if (startOffset >= end) return
         val count = end - startOffset
-        val customPcm = customVoiceSamples[voice]
-        if (customPcm != null && customPcm.isNotEmpty()) {
-            val toPlay = min(count, customPcm.size)
-            for (k in 0 until toPlay) {
-                val s = (customPcm[k] / 32768.0f) * gain
+        val customSample = customVoiceSamples[voice]
+        if (customSample != null && customSample.pcmMono.isNotEmpty()) {
+            val srcPcm = customSample.pcmMono
+            val rateRatio = customSample.sampleRate.toDouble() / SAMPLE_RATE.toDouble()
+            val maxOut = if (rateRatio > 0.0) {
+                min(count, (srcPcm.size / rateRatio).toInt())
+            } else 0
+            for (k in 0 until maxOut) {
+                val srcPos = k * rateRatio
+                val i0 = srcPos.toInt().coerceIn(0, srcPcm.lastIndex)
+                val i1 = (i0 + 1).coerceIn(0, srcPcm.lastIndex)
+                val frac = (srcPos - i0).toFloat()
+                val raw = srcPcm[i0] + (srcPcm[i1] - srcPcm[i0]) * frac
+                val s = (raw / 32768.0f) * gain
                 left[startOffset + k] += s * panL
                 right[startOffset + k] += s * panR
             }

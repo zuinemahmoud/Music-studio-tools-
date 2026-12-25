@@ -2127,12 +2127,18 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             runCatching {
                 withContext(Dispatchers.IO) {
                     val uri = Uri.parse(sampleItem.uriString)
-                    val decodeResult = AudioFileDecoder.decodeUriToMonoPcm(context, uri)
-                    decodeResult.getOrThrow().pcmMono
+                    val decoded = AudioFileDecoder.decodeUriToMonoPcm(context, uri).getOrThrow()
+                    val fullPcm = decoded.pcmMono
+                    val startIdx = (fullPcm.size * sampleItem.trimStartFraction.coerceIn(0f, 0.95f)).toInt().coerceIn(0, (fullPcm.size - 1).coerceAtLeast(0))
+                    val endIdx = (fullPcm.size * sampleItem.trimEndFraction.coerceIn(0.05f, 1f)).toInt().coerceIn((startIdx + 1).coerceAtMost(fullPcm.size), fullPcm.size)
+                    val trimmed = if (fullPcm.isNotEmpty() && startIdx < endIdx) {
+                        fullPcm.copyOfRange(startIdx, endIdx)
+                    } else fullPcm
+                    trimmed to decoded.sampleRate
                 }
-            }.onSuccess { pcm ->
-                DspAudioEngine.assignSampleToVoice(voice, pcm)
-                showBanner("Assigned sample '${sampleItem.name}' to drum voice ${voice.name}.")
+            }.onSuccess { (pcm, sampleRate) ->
+                DspAudioEngine.assignSampleToVoice(voice, pcm, sampleRate)
+                showBanner("Assigned trimmed sample '${sampleItem.name}' (${sampleRate} Hz) to drum voice ${voice.name}.")
             }.onFailure { err ->
                 showBanner("Failed to assign sample: ${err.message}", isError = true)
             }

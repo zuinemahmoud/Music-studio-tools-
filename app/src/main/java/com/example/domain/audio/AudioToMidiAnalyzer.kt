@@ -131,13 +131,24 @@ object AudioToMidiAnalyzer {
             }
 
             val maxEnergy = energies.maxOfOrNull { it.second } ?: 0.0
-            if (maxEnergy <= 1e-5) continue
+            if (maxEnergy <= 1e-5 || maxEnergy.isNaN()) continue
 
             val threshold = maxEnergy * confidenceThreshold.coerceIn(0.2f, 0.9f)
-            val activeCandidates = energies
+            val sortedCandidates = energies
                 .filter { it.second >= threshold }
                 .sortedByDescending { it.second }
-                .take(maxVoicesPerStep)
+
+            val activeCandidates = mutableListOf<Pair<Int, Double>>()
+            for (cand in sortedCandidates) {
+                if (activeCandidates.size >= maxVoicesPerStep) break
+                val isSpuriousHarmonic = activeCandidates.any { (baseMidi, baseEnergy) ->
+                    val diff = cand.first - baseMidi
+                    (diff == 12 || diff == 19 || diff == 24) && cand.second < baseEnergy * 0.72
+                }
+                if (!isSpuriousHarmonic) {
+                    activeCandidates.add(cand)
+                }
+            }
 
             for ((midi, energy) in activeCandidates) {
                 val finalMidi = if (quantizeKey != null && quantizeScale != null) {

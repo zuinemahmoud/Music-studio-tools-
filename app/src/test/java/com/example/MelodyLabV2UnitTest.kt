@@ -575,11 +575,11 @@ class MelodyLabV2UnitTest {
     }
 
     @Test
-    fun `synth preset library ships 16 distinct presets and sequencer has 12 groove presets`() {
+    fun `synth preset library ships 28 distinct presets and sequencer has 18 groove presets`() {
         val presets = com.example.domain.music.SynthPresetLibrary.allPresets
-        assertEquals(16, presets.size)
-        assertEquals(16, presets.map { it.id }.toSet().size)
-        assertEquals(12, SequencerEngine.groovePresetNames.size)
+        assertEquals(28, presets.size)
+        assertEquals(28, presets.map { it.id }.toSet().size)
+        assertEquals(18, SequencerEngine.groovePresetNames.size)
         SequencerEngine.groovePresetNames.forEach { name ->
             val bank = SequencerEngine.buildPresetBank(name, PatternSlot.A, 16)
             assertEquals(DrumVoice.entries.size, bank.rows.size)
@@ -749,5 +749,85 @@ class MelodyLabV2UnitTest {
         val validator = com.example.domain.ai.PlanSchemaValidator()
         val validation = validator.validateJson(json, "LocalTest")
         assertTrue("Validation should pass: ${validation.errors}", validation.isValid)
+    }
+
+    @Test
+    fun `flac encoder writes compliant rfc9639 bit depth and sample rate codes`() {
+        val dummyFloats = FloatArray(1024 * 2) { idx -> kotlin.math.sin(idx * 0.08).toFloat() * 0.4f }
+        val flac16 = com.example.domain.audio.AudioAndMidiExporter.encodeStereoFloatsToFlac(dummyFloats, sampleRate = 22050, bitsPerSample = 16)
+        val flac24 = com.example.domain.audio.AudioAndMidiExporter.encodeStereoFloatsToFlac(dummyFloats, sampleRate = 44100, bitsPerSample = 24)
+
+        // Frame header starts at byte 42 (4 magic + 4 block header + 34 STREAMINFO)
+        val srCode16 = flac16[43].toInt() and 0x0F
+        val ssCode16 = (flac16[44].toInt() shr 1) and 0x07
+        assertEquals("22050 Hz must map to FLAC sample rate code 0x06", 0x06, srCode16)
+        assertEquals("16-bit must map to RFC9639 sample size code 0x04", 0x04, ssCode16)
+
+        val srCode24 = flac24[43].toInt() and 0x0F
+        val ssCode24 = (flac24[44].toInt() shr 1) and 0x07
+        assertEquals("44100 Hz must map to FLAC sample rate code 0x09", 0x09, srCode24)
+        assertEquals("24-bit must map to RFC9639 sample size code 0x06", 0x06, ssCode24)
+    }
+
+    @Test
+    fun `three-band crossover eq separates low bass and high treble bands independently`() {
+        val sr = com.example.domain.audio.DspAudioEngine.SAMPLE_RATE
+        val eqBoostLow = com.example.domain.audio.DspAudioEngine.ThreeBandEqFilter(sr)
+        val eqBoostHigh = com.example.domain.audio.DspAudioEngine.ThreeBandEqFilter(sr)
+
+        var lowToneAfterLowBoost = 0.0
+        var lowToneAfterHighBoost = 0.0
+        for (i in 0 until 2048) {
+            val lowSine = kotlin.math.sin(2.0 * kotlin.math.PI * 100.0 * i / sr).toFloat()
+            lowToneAfterLowBoost += kotlin.math.abs(eqBoostLow.process(lowSine, +10f, 0f, -10f).toDouble())
+            lowToneAfterHighBoost += kotlin.math.abs(eqBoostHigh.process(lowSine, -10f, 0f, +10f).toDouble())
+        }
+        assertTrue(
+            "Low EQ boost must produce significantly higher 100 Hz energy than high EQ boost ($lowToneAfterLowBoost vs $lowToneAfterHighBoost)",
+            lowToneAfterLowBoost > lowToneAfterHighBoost * 2.0,
+        )
+    }
+
+    @Test
+    fun `custom drum sample playback linearly resamples 44100 hz audio onto kick pad`() {
+        val sample44k = ShortArray(2048) { idx ->
+            (kotlin.math.sin(2.0 * kotlin.math.PI * 120.0 * idx / 44100.0) * 24000.0).toInt().toShort()
+        }
+        com.example.domain.audio.DspAudioEngine.assignSampleToVoice(DrumVoice.SNARE, sample44k, 44100)
+        try {
+            val proj = AlgorithmicMusicEngine.buildDefaultProject()
+            val mutated = proj.copy(
+                tracks = proj.tracks.map { t ->
+                    if (t.type == com.example.domain.model.TrackType.DRUMS) t.copy(muted = false, solo = true)
+                    else t.copy(muted = true, solo = false)
+                }
+            )
+            val pcm = com.example.domain.audio.DspAudioEngine().renderStepStereoPcm(mutated, 4, 2048, PatternSlot.A)
+            val energy = pcm.sumOf { kotlin.math.abs(it.toLong()) }
+            assertTrue("Expected audible custom 44.1 kHz snare output", energy > 50_000L)
+        } finally {
+            com.example.domain.audio.DspAudioEngine.clearSampleForVoice(DrumVoice.SNARE)
+        }
+    }
+
+    @Test
+    fun `sequencer mutateBank preserves locked rows and brief parser supports new genres`() {
+        val baseBank = SequencerEngine.buildPresetBank("Reggaeton Dembow", PatternSlot.A, 16)
+        val withLock = baseBank.copy(
+            rows = baseBank.rows.map { if (it.voice == DrumVoice.SNARE) it.copy(locked = true) else it }
+        )
+        val mutated = SequencerEngine.mutateBank(withLock, amount = 0.4f, seed = 42L)
+        assertEquals(
+            withLock.rows.first { it.voice == DrumVoice.SNARE },
+            mutated.rows.first { it.voice == DrumVoice.SNARE },
+        )
+
+        val dnbPlan = com.example.domain.ai.BriefParser.parseToPlan("Create a Drum & Bass liquid groove")
+        assertEquals("Drum & Bass", dnbPlan.genre)
+        assertEquals(174, dnbPlan.bpm)
+
+        val reggaetonPlan = com.example.domain.ai.BriefParser.parseToPlan("Create a Reggaeton dembow track")
+        assertEquals("Reggaeton", reggaetonPlan.genre)
+        assertEquals(96, reggaetonPlan.bpm)
     }
 }

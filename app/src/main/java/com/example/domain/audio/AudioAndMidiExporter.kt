@@ -372,6 +372,35 @@ object AudioAndMidiExporter {
         return bb.array()
     }
 
+    private fun collectLoopStereoFloats(
+        project: MusicProject,
+        engine: DspAudioEngine,
+        loops: Int,
+    ): FloatArray {
+        val stepDurationSec = (60.0 / project.bpm.coerceIn(60, 200)) / 4.0
+        val samplesPerStep = (DspAudioEngine.SAMPLE_RATE * stepDurationSec).toInt().coerceAtLeast(512)
+        val totalSteps = project.sequencerStepCount.coerceIn(16, 64)
+        val chunks = mutableListOf<FloatArray>()
+        var totalFloats = 0
+        val chain = if (project.patternChainEnabled && project.patternChain.isNotEmpty()) project.patternChain else listOf(project.activePatternSlot)
+        engine.resetFxBuffers()
+        repeat(loops.coerceIn(1, 4)) { loopIdx ->
+            val slot = chain[loopIdx % chain.size]
+            for (step in 0 until totalSteps) {
+                val stereoFloats = engine.renderStepStereoFloats(project, step, samplesPerStep, overrideSlot = slot)
+                chunks.add(stereoFloats)
+                totalFloats += stereoFloats.size
+            }
+        }
+        val merged = FloatArray(totalFloats)
+        var offset = 0
+        for (chunk in chunks) {
+            chunk.copyInto(merged, destinationOffset = offset)
+            offset += chunk.size
+        }
+        return merged
+    }
+
     fun exportFlac(
         context: Context,
         project: MusicProject,
@@ -380,21 +409,9 @@ object AudioAndMidiExporter {
         bitDepth: Int = 16,
     ): ExportArtifact {
         val validBits = if (bitDepth == 24) 24 else 16
-        val stepDurationSec = (60.0 / project.bpm.coerceIn(60, 200)) / 4.0
-        val samplesPerStep = (DspAudioEngine.SAMPLE_RATE * stepDurationSec).toInt().coerceAtLeast(512)
-        val totalSteps = project.sequencerStepCount.coerceIn(16, 64)
-        val allFloats = mutableListOf<Float>()
-        val chain = if (project.patternChainEnabled && project.patternChain.isNotEmpty()) project.patternChain else listOf(project.activePatternSlot)
-        engine.resetFxBuffers()
-        repeat(loops.coerceIn(1, 4)) { loopIdx ->
-            val slot = chain[loopIdx % chain.size]
-            for (step in 0 until totalSteps) {
-                val stereoFloats = engine.renderStepStereoFloats(project, step, samplesPerStep, overrideSlot = slot)
-                for (f in stereoFloats) allFloats.add(f)
-            }
-        }
+        val interleaved = collectLoopStereoFloats(project, engine, loops)
         val flacBytes = encodeStereoFloatsToFlac(
-            interleavedLeftRight = allFloats.toFloatArray(),
+            interleavedLeftRight = interleaved,
             sampleRate = DspAudioEngine.SAMPLE_RATE,
             bitsPerSample = validBits,
         )
@@ -417,58 +434,58 @@ object AudioAndMidiExporter {
         loops: Int = 2,
     ): ExportArtifact {
         val safeName = project.title.lowercase().replace(Regex("[^a-z0-9]+"), "_").trim('_').ifBlank { "track" }
-        val outFile = File(exportsDir(context), "${safeName}_v${project.versionNumber}.m4a")
-        val stepDurationSec = (60.0 / project.bpm.coerceIn(60, 200)) / 4.0
-        val samplesPerStep = (DspAudioEngine.SAMPLE_RATE * stepDurationSec).toInt().coerceAtLeast(512)
-        val totalSteps = project.sequencerStepCount.coerceIn(16, 64)
-        val allFloats = mutableListOf<Float>()
-        val chain = if (project.patternChainEnabled && project.patternChain.isNotEmpty()) project.patternChain else listOf(project.activePatternSlot)
-        engine.resetFxBuffers()
-        repeat(loops.coerceIn(1, 4)) { loopIdx ->
-            val slot = chain[loopIdx % chain.size]
-            for (step in 0 until totalSteps) {
-                val stereoFloats = engine.renderStepStereoFloats(project, step, samplesPerStep, overrideSlot = slot)
-                for (f in stereoFloats) allFloats.add(f)
-            }
-        }
-        val pcmBytes = encodeStereoFloatsToPcm(allFloats.toFloatArray(), 16)
+        val m4aFile = File(exportsDir(context), "${safeName}_v${project.versionNumber}.m4a")
+        val interleaved = collectLoopStereoFloats(project, engine, loops)
+        val pcmBytes = encodeStereoFloatsToPcm(interleaved, 16)
+        val sampleRate = DspAudioEngine.SAMPLE_RATE
+        val bytesPerSecond = sampleRate.toLong() * 2L * 2L
 
         var encoded = false
+        var codec: android.media.MediaCodec? = null
+        var muxer: android.media.MediaMuxer? = null
+        var muxerStarted = false
         try {
             val format = android.media.MediaFormat.createAudioFormat(
                 android.media.MediaFormat.MIMETYPE_AUDIO_AAC,
-                44100,
+                sampleRate,
                 2,
             ).apply {
                 setInteger(android.media.MediaFormat.KEY_AAC_PROFILE, android.media.MediaCodecInfo.CodecProfileLevel.AACObjectLC)
                 setInteger(android.media.MediaFormat.KEY_BIT_RATE, 192000)
                 setInteger(android.media.MediaFormat.KEY_MAX_INPUT_SIZE, 16384)
             }
-            val codec = android.media.MediaCodec.createEncoderByType(android.media.MediaFormat.MIMETYPE_AUDIO_AAC)
+            codec = android.media.MediaCodec.createEncoderByType(android.media.MediaFormat.MIMETYPE_AUDIO_AAC)
             codec.configure(format, null, null, android.media.MediaCodec.CONFIGURE_FLAG_ENCODE)
             codec.start()
-            val muxer = android.media.MediaMuxer(outFile.absolutePath, android.media.MediaMuxer.OutputFormat.MUXER_OUTPUT_MPEG_4)
+            muxer = android.media.MediaMuxer(m4aFile.absolutePath, android.media.MediaMuxer.OutputFormat.MUXER_OUTPUT_MPEG_4)
             var trackIndex = -1
-            var muxerStarted = false
             val bufferInfo = android.media.MediaCodec.BufferInfo()
 
             val inputBuffer = ByteBuffer.wrap(pcmBytes)
+            var totalBytesFed = 0L
             var inputDone = false
             var outputDone = false
+            var stallIterations = 0
 
-            while (!outputDone) {
+            while (!outputDone && stallIterations < 2500) {
+                var madeProgress = false
                 if (!inputDone) {
                     val inputIndex = codec.dequeueInputBuffer(5000)
                     if (inputIndex >= 0) {
+                        madeProgress = true
                         val codecInput = codec.getInputBuffer(inputIndex)
                         if (codecInput != null) {
                             codecInput.clear()
                             val toRead = codecInput.remaining().coerceAtMost(inputBuffer.remaining())
-                            val chunk = ByteArray(toRead)
-                            inputBuffer.get(chunk)
-                            codecInput.put(chunk)
+                            val ptsUs = (totalBytesFed * 1_000_000L) / bytesPerSecond
+                            if (toRead > 0) {
+                                val chunk = ByteArray(toRead)
+                                inputBuffer.get(chunk)
+                                codecInput.put(chunk)
+                                totalBytesFed += toRead
+                            }
                             val flags = if (inputBuffer.hasRemaining()) 0 else android.media.MediaCodec.BUFFER_FLAG_END_OF_STREAM
-                            codec.queueInputBuffer(inputIndex, 0, toRead, 0, flags)
+                            codec.queueInputBuffer(inputIndex, 0, toRead, ptsUs, flags)
                             if (flags != 0) inputDone = true
                         }
                     }
@@ -477,13 +494,19 @@ object AudioAndMidiExporter {
                 val outputIndex = codec.dequeueOutputBuffer(bufferInfo, 5000)
                 when {
                     outputIndex == android.media.MediaCodec.INFO_OUTPUT_FORMAT_CHANGED -> {
-                        trackIndex = muxer.addTrack(codec.outputFormat)
-                        muxer.start()
-                        muxerStarted = true
+                        madeProgress = true
+                        if (!muxerStarted) {
+                            trackIndex = muxer.addTrack(codec.outputFormat)
+                            muxer.start()
+                            muxerStarted = true
+                        }
                     }
                     outputIndex >= 0 -> {
+                        madeProgress = true
                         val outputBuffer = codec.getOutputBuffer(outputIndex)
-                        if (outputBuffer != null && muxerStarted && (bufferInfo.flags and android.media.MediaCodec.BUFFER_FLAG_CODEC_CONFIG) == 0) {
+                        if (outputBuffer != null && muxerStarted && (bufferInfo.flags and android.media.MediaCodec.BUFFER_FLAG_CODEC_CONFIG) == 0 && bufferInfo.size > 0) {
+                            outputBuffer.position(bufferInfo.offset)
+                            outputBuffer.limit(bufferInfo.offset + bufferInfo.size)
                             muxer.writeSampleData(trackIndex, outputBuffer, bufferInfo)
                         }
                         codec.releaseOutputBuffer(outputIndex, false)
@@ -492,28 +515,40 @@ object AudioAndMidiExporter {
                         }
                     }
                 }
+                stallIterations = if (madeProgress) 0 else stallIterations + 1
             }
-            codec.stop()
-            codec.release()
-            if (muxerStarted) {
-                muxer.stop()
-                muxer.release()
-                encoded = true
-            }
+            encoded = outputDone && muxerStarted && m4aFile.exists() && m4aFile.length() > 0L
         } catch (_: Throwable) {
-            // JVM environment or unsupported device
+            // JVM environment or AAC codec unavailable on device
+        } finally {
+            runCatching { codec?.stop() }
+            runCatching { codec?.release() }
+            if (muxerStarted) {
+                runCatching { muxer?.stop() }
+            }
+            runCatching { muxer?.release() }
         }
 
-        if (!encoded || outFile.length() == 0L) {
-            outFile.writeBytes(pcmBytes)
+        if (!encoded || !m4aFile.exists() || m4aFile.length() == 0L) {
+            runCatching { if (m4aFile.exists()) m4aFile.delete() }
+            val fallbackWav = wrapPcmAsWav(pcmBytes, sampleRate, 2, 16)
+            val wavFallbackFile = File(exportsDir(context), "${safeName}_v${project.versionNumber}_fallback.wav")
+            wavFallbackFile.writeBytes(fallbackWav)
+            return ExportArtifact(
+                format = "WAV Fallback (.wav, AAC unavailable)",
+                fileName = wavFallbackFile.name,
+                absolutePath = wavFallbackFile.absolutePath,
+                sizeBytes = wavFallbackFile.length(),
+                sha256 = sha256Hex(fallbackWav),
+            )
         }
 
         return ExportArtifact(
             format = "Compressed Audio (.m4a)",
-            fileName = outFile.name,
-            absolutePath = outFile.absolutePath,
-            sizeBytes = outFile.length(),
-            sha256 = sha256Hex(outFile.readBytes()),
+            fileName = m4aFile.name,
+            absolutePath = m4aFile.absolutePath,
+            sizeBytes = m4aFile.length(),
+            sha256 = sha256Hex(m4aFile.readBytes()),
         )
     }
 
@@ -522,14 +557,16 @@ object AudioAndMidiExporter {
         sampleRate: Int = 44100,
         bitsPerSample: Int = 16,
     ): ByteArray {
+        val validBits = if (bitsPerSample == 24) 24 else 16
         val totalSamplePairs = interleavedLeftRight.size / 2
         val leftSamples = IntArray(totalSamplePairs)
         val rightSamples = IntArray(totalSamplePairs)
-        val maxVal = if (bitsPerSample == 24) 8388607.0 else 32767.0
+        val maxVal = if (validBits == 24) 8388607.0 else 32767.0
+        val maxInt = maxVal.toInt()
 
         for (i in 0 until totalSamplePairs) {
-            val l = (interleavedLeftRight[i * 2] * maxVal).toInt().coerceIn(-maxVal.toInt(), maxVal.toInt())
-            val r = (interleavedLeftRight[i * 2 + 1] * maxVal).toInt().coerceIn(-maxVal.toInt(), maxVal.toInt())
+            val l = (interleavedLeftRight[i * 2] * maxVal).toInt().coerceIn(-maxInt, maxInt)
+            val r = (interleavedLeftRight[i * 2 + 1] * maxVal).toInt().coerceIn(-maxInt, maxInt)
             leftSamples[i] = l
             rightSamples[i] = r
         }
@@ -553,15 +590,16 @@ object AudioAndMidiExporter {
         sib.put(byteArrayOf(0, 0, 0, 0, 0, 0))
 
         val chMinus1 = 1
-        val bpsMinus1 = if (bitsPerSample == 24) 23 else 15
+        val bpsMinus1 = if (validBits == 24) 23 else 15
+        val totalPairsLong = totalSamplePairs.toLong()
         val b0 = ((sampleRate shr 12) and 0xFF).toByte()
         val b1 = ((sampleRate shr 4) and 0xFF).toByte()
         val b2 = (((sampleRate and 0x0F) shl 4) or ((chMinus1 and 0x07) shl 1) or ((bpsMinus1 shr 4) and 0x01)).toByte()
-        val b3 = (((bpsMinus1 and 0x0F) shl 4) or ((totalSamplePairs shr 32) and 0x0F).toInt()).toByte()
-        val b4 = ((totalSamplePairs shr 24) and 0xFF).toByte()
-        val b5 = ((totalSamplePairs shr 16) and 0xFF).toByte()
-        val b6 = ((totalSamplePairs shr 8) and 0xFF).toByte()
-        val b7 = (totalSamplePairs and 0xFF).toByte()
+        val b3 = (((bpsMinus1 and 0x0F) shl 4) or ((totalPairsLong ushr 32) and 0x0FL).toInt()).toByte()
+        val b4 = ((totalPairsLong ushr 24) and 0xFFL).toInt().toByte()
+        val b5 = ((totalPairsLong ushr 16) and 0xFFL).toInt().toByte()
+        val b6 = ((totalPairsLong ushr 8) and 0xFFL).toInt().toByte()
+        val b7 = (totalPairsLong and 0xFFL).toInt().toByte()
         sib.put(byteArrayOf(b0, b1, b2, b3, b4, b5, b6, b7))
         out.write(streamInfo)
 
@@ -576,13 +614,47 @@ object AudioAndMidiExporter {
                 offset = offset,
                 blockSize = currentBlockSize,
                 sampleRate = sampleRate,
-                bitsPerSample = bitsPerSample,
+                bitsPerSample = validBits,
             )
             out.write(frameBytes)
             offset += currentBlockSize
             frameIndex++
         }
         return out.toByteArray()
+    }
+
+    private fun flacSampleRateCode(sampleRate: Int): Int = when (sampleRate) {
+        8000 -> 0x04
+        16000 -> 0x05
+        22050 -> 0x06
+        24000 -> 0x07
+        32000 -> 0x08
+        44100 -> 0x09
+        48000 -> 0x0A
+        96000 -> 0x0B
+        else -> 0x00 // Get from STREAMINFO
+    }
+
+    private fun writeFlacUtf8(out: ByteArrayOutputStream, value: Int) {
+        val v = value.coerceAtLeast(0)
+        when {
+            v < 0x80 -> out.write(v)
+            v < 0x800 -> {
+                out.write(0xC0 or (v shr 6))
+                out.write(0x80 or (v and 0x3F))
+            }
+            v < 0x10000 -> {
+                out.write(0xE0 or (v shr 12))
+                out.write(0x80 or ((v shr 6) and 0x3F))
+                out.write(0x80 or (v and 0x3F))
+            }
+            else -> {
+                out.write(0xF0 or (v shr 18))
+                out.write(0x80 or ((v shr 12) and 0x3F))
+                out.write(0x80 or ((v shr 6) and 0x3F))
+                out.write(0x80 or (v and 0x3F))
+            }
+        }
     }
 
     private fun writeFlacFrame(
@@ -598,20 +670,16 @@ object AudioAndMidiExporter {
         val h0 = 0xFF.toByte()
         val isExplicitBlock = blockSize != 4096
         val bCode = if (isExplicitBlock) 0x07 else 0x0C
-        val srCode = if (sampleRate == 44100) 0x09 else 0x04
+        val srCode = flacSampleRateCode(sampleRate)
         val h1 = (((bCode and 0x0F) shl 4) or (srCode and 0x0F)).toByte()
-        val chCode = 0x01
-        val ssCode = if (bitsPerSample == 24) 0x05 else 0x02
+        val chCode = 0x01 // Left/Right independent stereo
+        // RFC 9639 Table 1 sample size codes: 0x04 = 16-bit, 0x06 = 24-bit
+        val ssCode = if (bitsPerSample == 24) 0x06 else 0x04
         val h2 = (((chCode and 0x0F) shl 4) or ((ssCode and 0x07) shl 1)).toByte()
 
         val headerBytes = ByteArrayOutputStream()
         headerBytes.write(byteArrayOf(h0, h1, h2))
-        if (frameIndex < 128) {
-            headerBytes.write(frameIndex)
-        } else {
-            headerBytes.write(0xC0 or (frameIndex shr 6))
-            headerBytes.write(0x80 or (frameIndex and 0x3F))
-        }
+        writeFlacUtf8(headerBytes, frameIndex)
         if (isExplicitBlock) {
             headerBytes.write(((blockSize - 1) shr 8) and 0xFF)
             headerBytes.write((blockSize - 1) and 0xFF)
@@ -621,6 +689,7 @@ object AudioAndMidiExporter {
         out.write(hData)
         out.write(hCrc.toInt())
 
+        // Subframe header: 0 (pad) | 000001 (verbatim) | 0 (no wasted bits) = 0x02
         out.write(0x02)
         for (i in 0 until blockSize) {
             val s = left[offset + i]

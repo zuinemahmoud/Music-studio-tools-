@@ -13,7 +13,7 @@ import kotlin.random.Random
 object LyricsGenerator {
 
     val supportedLanguages = listOf("Français", "English", "العربية")
-    val emotions = listOf("Hypnotic", "Melancholic", "Euphoric", "Hopeful", "Nocturnal", "Energetic")
+    val emotions = listOf("Hypnotic", "Melancholic", "Euphoric", "Hopeful", "Nocturnal", "Energetic", "Uplifting", "Atmospheric", "Raw")
     val rhymeSchemes = listOf("AABB", "ABAB", "Free")
 
     private val rhymeBankFr = mapOf(
@@ -22,6 +22,10 @@ object LyricsGenerator {
         "ciel" to listOf("miel", "éternel", "appel", "réel", "arc-en-ciel"),
         "son" to listOf("horizon", "frisson", "chanson", "saison", "raison"),
         "temps" to listOf("vent", "instant", "mouvement", "souvent", "présent"),
+        "rêve" to listOf("s'élève", "trêve", "grève", "sève", "achève"),
+        "flamme" to listOf("âme", "lame", "calme", "drame", "trame"),
+        "onde" to listOf("monde", "profonde", "seconde", "abonde", "gronde"),
+        "étoile" to listOf("voile", "toile", "dévoile", "moelle"),
     )
 
     private val rhymeBankEn = mapOf(
@@ -30,12 +34,19 @@ object LyricsGenerator {
         "heart" to listOf("start", "apart", "part", "art", "spark"),
         "sky" to listOf("high", "fly", "by", "sigh", "horizon"),
         "time" to listOf("rhyme", "climb", "shine", "line", "sign"),
+        "fire" to listOf("higher", "desire", "wire", "choir", "inspire"),
+        "dream" to listOf("stream", "beam", "glow", "gleam", "theme"),
+        "wave" to listOf("save", "brave", "crave", "rave", "fade"),
+        "soul" to listOf("whole", "glow", "control", "flow", "goal"),
     )
 
     private val rhymeBankAr = mapOf(
         "ليل" to listOf("جميل", "طويل", "سبيل", "دليل", "نخيل"),
         "نور" to listOf("سطور", "شعور", "عبور", "سرور", "حضور"),
         "قلب" to listOf("درب", "قرب", "عذب", "حب", "صعب"),
+        "حلم" to listOf("نجم", "رسم", "عزم", "سلم", "نغم"),
+        "بحر" to listOf("فجر", "سحر", "قمر", "سفر", "عمر"),
+        "صوت" to listOf("سكوت", "يفوت", "بيوت", "ثبوت", "نوت"),
     )
 
     fun suggestRhymes(word: String, language: String): List<String> {

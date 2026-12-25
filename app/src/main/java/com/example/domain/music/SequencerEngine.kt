@@ -30,6 +30,12 @@ object SequencerEngine {
         "Ambient Pulse",
         "Breakbeat",
         "Trap Bounce",
+        "Drum & Bass Liquid",
+        "Synthwave 80s",
+        "Reggaeton Dembow",
+        "Acid 4x4",
+        "Lo-Fi Dusty Swing",
+        "Bossa Electronic",
     )
 
     fun euclideanPattern(steps: Int, pulses: Int, rotation: Int = 0): List<Boolean> {
@@ -187,6 +193,50 @@ object SequencerEngine {
                 buildRowFromIndices(DrumVoice.RIM, tile(listOf(6, 14)), n, 0.38f),
                 buildRowFromIndices(DrumVoice.RIDE, listOf(0), n, 0.30f),
             )
+            "Drum & Bass Liquid" -> listOf(
+                buildRowFromIndices(DrumVoice.KICK, tile(listOf(0, 10)), n, 0.96f),
+                buildRowFromIndices(DrumVoice.SNARE, tile(listOf(4, 12)), n, 0.92f),
+                buildRowFromIndices(DrumVoice.HI_HAT, (0 until n).filter { it % 2 == 0 || it % 8 == 7 }, n, 0.66f),
+                buildRowFromIndices(DrumVoice.RIDE, tile(listOf(0, 2, 4, 6, 8, 10, 12, 14)), n, 0.54f),
+                buildRowFromIndices(DrumVoice.SHAKER, tile(listOf(1, 5, 9, 13)), n, 0.44f),
+                buildRowFromIndices(DrumVoice.CRASH, listOf(0), n, 0.52f),
+            )
+            "Synthwave 80s" -> listOf(
+                buildRowFromIndices(DrumVoice.KICK, tile(listOf(0, 4, 8, 12)), n, 0.96f),
+                buildRowFromIndices(DrumVoice.SNARE, tile(listOf(4, 12)), n, 0.94f),
+                buildRowFromIndices(DrumVoice.CLAP, tile(listOf(4, 12)), n, 0.72f),
+                buildRowFromIndices(DrumVoice.HI_HAT, tile(listOf(0, 2, 4, 6, 8, 10, 12, 14)), n, 0.60f),
+                buildRowFromIndices(DrumVoice.TOM, tile(listOf(14, 15)), n, 0.78f),
+                buildRowFromIndices(DrumVoice.CRASH, listOf(0), n, 0.56f),
+            )
+            "Reggaeton Dembow" -> listOf(
+                buildRowFromIndices(DrumVoice.KICK, tile(listOf(0, 4, 8, 12)), n, 0.98f),
+                buildRowFromIndices(DrumVoice.SNARE, tile(listOf(3, 6, 11, 14)), n, 0.88f),
+                buildRowFromIndices(DrumVoice.RIM, tile(listOf(3, 11)), n, 0.72f),
+                buildRowFromIndices(DrumVoice.SHAKER, (0 until n).filter { it % 2 == 1 }, n, 0.48f),
+                buildRowFromIndices(DrumVoice.BONGO, euclideanIndices(n, (n * 5) / 16, 1), n, 0.66f),
+            )
+            "Acid 4x4" -> listOf(
+                buildRowFromIndices(DrumVoice.KICK, tile(listOf(0, 4, 8, 12)), n, 0.98f),
+                buildRowFromIndices(DrumVoice.OPEN_HAT, tile(listOf(2, 6, 10, 14)), n, 0.76f),
+                buildRowFromIndices(DrumVoice.CLAP, tile(listOf(4, 12)), n, 0.82f),
+                buildRowFromIndices(DrumVoice.RIM, tile(listOf(3, 9, 15)), n, 0.64f),
+                buildRowFromIndices(DrumVoice.TOM, tile(listOf(7, 11)), n, 0.68f),
+            )
+            "Lo-Fi Dusty Swing" -> listOf(
+                buildRowFromIndices(DrumVoice.KICK, tile(listOf(0, 7, 10)), n, 0.86f),
+                buildRowFromIndices(DrumVoice.SNARE, tile(listOf(4, 12)), n, 0.76f),
+                buildRowFromIndices(DrumVoice.HI_HAT, tile(listOf(0, 2, 4, 6, 8, 10, 12, 14)), n, 0.46f),
+                buildRowFromIndices(DrumVoice.SHAKER, tile(listOf(3, 7, 11, 15)), n, 0.34f),
+                buildRowFromIndices(DrumVoice.RIM, tile(listOf(15)), n, 0.42f),
+            )
+            "Bossa Electronic" -> listOf(
+                buildRowFromIndices(DrumVoice.KICK, tile(listOf(0, 3, 4, 8, 11, 12)), n, 0.84f),
+                buildRowFromIndices(DrumVoice.RIM, tile(listOf(0, 3, 6, 10, 12)), n, 0.74f),
+                buildRowFromIndices(DrumVoice.SHAKER, tile((0..15).toList()), n, 0.42f),
+                buildRowFromIndices(DrumVoice.CONGA, euclideanIndices(n, (n * 5) / 16, 0), n, 0.72f),
+                buildRowFromIndices(DrumVoice.BONGO, euclideanIndices(n, (n * 3) / 16, 3), n, 0.64f),
+            )
             else -> listOf(
                 buildRowFromIndices(DrumVoice.KICK, tile(listOf(0, 4, 8, 12)), n, 0.95f),
                 buildRowFromIndices(DrumVoice.SNARE, tile(listOf(4, 12)), n, 0.80f),
@@ -281,6 +331,28 @@ object SequencerEngine {
                 }
                 row.copy(steps = det.map { it.active }, accentVelocity = det.map { it.velocity }, stepDetails = det)
             } else row
+        }
+        return bank.copy(rows = nextRows)
+    }
+
+    fun mutateBank(bank: DrumPatternBank, amount: Float = 0.25f, seed: Long = System.currentTimeMillis()): DrumPatternBank {
+        val rng = Random(seed)
+        val n = sanitizeStepCount(bank.stepCount)
+        val amt = amount.coerceIn(0.05f, 0.75f)
+        val nextRows = bank.rows.map { row ->
+            if (row.locked || row.voice == DrumVoice.KICK) row
+            else {
+                val det = row.normalizedDetails(n).mapIndexed { idx, d ->
+                    when {
+                        d.active && rng.nextFloat() < amt * 0.25f && idx % 4 != 0 ->
+                            d.copy(probability = (d.probability - 20).coerceIn(55, 100))
+                        !d.active && rng.nextFloat() < amt * 0.18f && row.voice in setOf(DrumVoice.HI_HAT, DrumVoice.SHAKER, DrumVoice.PERC, DrumVoice.RIM) ->
+                            DrumStepDetail(active = true, velocity = 0.48f + rng.nextFloat() * 0.28f, probability = 80)
+                        else -> d
+                    }
+                }
+                row.copy(steps = det.map { it.active }, accentVelocity = det.map { it.velocity }, stepDetails = det)
+            }
         }
         return bank.copy(rows = nextRows)
     }

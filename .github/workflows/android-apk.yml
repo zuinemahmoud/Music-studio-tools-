@@ -14,11 +14,23 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@v4
 
-      - name: Set up JDK 21 (required for Robolectric 4.16.1 / Android SDK 36 tests)
+      - name: Set up JDK 21 (required for AGP 9 / Kotlin 2 / Robolectric 4.16.1)
         uses: actions/setup-java@v4
         with:
           distribution: 'temurin'
           java-version: '21'
+
+      - name: Set up Android SDK & accept licenses
+        uses: android-actions/setup-android@v3
+        with:
+          packages: 'platform-tools platforms;android-37 build-tools;36.0.0'
+
+      - name: Ensure Android SDK licenses & API 37 platform are ready
+        run: |
+          SDK_DIR="${ANDROID_SDK_ROOT:-$ANDROID_HOME}"
+          mkdir -p "$SDK_DIR/licenses"
+          yes | sdkmanager --licenses >/dev/null 2>&1 || true
+          sdkmanager "platforms;android-37" "build-tools;36.0.0" || true
 
       - name: Read app version from Gradle
         id: app_version
@@ -38,7 +50,7 @@ jobs:
           test -f gradle/wrapper/gradle-wrapper.jar
           test -f gradle/wrapper/gradle-wrapper.properties
           chmod +x gradlew
-          ./gradlew --version
+          ./gradlew --version --no-daemon
 
       - name: Prepare Debug Keystore for CI signing
         id: keystore
@@ -85,8 +97,10 @@ jobs:
 
       - name: Assemble Debug APK (isolated from test status)
         id: build_apk
+        env:
+          GRADLE_OPTS: "-Xmx3g -XX:MaxMetaspaceSize=768m -Dfile.encoding=UTF-8"
         run: |
-          ./gradlew :app:assembleDebug --stacktrace
+          ./gradlew :app:assembleDebug --no-daemon --max-workers=2 --stacktrace -Dorg.gradle.jvmargs="-Xmx3g -XX:MaxMetaspaceSize=768m -Dfile.encoding=UTF-8"
           APK="app/build/outputs/apk/debug/app-debug.apk"
           if [ ! -f "$APK" ]; then
             echo "::error::Expected APK was not produced at $APK"
@@ -116,7 +130,9 @@ jobs:
       - name: Run Unit & Robolectric Tests
         id: tests
         continue-on-error: true
-        run: ./gradlew :app:testDebugUnitTest --stacktrace
+        env:
+          GRADLE_OPTS: "-Xmx3g -XX:MaxMetaspaceSize=768m -Dfile.encoding=UTF-8"
+        run: ./gradlew :app:testDebugUnitTest --no-daemon --max-workers=2 --stacktrace -Dorg.gradle.jvmargs="-Xmx3g -XX:MaxMetaspaceSize=768m -Dfile.encoding=UTF-8"
 
       - name: Upload Debug APK Artifact
         if: steps.build_apk.outcome == 'success'

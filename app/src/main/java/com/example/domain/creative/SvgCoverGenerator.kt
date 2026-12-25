@@ -43,6 +43,9 @@ object SvgCoverGenerator {
         CoverPalette("Midnight Amber", "#140D09", "#2E1C11", "#FFB300", "#FF5C6C", "#FFF6EB"),
         CoverPalette("Emerald Pulse", "#071712", "#0F3326", "#00E676", "#00E5FF", "#EEFFF6"),
         CoverPalette("Ultraviolet", "#120B24", "#2B1454", "#B388FF", "#00E5FF", "#F5EEFF"),
+        CoverPalette("Neon Synthwave", "#160726", "#390B4A", "#FF2E93", "#00F5D4", "#FFF0FB"),
+        CoverPalette("Desert Terracotta", "#1D100C", "#4A2318", "#FF7F50", "#FFD166", "#FFF5EE"),
+        CoverPalette("Deep Forest Gold", "#081410", "#1B3B2B", "#D4AF37", "#52B788", "#F4FAF5"),
         CoverPalette("Minimal Paper", "#F2F5FA", "#DCE4F0", "#006D7E", "#8C5A00", "#111622"),
     )
 
