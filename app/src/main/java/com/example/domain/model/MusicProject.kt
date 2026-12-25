@@ -368,4 +368,10 @@ data class MusicProjectPlan(
     val masteringTargetLufs: Float = -11.5f,
     val creativeRationale: String = "",
     val allowedCommands: List<String> = emptyList(),
+    val targetDurationSec: Int = 0, // 0 = default section bar lengths; >0 scales arrangement to target duration
+    val presetAssignments: Map<String, String> = emptyMap(), // TrackType.name -> SynthPreset id
+    val stereoWidth: Float = 0.65f,
+    val masteringPreset: String = "Club Transparent",
+    val suggestedQuickActions: List<String> = emptyList(),
+    val creativeIdeas: List<String> = emptyList(),
 )

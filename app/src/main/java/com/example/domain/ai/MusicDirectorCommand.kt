@@ -40,17 +40,22 @@ sealed interface MusicDirectorCommand {
         override val moduleName = "Melody & Bassline Generator"
     }
 
-    data class SetArrangement(val sectionOrder: List<String>) : MusicDirectorCommand {
+    data class ApplySynthPresets(val assignments: Map<String, String>) : MusicDirectorCommand {
+        override val commandId = "APPLY_SYNTH_PRESET"
+        override val moduleName = "Synth Preset Library"
+    }
+
+    data class SetArrangement(val sectionOrder: List<String>, val targetDurationSec: Int = 0) : MusicDirectorCommand {
         override val commandId = "SET_ARRANGEMENT"
         override val moduleName = "Arrangement Studio"
     }
 
-    data class ApplyMix(val sidechain: Float, val reverb: Float) : MusicDirectorCommand {
+    data class ApplyMix(val sidechain: Float, val reverb: Float, val stereoWidth: Float = 0.65f) : MusicDirectorCommand {
         override val commandId = "APPLY_MIX"
         override val moduleName = "Mixing Console"
     }
 
-    data class ApplyMastering(val targetLufs: Float) : MusicDirectorCommand {
+    data class ApplyMastering(val targetLufs: Float, val presetName: String = "Club Transparent") : MusicDirectorCommand {
         override val commandId = "APPLY_MASTERING"
         override val moduleName = "Mastering Chain"
     }
@@ -67,18 +72,22 @@ sealed interface MusicDirectorCommand {
 
     companion object {
         fun compileFromValidatedPlan(plan: MusicProjectPlan): List<MusicDirectorCommand> {
-            return listOf(
+            val base = mutableListOf<MusicDirectorCommand>(
                 SetTempo(plan.bpm, plan.swing),
                 SetKeyScale(plan.key, plan.scale),
                 UpdateChords(plan.chordProgression),
                 ReplaceDrumPattern(plan.drumPatternKick, plan.drumPatternSnare, plan.drumPatternHiHat, plan.drumPatternPerc),
                 ReplaceTrackNotes(plan.activeTracks, plan.bassDensity, plan.melodyDensity),
-                SetArrangement(plan.arrangementOrder),
-                ApplyMix(plan.mixSidechain, plan.mixReverb),
-                ApplyMastering(plan.masteringTargetLufs),
+                SetArrangement(plan.arrangementOrder, plan.targetDurationSec),
+                ApplyMix(plan.mixSidechain, plan.mixReverb, plan.stereoWidth),
+                ApplyMastering(plan.masteringTargetLufs, plan.masteringPreset),
                 GenerateScript,
                 SaveSnapshot,
             )
+            if (plan.presetAssignments.isNotEmpty()) {
+                base.add(ApplySynthPresets(plan.presetAssignments))
+            }
+            return base
         }
     }
 }

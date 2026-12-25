@@ -21,15 +21,22 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material.icons.rounded.BookmarkAdd
 import androidx.compose.material.icons.rounded.Casino
 import androidx.compose.material.icons.rounded.CheckCircle
+import androidx.compose.material.icons.rounded.ExpandLess
+import androidx.compose.material.icons.rounded.ExpandMore
+import androidx.compose.material.icons.rounded.GraphicEq
 import androidx.compose.material.icons.rounded.History
+import androidx.compose.material.icons.rounded.LibraryMusic
+import androidx.compose.material.icons.rounded.Lightbulb
 import androidx.compose.material.icons.rounded.Lock
 import androidx.compose.material.icons.rounded.LockOpen
 import androidx.compose.material.icons.rounded.Pause
 import androidx.compose.material.icons.rounded.PlayArrow
+import androidx.compose.material.icons.rounded.Remove
 import androidx.compose.material.icons.rounded.Restore
 import androidx.compose.material.icons.rounded.Security
 import androidx.compose.material.icons.rounded.Stop
@@ -37,6 +44,7 @@ import androidx.compose.material.icons.rounded.Tune
 import androidx.compose.material3.Button
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
@@ -46,6 +54,7 @@ import androidx.compose.material3.SegmentedButtonDefaults
 import androidx.compose.material3.SingleChoiceSegmentedButtonRow
 import androidx.compose.material3.Slider
 import androidx.compose.material3.Surface
+import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -60,11 +69,17 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import com.example.domain.ai.AiCriteriaSpec
+import com.example.domain.creative.MusicScriptGenerator
+import com.example.domain.model.AudioSampleItem
 import com.example.domain.model.AutopilotStepStatus
 import com.example.domain.model.IntelligenceMode
+import com.example.domain.model.MusicalKey
+import com.example.domain.model.MusicalScale
 import com.example.domain.model.ProjectSnapshot
 import com.example.domain.model.TrackType
 import com.example.domain.music.CompositionProposal
+import com.example.domain.music.SynthPresetLibrary
 import com.example.ui.StudioUiState
 import com.example.ui.components.AiStatusChip
 import com.example.ui.components.SchemaAuditCard
@@ -91,10 +106,15 @@ fun AiDirectorScreen(
     onGenerateVariants: () -> Unit = {},
     onApplyProposal: (CompositionProposal) -> Unit = {},
     onFixKey: () -> Unit = {},
+    samples: List<AudioSampleItem> = emptyList(),
+    onUpdateCriteria: ((AiCriteriaSpec) -> AiCriteriaSpec) -> Unit = {},
+    onLaunchFromCriteria: () -> Unit = {},
+    onOpenManualStudio: () -> Unit = {},
     modifier: Modifier = Modifier,
 ) {
     var seedText by remember(uiState.randomConfig.seed) { mutableStateOf(uiState.randomConfig.seed.toString()) }
     var showSchemaInspector by remember { mutableStateOf(false) }
+    var showCriteriaBuilder by remember { mutableStateOf(true) }
 
     val quickBriefs = listOf(
         "Deep House 124 F#m" to "Crée-moi un morceau Deep House hypnotique à 124 BPM, en F# minor, avec une basse profonde, des percussions organiques, des synthés analogiques et une progression mélodique évolutive.",
@@ -102,6 +122,9 @@ fun AiDirectorScreen(
         "Afro House 122 Gm" to "Organic Afro House groove at 122 BPM in G minor with hypnotic percussion, warm sub bass, Rhodes chords and evolving flute melody.",
         "Ambient 76 C Maj" to "Wide atmospheric Ambient journey at 76 BPM in C major with lush tape pads, soft piano motif and subtle shimmer FX.",
     )
+    val moodPresets = listOf("Hypnotic", "Dark", "Euphoric", "Melancholic", "Organic", "Aggressive", "Dreamy", "Epic")
+    val durationPresets = listOf(30 to "30s", 60 to "60s", 90 to "90s", 120 to "2:00", 180 to "3:00", 240 to "4:00")
+    val masteringPresets = listOf("Club Transparent", "Peak Punch", "Warm Tape", "Wide Cinema", "Streaming Balanced")
 
     LazyColumn(
         modifier = modifier.fillMaxSize(),
@@ -116,10 +139,10 @@ fun AiDirectorScreen(
                     horizontalArrangement = Arrangement.SpaceBetween,
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
-                    Column {
+                    Column(modifier = Modifier.weight(1f)) {
                         Text("AI Music Director", style = MaterialTheme.typography.headlineMedium)
                         Text(
-                            "Orchestrates all 9 tracks via schema validation",
+                            uiState.intelligenceMode.subtitle,
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                         )
@@ -143,7 +166,7 @@ fun AiDirectorScreen(
         }
 
         // Prompt Brief Box (shared across Autopilot & Copilot)
-        if (uiState.intelligenceMode != IntelligenceMode.RANDOM_CREATIVE) {
+        if (uiState.intelligenceMode == IntelligenceMode.AUTOPILOT || uiState.intelligenceMode == IntelligenceMode.COPILOT) {
             item {
                 Surface(
                     shape = RoundedCornerShape(18.dp),
@@ -217,6 +240,307 @@ fun AiDirectorScreen(
                                         Spacer(Modifier.width(4.dp))
                                         Text("Stop")
                                     }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
+            // Suno-Style Metric / Score / Script Criteria Composer
+            item {
+                val c = uiState.criteriaSpec
+                Surface(
+                    shape = RoundedCornerShape(18.dp),
+                    color = MaterialTheme.colorScheme.surfaceContainer,
+                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+                ) {
+                    Column(
+                        modifier = Modifier.padding(14.dp),
+                        verticalArrangement = Arrangement.spacedBy(10.dp),
+                    ) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clickable { showCriteriaBuilder = !showCriteriaBuilder },
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text("Suno-Style Criteria (Métriques, Partition & Script)", style = MaterialTheme.typography.titleMedium)
+                                Text(
+                                    "${c.genre} • ${c.mood} • ${c.bpm} BPM • ${c.rootKey} ${c.scale} • ${c.targetDurationSec}s • ${c.masteringProfile}",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.primary,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                            }
+                            IconButton(onClick = { showCriteriaBuilder = !showCriteriaBuilder }) {
+                                Icon(
+                                    if (showCriteriaBuilder) Icons.Rounded.ExpandLess else Icons.Rounded.ExpandMore,
+                                    contentDescription = "Afficher ou masquer les critères",
+                                )
+                            }
+                        }
+
+                        if (showCriteriaBuilder) {
+                            Text("Style / Genre", style = MaterialTheme.typography.labelLarge)
+                            Row(
+                                modifier = Modifier.horizontalScroll(rememberScrollState()),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            ) {
+                                MusicScriptGenerator.genrePresets.forEach { genre ->
+                                    FilterChip(
+                                        selected = c.genre == genre,
+                                        onClick = { onUpdateCriteria { it.copy(genre = genre) } },
+                                        label = { Text(genre) },
+                                    )
+                                }
+                            }
+
+                            Text("Ambiance / Mood", style = MaterialTheme.typography.labelLarge)
+                            Row(
+                                modifier = Modifier.horizontalScroll(rememberScrollState()),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            ) {
+                                moodPresets.forEach { mood ->
+                                    FilterChip(
+                                        selected = c.mood == mood,
+                                        onClick = { onUpdateCriteria { it.copy(mood = mood) } },
+                                        label = { Text(mood) },
+                                    )
+                                }
+                            }
+
+                            Text("Durée cible (${c.targetDurationSec}s)", style = MaterialTheme.typography.labelLarge)
+                            Row(
+                                modifier = Modifier.horizontalScroll(rememberScrollState()),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            ) {
+                                durationPresets.forEach { (sec, label) ->
+                                    FilterChip(
+                                        selected = c.targetDurationSec == sec,
+                                        onClick = { onUpdateCriteria { it.copy(targetDurationSec = sec) } },
+                                        label = { Text(label) },
+                                        modifier = Modifier.testTag("criteria_duration_$sec"),
+                                    )
+                                }
+                            }
+
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                            ) {
+                                Text("Tempo: ${c.bpm} BPM", style = MaterialTheme.typography.labelLarge)
+                                Row(verticalAlignment = Alignment.CenterVertically) {
+                                    IconButton(
+                                        onClick = { onUpdateCriteria { it.copy(bpm = (it.bpm - 2).coerceIn(60, 200)) } },
+                                    ) {
+                                        Icon(Icons.Rounded.Remove, contentDescription = "Diminuer BPM")
+                                    }
+                                    IconButton(
+                                        onClick = { onUpdateCriteria { it.copy(bpm = (it.bpm + 2).coerceIn(60, 200)) } },
+                                    ) {
+                                        Icon(Icons.Rounded.Add, contentDescription = "Augmenter BPM")
+                                    }
+                                }
+                            }
+                            Slider(
+                                value = c.bpm.toFloat(),
+                                onValueChange = { v -> onUpdateCriteria { it.copy(bpm = v.toInt().coerceIn(60, 200)) } },
+                                valueRange = 60f..200f,
+                            )
+
+                            Text("Tonalité & Gamme", style = MaterialTheme.typography.labelLarge)
+                            Row(
+                                modifier = Modifier.horizontalScroll(rememberScrollState()),
+                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            ) {
+                                MusicalKey.entries.forEach { k ->
+                                    FilterChip(
+                                        selected = c.rootKey == k.displayName,
+                                        onClick = { onUpdateCriteria { it.copy(rootKey = k.displayName) } },
+                                        label = { Text(k.displayName) },
+                                    )
+                                }
+                            }
+                            Row(
+                                modifier = Modifier.horizontalScroll(rememberScrollState()),
+                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            ) {
+                                MusicalScale.entries.take(8).forEach { s ->
+                                    FilterChip(
+                                        selected = c.scale == s.name,
+                                        onClick = { onUpdateCriteria { it.copy(scale = s.name) } },
+                                        label = { Text(s.displayName) },
+                                    )
+                                }
+                            }
+
+                            Text("Mastering & Mix Target", style = MaterialTheme.typography.labelLarge)
+                            Row(
+                                modifier = Modifier.horizontalScroll(rememberScrollState()),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            ) {
+                                masteringPresets.forEach { master ->
+                                    FilterChip(
+                                        selected = c.masteringProfile == master,
+                                        onClick = { onUpdateCriteria { it.copy(masteringProfile = master) } },
+                                        label = { Text(master) },
+                                    )
+                                }
+                            }
+
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                Row(
+                                    modifier = Modifier.weight(1f),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                ) {
+                                    Icon(Icons.Rounded.LibraryMusic, contentDescription = null, tint = MaterialTheme.colorScheme.primary)
+                                    Column {
+                                        Text("Bibliothèque utilisateur + DSP", style = MaterialTheme.typography.titleSmall)
+                                        Text(
+                                            if (c.useUserSamples) "${samples.size} samples utilisateur + sons génériques DSP"
+                                            else "Sons génériques DSP uniquement",
+                                            style = MaterialTheme.typography.bodySmall,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        )
+                                    }
+                                }
+                                Switch(
+                                    checked = c.useUserSamples,
+                                    onCheckedChange = { checked -> onUpdateCriteria { it.copy(useUserSamples = checked) } },
+                                    modifier = Modifier.testTag("criteria_use_samples_switch"),
+                                )
+                            }
+
+                            // Quick Preset assignments for Melody & Bass
+                            Text("Sons / Presets préférés (Mélodie & Basse)", style = MaterialTheme.typography.labelLarge)
+                            val melodyPresetChoices = SynthPresetLibrary.allPresets.filter {
+                                it.id in listOf("inst_piano", "inst_vinyl_rhodes", "inst_pluck", "inst_lead", "inst_supersaw", "inst_kalimba", "inst_koto", "inst_bell")
+                            }
+                            Row(
+                                modifier = Modifier.horizontalScroll(rememberScrollState()),
+                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            ) {
+                                melodyPresetChoices.forEach { p ->
+                                    val selected = c.preferredPresets[TrackType.MAIN_MELODY.name] == p.id
+                                    FilterChip(
+                                        selected = selected,
+                                        onClick = {
+                                            onUpdateCriteria { spec ->
+                                                val next = spec.preferredPresets.toMutableMap()
+                                                if (selected) next.remove(TrackType.MAIN_MELODY.name)
+                                                else next[TrackType.MAIN_MELODY.name] = p.id
+                                                spec.copy(preferredPresets = next)
+                                            }
+                                        },
+                                        label = { Text("Lead: ${p.name}") },
+                                    )
+                                }
+                            }
+                            val bassPresetChoices = SynthPresetLibrary.allPresets.filter {
+                                it.id in listOf("inst_bass", "inst_sub", "inst_808", "inst_303", "inst_reese")
+                            }
+                            Row(
+                                modifier = Modifier.horizontalScroll(rememberScrollState()),
+                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            ) {
+                                bassPresetChoices.forEach { p ->
+                                    val selected = c.preferredPresets[TrackType.MAIN_BASS.name] == p.id
+                                    FilterChip(
+                                        selected = selected,
+                                        onClick = {
+                                            onUpdateCriteria { spec ->
+                                                val next = spec.preferredPresets.toMutableMap()
+                                                if (selected) next.remove(TrackType.MAIN_BASS.name)
+                                                else next[TrackType.MAIN_BASS.name] = p.id
+                                                spec.copy(preferredPresets = next)
+                                            }
+                                        },
+                                        label = { Text("Bass: ${p.name}") },
+                                    )
+                                }
+                            }
+
+                            Button(
+                                onClick = onLaunchFromCriteria,
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .testTag("criteria_launch_button"),
+                            ) {
+                                Icon(Icons.Rounded.AutoAwesome, contentDescription = null, modifier = Modifier.size(18.dp))
+                                Spacer(Modifier.width(8.dp))
+                                Text("Générer Métriques, Partition & Script")
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        // AI Ideas & Quick Actions Card (visible in Assisted & Autopilot)
+        if (uiState.intelligenceMode == IntelligenceMode.COPILOT || uiState.intelligenceMode == IntelligenceMode.AUTOPILOT) {
+            item {
+                val ideas = uiState.aiQuickIdeas.ifEmpty {
+                    listOf(
+                        "Ajouter un contre-chant arpégé sur la 2e moitié du drop.",
+                        "Pousser le mastering Club (-9.5 LUFS) avec sidechain renforcé.",
+                        "Adapter la structure à 120s ou 180s sans changer le groove.",
+                    )
+                }
+                val defaultActions = listOf(
+                    "MASTER_CLUB" to "Master Club",
+                    "MASTER_WARM" to "Master Warm",
+                    "ADAPT_DURATION_60" to "Durée 60s",
+                    "ADAPT_DURATION_120" to "Durée 2m",
+                    "INCREASE_ENERGY" to "+ Énergie",
+                    "MORE_MELODIC" to "+ Mélodique",
+                    "MORE_RHYTHMIC" to "+ Rythmique",
+                )
+                Surface(
+                    shape = RoundedCornerShape(18.dp),
+                    color = MaterialTheme.colorScheme.surfaceContainerLow,
+                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+                ) {
+                    Column(
+                        modifier = Modifier.padding(14.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            Icon(Icons.Rounded.Lightbulb, contentDescription = null, tint = MaterialTheme.colorScheme.primary)
+                            Text("Idées IA & Actions Rapides", style = MaterialTheme.typography.titleMedium)
+                        }
+                        ideas.take(4).forEach { idea ->
+                            Text(
+                                "• $idea",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                        }
+                        val mergedActions = (uiState.aiSuggestedActions.map { action ->
+                            action to action.replace("_", " ").lowercase().replaceFirstChar { it.uppercase() }
+                        } + defaultActions).distinctBy { it.first }
+                        Row(
+                            modifier = Modifier.horizontalScroll(rememberScrollState()),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            mergedActions.forEach { (actionKey, label) ->
+                                OutlinedButton(
+                                    onClick = { onApplyDirective(actionKey, label) },
+                                    modifier = Modifier.testTag("quick_action_${actionKey.lowercase()}"),
+                                ) {
+                                    Text(label)
                                 }
                             }
                         }
@@ -337,6 +661,53 @@ fun AiDirectorScreen(
 
         // MODE-SPECIFIC CONTENT
         when (uiState.intelligenceMode) {
+            IntelligenceMode.MANUAL -> {
+                item {
+                    val proj = uiState.currentProject
+                    Surface(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("manual_mode_card"),
+                        shape = RoundedCornerShape(18.dp),
+                        color = MaterialTheme.colorScheme.surfaceContainer,
+                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+                    ) {
+                        Column(
+                            modifier = Modifier.padding(16.dp),
+                            verticalArrangement = Arrangement.spacedBy(10.dp),
+                        ) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            ) {
+                                Icon(Icons.Rounded.GraphicEq, contentDescription = null, tint = MaterialTheme.colorScheme.primary)
+                                Text("Mode Manuel (100% Contrôle Solo)", style = MaterialTheme.typography.titleMedium)
+                            }
+                            Text(
+                                "Aucune modification automatique IA n'est appliquée. Vous contrôlez chaque note, piste, synthé, effet, groove et mastering directement dans le Studio.",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                            Text(
+                                "Projet actif : ${proj.title} • ${proj.bpm} BPM • ${proj.rootKey.displayName} ${proj.scale.displayName} • ~${proj.durationSeconds}s • ${proj.mastering.presetName} (${proj.mastering.targetLufs} LUFS)",
+                                style = MaterialTheme.typography.labelMedium,
+                                color = MaterialTheme.colorScheme.primary,
+                            )
+                            Button(
+                                onClick = onOpenManualStudio,
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .testTag("open_manual_studio_button"),
+                            ) {
+                                Icon(Icons.Rounded.Tune, contentDescription = null, modifier = Modifier.size(18.dp))
+                                Spacer(Modifier.width(8.dp))
+                                Text("Ouvrir le Studio Manuel")
+                            }
+                        }
+                    }
+                }
+            }
+
             IntelligenceMode.COPILOT -> {
                 item {
                     Text("Copilot Proposals", style = MaterialTheme.typography.titleLarge)

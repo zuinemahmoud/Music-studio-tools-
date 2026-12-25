@@ -123,6 +123,55 @@ object BriefParser {
 
         val arpEnabled = !("no arp" in lower || "sans arp" in lower || genre == "Lo-Fi Chill")
 
+        // Duration extraction (e.g. "120s", "90 sec", "2 min", "2m30", "3 minutes")
+        val minSecMatch = Regex("""\b(\d)\s*m(?:in(?:utes?)?)?\s*(\d{1,2})?\b""", RegexOption.IGNORE_CASE).find(lower)
+        val secMatch = Regex("""\b(\d{2,3})\s*(?:s|sec|secs|seconde|secondes|seconds)\b""", RegexOption.IGNORE_CASE).find(lower)
+        val targetDurationSec = when {
+            secMatch != null -> (secMatch.groupValues[1].toIntOrNull() ?: 0).coerceIn(24, 480)
+            minSecMatch != null -> {
+                val mins = minSecMatch.groupValues[1].toIntOrNull() ?: 0
+                val secs = minSecMatch.groupValues[2].toIntOrNull() ?: 0
+                (mins * 60 + secs).coerceIn(24, 480)
+            }
+            else -> 0
+        }
+
+        val (masterPreset, targetLufs, stereoWidth) = when {
+            "club" in lower || "peak" in lower || "loud" in lower -> Triple("Peak Punch", -9.5f, 0.76f)
+            "warm" in lower || "tape" in lower || "lofi" in lower || "lo-fi" in lower -> Triple("Warm Tape", -12.5f, 0.62f)
+            "cinema" in lower || "ambient" in lower || "wide" in lower -> Triple("Wide Cinema", -14.0f, 0.88f)
+            "streaming" in lower -> Triple("Streaming Balanced", -13.5f, 0.70f)
+            else -> Triple("Club Transparent", if (genre == "Ambient") -14.0f else -10.8f, 0.68f)
+        }
+
+        val presetHints = buildMap<String, String> {
+            if ("303" in lower || "acid" in lower) put(TrackType.MAIN_BASS.name, "inst_303")
+            else if ("808" in lower) put(TrackType.SUB_BASS.name, "inst_808")
+            else if ("reese" in lower) put(TrackType.MAIN_BASS.name, "inst_reese")
+            if ("rhodes" in lower || "electric piano" in lower) put(TrackType.CHORDS.name, "inst_vinyl_rhodes")
+            else if ("piano" in lower) put(TrackType.CHORDS.name, "inst_piano")
+            else if ("organ" in lower) put(TrackType.CHORDS.name, "inst_organ")
+            if ("supersaw" in lower || "trance" in lower) put(TrackType.MAIN_MELODY.name, "inst_supersaw")
+            else if ("pluck" in lower) put(TrackType.MAIN_MELODY.name, "inst_pluck")
+            else if ("kalimba" in lower) put(TrackType.MAIN_MELODY.name, "inst_kalimba")
+            else if ("koto" in lower) put(TrackType.MAIN_MELODY.name, "inst_koto")
+            if ("choir" in lower) put(TrackType.ATMOSPHERIC_PADS.name, "inst_choir")
+            else if ("strings" in lower) put(TrackType.ATMOSPHERIC_PADS.name, "inst_strings")
+            else if ("shimmer" in lower) put(TrackType.ATMOSPHERIC_PADS.name, "inst_shimmer")
+        }
+
+        val quickActions = listOf(
+            "MORE_MELODIC",
+            "MORE_RHYTHMIC",
+            "RANDOM_CHORDS",
+            if (masterPreset == "Peak Punch") "MASTER_WARM" else "MASTER_CLUB",
+        )
+        val ideas = listOf(
+            "Tester une modulation ${key.displayName} ${scale.displayName} -> +2dB sur le groove",
+            "Allonger ou raccourcir la structure (${if (targetDurationSec > 0) "${targetDurationSec}s" else "2:00"})",
+            "Associer un sample de la bibliothèque aux percussions / hats",
+        )
+
         return MusicProjectPlan(
             title = title,
             genre = genre,
@@ -152,9 +201,15 @@ object BriefParser {
             arrangementOrder = SectionType.entries.map { it.name },
             mixSidechain = if (genre.contains("House") || genre == "Techno") 0.55f else 0.22f,
             mixReverb = if (genre == "Ambient" || mood == "Dreamy") 0.45f else 0.28f,
-            masteringTargetLufs = if (genre == "Ambient") -14.0f else -10.8f,
-            creativeRationale = "Parsed '$brief' into a validated $genre structure ($bpm BPM, ${key.displayName} ${scale.displayName}, $mood mood).",
+            masteringTargetLufs = targetLufs,
+            creativeRationale = "Parsed '$brief' into a validated $genre structure ($bpm BPM, ${key.displayName} ${scale.displayName}, $mood mood, $masterPreset).",
             allowedCommands = PlanSchemaValidator.ALLOWED_COMMANDS.toList(),
+            targetDurationSec = targetDurationSec,
+            presetAssignments = presetHints,
+            stereoWidth = stereoWidth,
+            masteringPreset = masterPreset,
+            suggestedQuickActions = quickActions,
+            creativeIdeas = ideas,
         )
     }
 }

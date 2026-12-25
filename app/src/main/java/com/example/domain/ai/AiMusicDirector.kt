@@ -6,13 +6,50 @@ import com.example.domain.model.AiEngineStatus
 import com.example.domain.model.AiMemoryPreference
 import com.example.domain.model.AiRole
 import com.example.domain.model.AiRoutingMode
+import com.example.domain.model.AudioSampleItem
 import com.example.domain.model.AutopilotStep
 import com.example.domain.model.CopilotSuggestion
 import com.example.domain.model.CustomAiProvider
 import com.example.domain.model.MusicProject
+import com.example.domain.model.MusicProjectPlan
 import com.example.domain.model.PlanValidationReport
+import com.example.domain.model.TrackType
 import com.example.domain.music.AlgorithmicMusicEngine
+import com.example.domain.music.SynthPresetLibrary
 import java.util.UUID
+
+data class AiCriteriaSpec(
+    val genre: String = "Deep House",
+    val mood: String = "Hypnotic",
+    val bpm: Int = 124,
+    val rootKey: String = "F#",
+    val scale: String = "MINOR",
+    val targetDurationSec: Int = 120,
+    val masteringProfile: String = "Club Transparent",
+    val preferredPresets: Map<String, String> = emptyMap(),
+    val useUserSamples: Boolean = true,
+) {
+    fun buildAugmentedBrief(userBrief: String, samples: List<AudioSampleItem>): String {
+        val sampleLine = if (useUserSamples && samples.isNotEmpty()) {
+            "User Sample Library: " + samples.take(10).joinToString(", ") { s ->
+                "${s.name}${s.bpm?.let { " (${it}bpm)" } ?: ""}${s.tags.firstOrNull()?.let { " [$it]" } ?: ""}"
+            }
+        } else {
+            "Sounds: Built-in Studio DSP & Generic Percussion"
+        }
+        val presetLine = if (preferredPresets.isNotEmpty()) {
+            "Preferred Presets: " + preferredPresets.entries.joinToString(", ") { "${it.key}=${it.value}" }
+        } else ""
+        return buildString {
+            appendLine(userBrief.trim())
+            appendLine("--- STUDIO CRITERIA ---")
+            appendLine("Style: $genre | Mood: $mood | Tempo: $bpm BPM | Key: $rootKey $scale")
+            appendLine("Target Duration: ${targetDurationSec}s | Mastering: $masteringProfile")
+            appendLine(sampleLine)
+            if (presetLine.isNotBlank()) appendLine(presetLine)
+        }.trim()
+    }
+}
 
 data class PlanningOutcome(
     val project: MusicProject,
@@ -21,13 +58,14 @@ data class PlanningOutcome(
     val engineStatus: AiEngineStatus,
     val sourceLabel: String,
     val errorBanner: String? = null,
+    val validatedPlan: MusicProjectPlan? = null,
 )
 
 /**
  * Central AI Music Director orchestrating:
- * - Music Planner (Local LLM adapter / optional Cloud Gemini AI / Deterministic BriefParser)
+ * - Music Planner (Custom OpenAI-compatible APIs / Gemini Direct / Local LLM / Deterministic BriefParser)
  * - Schema Validation Engine (zero-trust JSON + musical constraint + security gate)
- * - Creative Assistant (Copilot suggestions & targeted directives)
+ * - Creative Assistant (Copilot proposals, library matching & targeted studio directives)
  * - Decision Engine (17-step Autopilot pipeline definition & execution coordination)
  *
  * Strictly guarantees that no unvalidated output ever reaches DSP, sequencer, or storage layers.
@@ -41,16 +79,16 @@ class AiMusicDirector(
 ) {
 
     fun defaultAutopilotSteps(): List<AutopilotStep> = listOf(
-        AutopilotStep(1, "Understand musical brief", "Music Planner"),
+        AutopilotStep(1, "Understand musical brief & criteria", "Music Planner"),
         AutopilotStep(2, "Select musical style & mood", "Decision Engine"),
         AutopilotStep(3, "Configure BPM, key & scale", "Transport & Harmony"),
         AutopilotStep(4, "Build chord progression", "Harmony Generator"),
         AutopilotStep(5, "Generate evolving melody", "Melody Generator"),
         AutopilotStep(6, "Synthesize sub & main basslines", "Bassline Generator"),
-        AutopilotStep(7, "Assign oscillator synth presets", "Oscillator Synth"),
+        AutopilotStep(7, "Assign studio synth presets", "Oscillator Synth"),
         AutopilotStep(8, "Program kick, snare, hat & perc", "Drum Machine"),
-        AutopilotStep(9, "Match internal sample packs", "Sample Library"),
-        AutopilotStep(10, "Build 8-section arrangement", "Arrangement Studio"),
+        AutopilotStep(9, "Match internal & user sample library", "Sample Library"),
+        AutopilotStep(10, "Scale arrangement to target duration", "Arrangement Studio"),
         AutopilotStep(11, "Inject rhythmic & melodic variations", "Creative Assistant"),
         AutopilotStep(12, "Route reverb, delay & sidechain FX", "FX Bus"),
         AutopilotStep(13, "Balance stereo mix & headroom", "Mixing Console"),
@@ -59,6 +97,19 @@ class AiMusicDirector(
         AutopilotStep(16, "Create safety snapshot & save", "Version History"),
         AutopilotStep(17, "Ready for audio/MIDI rendering", "Audio Renderer"),
     )
+
+    fun buildStudioCatalogContext(samples: List<AudioSampleItem>): String {
+        val presetIds = SynthPresetLibrary.allPresets.joinToString(", ") { "${it.id}(${it.name})" }
+        val sampleSummary = if (samples.isEmpty()) {
+            "none imported yet (use built-in generic percussion & DSP presets)"
+        } else {
+            samples.take(12).joinToString(", ") { "${it.name}[${it.tags.joinToString("/").ifBlank { "sample" }}]" }
+        }
+        return """
+            Available Studio Synth Presets (presetAssignments map values): $presetIds
+            Available User Sample Library: $sampleSummary
+        """.trimIndent()
+    }
 
     suspend fun orchestrateFromBrief(
         brief: String,
@@ -71,6 +122,8 @@ class AiMusicDirector(
         geminiApiKey: String? = null,
         geminiModelId: String = GeminiDirectClient.DEFAULT_MODEL,
         memories: List<AiMemoryPreference>,
+        availableSamples: List<AudioSampleItem> = emptyList(),
+        criteriaSpec: AiCriteriaSpec? = null,
         seed: Long,
         randomnessPercent: Int,
         existingProject: MusicProject?,
@@ -78,12 +131,15 @@ class AiMusicDirector(
         onActivity: (AiActivityEntry) -> Unit,
     ): PlanningOutcome {
         val memorySummary = memories.take(6).joinToString("; ") { "${it.key}=${it.value}" }
+        val catalogContext = buildStudioCatalogContext(availableSamples)
+        val effectiveBrief = criteriaSpec?.buildAugmentedBrief(brief, availableSamples) ?: brief
         val enabledCustom = customProviders.filter { it.enabled }.sortedWith(
             compareBy({ it.isFallback }, { it.priority })
         )
         val bestLatencyCustom = if (routingMode == AiRoutingMode.BEST_AVAILABLE) {
             enabledCustom.sortedWith(
                 compareBy(
+                    { it.isFallback },
                     { if (it.lastLatencyMs > 0L) 0 else 1 },
                     { if (it.lastLatencyMs > 0L) it.lastLatencyMs else Long.MAX_VALUE },
                     { it.priority },
@@ -110,8 +166,9 @@ class AiMusicDirector(
             val res = customApiService.generatePlanJsonWithFailover(
                 providers = chain,
                 keyLookup = keyLookup,
-                brief = brief,
+                brief = effectiveBrief,
                 memorySummary = memorySummary,
+                studioCatalogContext = catalogContext,
             )
             if (res.ok) {
                 engineStatus = AiEngineStatus.CLOUD_AI_ACTIVE
@@ -142,12 +199,17 @@ class AiMusicDirector(
             val key = geminiApiKey?.trim().orEmpty()
             if (key.isBlank()) return null
             val sys = """
-                You are the AI Music Director planner for Melody Lab Studio.
+                You are the AI Music Director & Score Script Composer for Melody Lab Studio.
+                You do NOT render raw audio — you output musical metrics, harmony, drum patterns, studio synth preset IDs, sample library matches, arrangement sections, mastering targets, and quick-action ideas.
                 Output ONLY raw valid JSON matching MusicProjectPlan (no markdown fences).
-                schemaVersion: 1, title, genre, bpm (60..200), key, scale (MINOR/MAJOR/DORIAN/PHRYGIAN/LYDIAN/MIXOLYDIAN/HARMONIC_MINOR/MELODIC_MINOR),
-                swing (0..0.35), mood, chordProgression, activeTracks, drumPatternKick, drumPatternSnare, drumPatternHiHat, drumPatternPerc,
-                arrangementOrder, mixSidechain, mixReverb, masteringTargetLufs, allowedCommands.
+                schemaVersion: 2, title, genre, bpm (60..200), key, scale (MINOR/MAJOR/DORIAN/PHRYGIAN/LYDIAN/MIXOLYDIAN/HARMONIC_MINOR/MELODIC_MINOR),
+                swing (0..0.35), mood, targetDurationSec (30..300), chordProgression, activeTracks,
+                drumPatternKick, drumPatternSnare, drumPatternHiHat, drumPatternPerc,
+                presetAssignments (map TrackType->presetId), instrumentNotes,
+                arrangementOrder, mixSidechain, mixReverb, stereoWidth, masteringTargetLufs, masteringPreset,
+                suggestedQuickActions, creativeIdeas, allowedCommands.
                 User preferences: $memorySummary
+                $catalogContext
             """.trimIndent()
             onActivity(
                 activity(
@@ -161,7 +223,7 @@ class AiMusicDirector(
                 apiKey = key,
                 modelId = geminiModelId,
                 systemPrompt = sys,
-                userPrompt = brief,
+                userPrompt = effectiveBrief,
                 expectJson = true,
                 temperature = 0.65f,
             )
@@ -214,9 +276,9 @@ class AiMusicDirector(
                 )
             )
             return if (nativeLocalRuntimeActive && activeLocalModelName != null) {
-                localLlmEngine.generatePlanJson(brief = brief, activeModelName = activeLocalModelName, memorySummary = memorySummary)
+                localLlmEngine.generatePlanJson(brief = effectiveBrief, activeModelName = activeLocalModelName, memorySummary = memorySummary)
             } else {
-                validator.serializePlan(BriefParser.parseToPlan(brief))
+                validator.serializePlan(BriefParser.parseToPlan(effectiveBrief))
             }
         }
 
@@ -250,7 +312,7 @@ class AiMusicDirector(
                         val gemini = tryGeminiDirect()
                         if (gemini != null && gemini.ok) gemini.content
                         else {
-                            val cloudResult = cloudAiService.generatePlanJson(brief, memorySummary)
+                            val cloudResult = cloudAiService.generatePlanJson(effectiveBrief, memorySummary)
                             if (cloudResult.isSuccess) {
                                 engineStatus = AiEngineStatus.CLOUD_AI_ACTIVE
                                 sourceLabel = "Cloud AI (Gemini Firebase)"
@@ -296,7 +358,7 @@ class AiMusicDirector(
                                 "Cloud AI",
                             )
                         )
-                        val cloudResult = cloudAiService.generatePlanJson(brief, memorySummary)
+                        val cloudResult = cloudAiService.generatePlanJson(effectiveBrief, memorySummary)
                         if (cloudResult.isSuccess) {
                             engineStatus = AiEngineStatus.CLOUD_AI_ACTIVE
                             sourceLabel = "Cloud AI (Gemini Firebase)"
@@ -329,7 +391,7 @@ class AiMusicDirector(
 
         // Strict zero-trust schema validation & security check
         val report = validator.validateJson(rawPlanJson, sourceLabel)
-        val safePlan = if (report.isValid && report.sanitizedPlan != null) {
+        val rawSafePlan = if (report.isValid && report.sanitizedPlan != null) {
             report.sanitizedPlan
         } else {
             onActivity(
@@ -341,7 +403,27 @@ class AiMusicDirector(
                     isWarning = true,
                 )
             )
-            BriefParser.parseToPlan(brief)
+            BriefParser.parseToPlan(effectiveBrief)
+        }
+
+        val safePlan = if (criteriaSpec != null) {
+            val mergedPresets = rawSafePlan.presetAssignments + criteriaSpec.preferredPresets
+            val revalidated = validator.validatePlanObject(
+                rawSafePlan.copy(
+                    genre = criteriaSpec.genre.ifBlank { rawSafePlan.genre },
+                    mood = criteriaSpec.mood.ifBlank { rawSafePlan.mood },
+                    bpm = criteriaSpec.bpm,
+                    key = criteriaSpec.rootKey,
+                    scale = criteriaSpec.scale,
+                    targetDurationSec = if (criteriaSpec.targetDurationSec > 0) criteriaSpec.targetDurationSec else rawSafePlan.targetDurationSec,
+                    masteringPreset = criteriaSpec.masteringProfile.ifBlank { rawSafePlan.masteringPreset },
+                    presetAssignments = mergedPresets,
+                ),
+                sourceLabel,
+            )
+            revalidated.sanitizedPlan ?: rawSafePlan
+        } else {
+            rawSafePlan
         }
 
         val commands = MusicDirectorCommand.compileFromValidatedPlan(safePlan)
@@ -370,6 +452,7 @@ class AiMusicDirector(
             engineStatus = engineStatus,
             sourceLabel = sourceLabel,
             errorBanner = errorBanner,
+            validatedPlan = safePlan,
         )
     }
 
@@ -398,43 +481,69 @@ class AiMusicDirector(
         return report to updated
     }
 
-    fun generateCopilotSuggestions(project: MusicProject): List<CopilotSuggestion> = listOf(
-        CopilotSuggestion(
-            id = "sug_melodic",
-            title = "Evolve ${project.rootKey.displayName} ${project.scale.displayName} Hook",
-            category = "Melody",
-            summary = "Raise lead velocity curve and layer a brighter arpeggiator octave for the Drop.",
-            actionKey = "MORE_MELODIC",
-        ),
-        CopilotSuggestion(
-            id = "sug_rhythmic",
-            title = "Tighten Organic Groove",
-            category = "Drums",
-            summary = "Add syncopated off-beat percussion accents and subtle +5% swing to Kick/Hat pocket.",
-            actionKey = "MORE_RHYTHMIC",
-        ),
-        CopilotSuggestion(
-            id = "sug_chords",
-            title = "Reharmonize 7th Progression",
-            category = "Harmony",
-            summary = "Swap current progression with a fresh diatonic modal cadence staying strictly in ${project.rootKey.displayName} ${project.scale.displayName}.",
-            actionKey = "RANDOM_CHORDS",
-        ),
-        CopilotSuggestion(
-            id = "sug_minimal",
-            title = "Strip Back for Hypnotic Space",
-            category = "Arrangement",
-            summary = "Thin out melody notes, mute arp layer, and deepen stereo reverb send for club headroom.",
-            actionKey = "MORE_MINIMAL",
-        ),
-        CopilotSuggestion(
-            id = "sug_preset",
-            title = "Audition Analog Synth Presets",
-            category = "Sound Design",
-            summary = "Swap oscillator waveforms and filter cutoffs on unlocked synth tracks.",
-            actionKey = "RANDOM_PRESET",
-        ),
-    )
+    fun generateCopilotSuggestions(
+        project: MusicProject,
+        samples: List<AudioSampleItem> = emptyList(),
+    ): List<CopilotSuggestion> {
+        val list = mutableListOf(
+            CopilotSuggestion(
+                id = "sug_melodic",
+                title = "Faire évoluer la mélodie (${project.rootKey.displayName} ${project.scale.displayName})",
+                category = "Mélodie & Score",
+                summary = "Accentuer la vélocité du lead et activer un arpège dans la tonalité.",
+                actionKey = "MORE_MELODIC",
+            ),
+            CopilotSuggestion(
+                id = "sug_rhythmic",
+                title = "Densifier le groove & percussions",
+                category = "Rythmique",
+                summary = "Ajouter des syncopes de percussions organiques et +5% de swing.",
+                actionKey = "MORE_RHYTHMIC",
+            ),
+            CopilotSuggestion(
+                id = "sug_chords",
+                title = "Réharmoniser la suite d'accords",
+                category = "Harmonie",
+                summary = "Nouvelle cadence diatonique 7e dans ${project.rootKey.displayName} ${project.scale.displayName}.",
+                actionKey = "RANDOM_CHORDS",
+            ),
+            CopilotSuggestion(
+                id = "sug_master_club",
+                title = "Mastering Club Punch (-9.5 LUFS)",
+                category = "Mastering",
+                summary = "Calibrer compression, sidechain et largeur stéréo pour un rendu club puissant.",
+                actionKey = "MASTER_CLUB",
+            ),
+            CopilotSuggestion(
+                id = "sug_duration_120",
+                title = "Adapter la structure à ~2 min (120s)",
+                category = "Structure & Durée",
+                summary = "Recalculer le nombre de mesures de l'arrangement selon ${project.bpm} BPM.",
+                actionKey = "ADAPT_DURATION_120",
+            ),
+            CopilotSuggestion(
+                id = "sug_preset",
+                title = "Tester d'autres synthés de la bibliothèque",
+                category = "Sound Design",
+                summary = "Assigner de nouveaux presets DSP (oscillateurs, filtres, LFO) aux pistes non verrouillées.",
+                actionKey = "RANDOM_PRESET",
+            ),
+        )
+        if (samples.isNotEmpty()) {
+            val topSample = samples.first()
+            list.add(
+                1,
+                CopilotSuggestion(
+                    id = "sug_sample_lib",
+                    title = "Intégrer votre sample '${topSample.name.take(24)}'",
+                    category = "Bibliothèque Audio",
+                    summary = "Associer ce sample de votre bibliothèque locale aux percussions/groove et booster l'énergie.",
+                    actionKey = "INCREASE_ENERGY",
+                ),
+            )
+        }
+        return list
+    }
 
     private fun activity(
         role: AiRole,

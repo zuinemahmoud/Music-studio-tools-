@@ -88,6 +88,24 @@ enum class AiRoutingMode(val label: String, val subtitle: String) {
 }
 
 @JsonClass(generateAdapter = true)
+data class DiscoveredModelInfo(
+    val id: String,
+    val name: String = id,
+    val isFree: Boolean = false,
+    val priceSummary: String = "",
+)
+
+data class FreeProviderTemplate(
+    val id: String,
+    val name: String,
+    val baseUrl: String,
+    val endpoint: String,
+    val defaultFreeModel: String,
+    val requiresKey: Boolean,
+    val freeTierNote: String,
+)
+
+@JsonClass(generateAdapter = true)
 data class CustomAiProvider(
     val id: String,
     val name: String,
@@ -105,6 +123,7 @@ data class CustomAiProvider(
     val lastLatencyMs: Long = 0L,
     val lastError: String? = null,
     val discoveredModels: List<String> = emptyList(),
+    val freeModels: List<String> = emptyList(),
 )
 
 @JsonClass(generateAdapter = true)

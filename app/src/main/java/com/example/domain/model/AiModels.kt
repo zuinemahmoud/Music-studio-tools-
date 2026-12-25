@@ -8,9 +8,10 @@ enum class AiEngineStatus(val badge: String, val detail: String) {
 }
 
 enum class IntelligenceMode(val label: String, val subtitle: String) {
-    COPILOT("Copilot", "Suggests chords, melodies, presets & edits for approval"),
-    AUTOPILOT("Autopilot", "Executes 17-step live track build with full undo"),
-    RANDOM_CREATIVE("Random", "Smart constrained randomness with reproducible seed"),
+    MANUAL("Manuel", "100% manuel — contrôle total du studio sans automatisation IA"),
+    COPILOT("Assisté", "Co-création IA — idées, propositions & actions rapides validées"),
+    AUTOPILOT("Automatique", "Pilote auto — composition, presets, durée, mix, master & script"),
+    RANDOM_CREATIVE("Surprise", "Aléatoire contrôlé par seed reproductible"),
 }
 
 enum class AiRole(val title: String, val responsibility: String) {

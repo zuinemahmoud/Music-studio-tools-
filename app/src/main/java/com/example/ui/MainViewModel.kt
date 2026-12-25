@@ -10,6 +10,7 @@ import com.example.data.db.StudioRepository
 import com.example.data.preferences.PreferredAiProvider
 import com.example.data.preferences.StudioPreferences
 import com.example.data.preferences.StudioPrefsState
+import com.example.domain.ai.AiCriteriaSpec
 import com.example.domain.ai.AiMusicDirector
 import com.example.domain.ai.BriefParser
 import com.example.domain.ai.CustomApiProviderService
@@ -44,6 +45,7 @@ import com.example.domain.model.DrumPatternRow
 import com.example.domain.model.DrumStepDetail
 import com.example.domain.model.DrumVoice
 import com.example.domain.model.FilterType
+import com.example.domain.model.FreeProviderTemplate
 import com.example.domain.model.IntelligenceMode
 import com.example.domain.model.LocalModelRuntimeState
 import com.example.domain.model.LyricsDocument
@@ -128,6 +130,7 @@ data class StudioUiState(
     val geminiDirectKeyConfigured: Boolean = false,
     val geminiDirectModelId: String = GeminiDirectClient.DEFAULT_MODEL,
     val geminiDiscoveredModels: List<String> = emptyList(),
+    val geminiFreeModels: List<String> = emptyList(),
     val geminiTestStatus: String? = null,
     val freesoundKeyConfigured: Boolean = false,
     val freesoundResults: List<FreesoundSampleResult> = emptyList(),
@@ -136,6 +139,10 @@ data class StudioUiState(
     val sampleCacheSizeBytes: Long = 0L,
     val exportBitDepth: Int = 24,
     val lastStemExports: List<ExportArtifact> = emptyList(),
+    // Suno-style Metric/Score/Script Criteria & AI Ideas
+    val criteriaSpec: AiCriteriaSpec = AiCriteriaSpec(),
+    val aiQuickIdeas: List<String> = emptyList(),
+    val aiSuggestedActions: List<String> = emptyList(),
 )
 
 @OptIn(ExperimentalCoroutinesApi::class)
@@ -273,7 +280,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             )
             _uiState.update {
                 it.copy(
-                    copilotSuggestions = director.generateCopilotSuggestions(initialProject),
+                    copilotSuggestions = director.generateCopilotSuggestions(initialProject, samples.value),
                     lastValidationReport = report,
                     compiledCommands = cmds,
                     rawPlanJsonEditor = report.rawJsonPreview,
@@ -284,6 +291,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     geminiDirectKeyConfigured = secretVault.hasSecret(GEMINI_DIRECT_KEY_ALIAS),
                     freesoundKeyConfigured = secretVault.hasSecret(FREESOUND_KEY_ALIAS),
                     sampleCacheSizeBytes = freesoundClient.getCacheSizeBytes(context),
+                    aiQuickIdeas = report.sanitizedPlan?.creativeIdeas ?: plan.creativeIdeas,
+                    aiSuggestedActions = report.sanitizedPlan?.suggestedQuickActions ?: plan.suggestedQuickActions,
                 )
             }
             repository.saveProject(initialProject)
@@ -308,7 +317,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             prefs.prefsFlow.collect { p ->
                 modelManager.refreshCatalogState(p.activeLocalModelId)
                 val effectiveStatus = computeAiStatus(p)
-                _uiState.update { it.copy(aiStatus = effectiveStatus) }
+                _uiState.update { it.copy(aiStatus = effectiveStatus, intelligenceMode = p.intelligenceMode) }
             }
         }
     }
@@ -1280,17 +1289,21 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             val key = secretVault.readSecret(provider.id)
             val res = customApiService.discoverModels(provider, key)
             if (res.ok && res.models.isNotEmpty()) {
+                val chosenModel = if (provider.modelId in res.models) provider.modelId
+                else res.freeModels.firstOrNull() ?: res.models.first()
                 repository.saveProvider(
                     provider.copy(
+                        modelId = chosenModel,
                         discoveredModels = res.models,
+                        freeModels = res.freeModels,
                         lastLatencyMs = res.latencyMs,
-                        lastTestStatus = "${res.models.size} models found",
+                        lastTestStatus = "${res.models.size} models (${res.freeModels.size} free)",
                     )
                 )
                 _uiState.update {
                     it.copy(
-                        providerTestStatus = "${provider.name}: found ${res.models.size} models (${res.latencyMs}ms)",
-                        bannerMessage = "Discovered ${res.models.size} models on ${provider.name}.",
+                        providerTestStatus = "${provider.name}: ${res.models.size} models found (${res.freeModels.size} free) in ${res.latencyMs}ms",
+                        bannerMessage = "Discovered ${res.models.size} models (${res.freeModels.size} free) on ${provider.name}.",
                         isErrorBanner = false,
                     )
                 }
@@ -1304,6 +1317,37 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 }
             }
         }
+    }
+
+    fun selectBestFreeModel(provider: CustomAiProvider) {
+        val freePick = provider.freeModels.firstOrNull()
+            ?: provider.discoveredModels.firstOrNull {
+                CustomApiProviderService.isLikelyFreeModel(it, provider.baseUrl)
+            }
+        if (freePick == null) {
+            showBanner("Tap 'Models' first to discover free models on ${provider.name}.", isError = true)
+            return
+        }
+        saveCustomProvider(provider.copy(modelId = freePick), null)
+        showBanner("Selected free model '$freePick' on ${provider.name}.")
+    }
+
+    fun addProviderFromTemplate(template: FreeProviderTemplate, apiKeyPlaintext: String?) {
+        val hasPrimary = customProviders.value.any { !it.isFallback }
+        val nextPriority = (customProviders.value.maxOfOrNull { it.priority } ?: 0) + 1
+        val provider = CustomAiProvider(
+            id = "prov_${UUID.randomUUID().toString().take(8)}",
+            name = template.name,
+            baseUrl = template.baseUrl,
+            endpoint = template.endpoint,
+            modelId = template.defaultFreeModel,
+            enabled = true,
+            priority = nextPriority,
+            isFallback = hasPrimary,
+            hasApiKeyStored = !apiKeyPlaintext.isNullOrBlank(),
+            freeModels = listOf(template.defaultFreeModel),
+        )
+        saveCustomProvider(provider, apiKeyPlaintext)
     }
 
     // --- Direct Google Gemini REST (no Firebase required) ---
@@ -1338,9 +1382,12 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 _uiState.update {
                     it.copy(
                         geminiDiscoveredModels = res.models,
-                        geminiDirectModelId = res.models.firstOrNull { m -> m.contains("flash") } ?: res.models.first(),
-                        geminiTestStatus = "Found ${res.models.size} models (${res.latencyMs}ms)",
-                        bannerMessage = "Gemini Direct OK: ${res.models.size} models available.",
+                        geminiFreeModels = res.freeModels,
+                        geminiDirectModelId = res.freeModels.firstOrNull()
+                            ?: res.models.firstOrNull { m -> m.contains("flash") }
+                            ?: res.models.first(),
+                        geminiTestStatus = "Found ${res.models.size} models (${res.freeModels.size} free tier) in ${res.latencyMs}ms",
+                        bannerMessage = "Gemini Direct OK: ${res.models.size} models (${res.freeModels.size} free).",
                         isErrorBanner = false,
                     )
                 }
@@ -1462,13 +1509,24 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
-    // --- AI Director Mode & Prompt ---
+    // --- AI Director Mode, Criteria Spec & Prompt ---
     fun setIntelligenceMode(mode: IntelligenceMode) {
         _uiState.update { it.copy(intelligenceMode = mode) }
+        viewModelScope.launch { prefs.setIntelligenceMode(mode) }
     }
 
     fun updatePromptBrief(text: String) {
         _uiState.update { it.copy(promptBrief = text) }
+    }
+
+    fun updateCriteriaSpec(transform: (AiCriteriaSpec) -> AiCriteriaSpec) {
+        _uiState.update { it.copy(criteriaSpec = transform(it.criteriaSpec)) }
+    }
+
+    fun applyCriteriaToCurrentProject() {
+        val c = _uiState.value.criteriaSpec
+        val brief = c.buildAugmentedBrief(_uiState.value.promptBrief, samples.value)
+        startAutopilotTrackCreation(customBrief = brief, useCriteria = true)
     }
 
     fun updateRawJsonEditor(text: String) {
@@ -1476,17 +1534,18 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     // --- Autopilot 17-Step Workflow ---
-    fun startAutopilotTrackCreation(customBrief: String? = null) {
+    fun startAutopilotTrackCreation(customBrief: String? = null, useCriteria: Boolean = true) {
         val brief = (customBrief ?: _uiState.value.promptBrief).trim()
         if (brief.isEmpty()) {
-            showBanner("Enter a musical brief before launching Autopilot.", isError = true)
+            showBanner("Entrez un brief musical ou des critères avant de lancer.", isError = true)
             return
         }
         autopilotJob?.cancel()
         val steps = director.defaultAutopilotSteps()
+        val activeCriteria = if (useCriteria) _uiState.value.criteriaSpec else null
         _uiState.update {
             it.copy(
-                promptBrief = brief,
+                promptBrief = if (customBrief == null) brief else it.promptBrief,
                 intelligenceMode = IntelligenceMode.AUTOPILOT,
                 autopilotSteps = steps,
                 autopilotRunning = true,
@@ -1494,6 +1553,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 bannerMessage = null,
             )
         }
+        viewModelScope.launch { prefs.setIntelligenceMode(IntelligenceMode.AUTOPILOT) }
 
         autopilotJob = viewModelScope.launch {
             try {
@@ -1509,7 +1569,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 val currentPrefs = prefsState.value
                 val activeLocal = modelManager.models.value.firstOrNull { it.spec.id == currentPrefs.activeLocalModelId }?.spec?.name
 
-                markStep(1, AutopilotStepStatus.RUNNING, "Parsing musical brief...")
+                markStep(1, AutopilotStepStatus.RUNNING, "Parsing musical brief & criteria...")
                 val outcome = director.orchestrateFromBrief(
                     brief = brief,
                     preferredProvider = currentPrefs.preferredProvider,
@@ -1521,6 +1581,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     geminiApiKey = secretVault.readSecret(GEMINI_DIRECT_KEY_ALIAS),
                     geminiModelId = _uiState.value.geminiDirectModelId,
                     memories = memories.value,
+                    availableSamples = samples.value,
+                    criteriaSpec = activeCriteria,
                     seed = _uiState.value.randomConfig.seed,
                     randomnessPercent = _uiState.value.randomConfig.randomnessPercent,
                     existingProject = previous,
@@ -1534,6 +1596,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                         lastValidationReport = outcome.validationReport,
                         compiledCommands = outcome.compiledCommands,
                         rawPlanJsonEditor = outcome.validationReport.rawJsonPreview,
+                        aiQuickIdeas = outcome.validatedPlan?.creativeIdeas.orEmpty(),
+                        aiSuggestedActions = outcome.validatedPlan?.suggestedQuickActions.orEmpty(),
                         bannerMessage = outcome.errorBanner,
                         isErrorBanner = outcome.errorBanner != null,
                     )
@@ -1545,10 +1609,10 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     "Chords: ${outcome.project.chords.joinToString(" - ") { it.symbol }}",
                     "Melody generated on ${outcome.project.tracks.firstOrNull { it.type == TrackType.MAIN_MELODY }?.notes?.size ?: 0} events",
                     "Sub & Main bass anchored to root progression",
-                    "Analog DSP oscillator presets assigned",
+                    "Synth presets assigned (${outcome.project.tracks.count { !it.type.isPercussive }} tracks)",
                     "13-voice Pattern A/B/C/D groove banks programmed",
-                    "Organic sample pack profiles mapped",
-                    "${outcome.project.arrangement.size} arrangement sections (${outcome.project.totalBars} bars)",
+                    "Samples mapped (${samples.value.size} user + internal DSP)",
+                    "${outcome.project.arrangement.size} sections (${outcome.project.totalBars} bars, ~${outcome.project.durationSeconds}s)",
                     "Humanize swing=${(outcome.project.swing * 100).toInt()}% applied",
                     "Reverb=${(outcome.project.mix.reverbMix * 100).toInt()}% • Sidechain=${(outcome.project.mix.sidechainAmount * 100).toInt()}%",
                     "Stereo width ${(outcome.project.mix.stereoWidth * 100).toInt()}% balanced",
@@ -1583,7 +1647,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                         currentProject = outcome.project,
                         canUndo = undoStack.isNotEmpty(),
                         canRedo = redoStack.isNotEmpty(),
-                        copilotSuggestions = director.generateCopilotSuggestions(outcome.project),
+                        copilotSuggestions = director.generateCopilotSuggestions(outcome.project, samples.value),
+                        harmonicReport = MusicTheory.validateHarmonicCoherence(outcome.project),
+                        compositionProposals = CompositionVariantGenerator.generateBatch(outcome.project, outcome.project.randomSeed),
                         scriptBundle = MusicScriptGenerator.buildBundle(outcome.project),
                         activeCover = it.activeCover.copy(
                             projectId = outcome.project.id,
@@ -1592,7 +1658,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                         ),
                         autopilotRunning = false,
                         autopilotPaused = false,
-                        bannerMessage = outcome.errorBanner ?: "Created '${outcome.project.title}' (${outcome.project.bpm} BPM, ${outcome.project.rootKey.displayName} ${outcome.project.scale.displayName}).",
+                        bannerMessage = outcome.errorBanner ?: "Created '${outcome.project.title}' (${outcome.project.bpm} BPM, ~${outcome.project.durationSeconds}s).",
                         isErrorBanner = outcome.errorBanner != null,
                     )
                 }
@@ -1670,7 +1736,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     canRedo = redoStack.isNotEmpty(),
                     scriptBundle = MusicScriptGenerator.buildBundle(nextProject),
                     randomConfig = it.randomConfig.copy(seed = nextSeed),
-                    copilotSuggestions = director.generateCopilotSuggestions(nextProject),
+                    copilotSuggestions = director.generateCopilotSuggestions(nextProject, samples.value),
+                    harmonicReport = MusicTheory.validateHarmonicCoherence(nextProject),
                     bannerMessage = "Applied '$label' (snapshot v${prev.versionNumber} preserved).",
                     isErrorBanner = false,
                 )
@@ -1728,7 +1795,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     canUndo = undoStack.isNotEmpty(),
                     canRedo = redoStack.isNotEmpty(),
                     scriptBundle = MusicScriptGenerator.buildBundle(restored),
-                    copilotSuggestions = director.generateCopilotSuggestions(restored),
+                    copilotSuggestions = director.generateCopilotSuggestions(restored, samples.value),
                     bannerMessage = "Restored '${snapshot.label}'.",
                     isErrorBanner = false,
                 )
@@ -1743,7 +1810,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             it.copy(
                 currentProject = project,
                 scriptBundle = MusicScriptGenerator.buildBundle(project),
-                copilotSuggestions = director.generateCopilotSuggestions(project),
+                copilotSuggestions = director.generateCopilotSuggestions(project, samples.value),
             )
         }
         viewModelScope.launch { prefs.setLastProjectId(project.id) }

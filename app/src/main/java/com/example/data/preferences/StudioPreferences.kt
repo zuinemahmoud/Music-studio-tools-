@@ -7,6 +7,7 @@ import androidx.datastore.preferences.core.booleanPreferencesKey
 import androidx.datastore.preferences.core.edit
 import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
+import com.example.domain.model.IntelligenceMode
 import com.example.ui.theme.AccentPalette
 import com.example.ui.theme.ThemeMode
 import kotlinx.coroutines.flow.Flow
@@ -32,6 +33,7 @@ data class StudioPrefsState(
     val aiMemoryEnabled: Boolean = true,
     val lastProjectId: String? = null,
     val routingMode: com.example.domain.model.AiRoutingMode = com.example.domain.model.AiRoutingMode.HYBRID,
+    val intelligenceMode: IntelligenceMode = IntelligenceMode.AUTOPILOT,
 )
 
 class StudioPreferences(private val context: Context) {
@@ -44,6 +46,7 @@ class StudioPreferences(private val context: Context) {
         val AI_MEMORY_ENABLED = booleanPreferencesKey("ai_memory_enabled")
         val LAST_PROJECT_ID = stringPreferencesKey("last_project_id")
         val ROUTING_MODE = stringPreferencesKey("ai_routing_mode")
+        val INTELLIGENCE_MODE = stringPreferencesKey("intelligence_mode")
     }
 
     val prefsFlow: Flow<StudioPrefsState> = context.studioDataStore.data
@@ -67,6 +70,9 @@ class StudioPreferences(private val context: Context) {
                 routingMode = p[Keys.ROUTING_MODE]?.let {
                     runCatching { com.example.domain.model.AiRoutingMode.valueOf(it) }.getOrNull()
                 } ?: com.example.domain.model.AiRoutingMode.HYBRID,
+                intelligenceMode = p[Keys.INTELLIGENCE_MODE]?.let {
+                    runCatching { IntelligenceMode.valueOf(it) }.getOrNull()
+                } ?: IntelligenceMode.AUTOPILOT,
             )
         }
 
@@ -103,5 +109,9 @@ class StudioPreferences(private val context: Context) {
 
     suspend fun setRoutingMode(mode: com.example.domain.model.AiRoutingMode) {
         context.studioDataStore.edit { it[Keys.ROUTING_MODE] = mode.name }
+    }
+
+    suspend fun setIntelligenceMode(mode: IntelligenceMode) {
+        context.studioDataStore.edit { it[Keys.INTELLIGENCE_MODE] = mode.name }
     }
 }

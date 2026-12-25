@@ -250,6 +250,34 @@ class PlanSchemaValidator(
             }
             .distinct()
 
+        val validPresetIds = (com.example.domain.music.SynthPresetLibrary.allPresets +
+            com.example.domain.music.AlgorithmicMusicEngine.factoryPresets)
+            .map { it.id }
+            .toSet()
+
+        val validPresetAssignments = plan.presetAssignments.entries
+            .mapNotNull { (rawTrack, rawPreset) ->
+                val track = TrackType.parse(rawTrack)
+                val presetId = rawPreset.trim()
+                when {
+                    track == null -> {
+                        warnings.add("Ignored preset assignment for unknown track '$rawTrack'.")
+                        null
+                    }
+                    presetId !in validPresetIds -> {
+                        warnings.add("Ignored unknown preset ID '$presetId' for ${track.name}.")
+                        null
+                    }
+                    else -> track.name to presetId
+                }
+            }
+            .toMap()
+
+        val safeDurationSec = if (plan.targetDurationSec <= 0) 0 else plan.targetDurationSec.coerceIn(24, 480)
+        val safeMasteringPreset = plan.masteringPreset.trim().take(36).ifBlank { "Club Transparent" }
+        val safeQuickActions = plan.suggestedQuickActions.map { it.trim().take(60) }.filter { it.isNotBlank() }.take(6)
+        val safeIdeas = plan.creativeIdeas.map { it.trim().take(120) }.filter { it.isNotBlank() }.take(6)
+
         val sanitized = plan.copy(
             schemaVersion = MusicProject.CURRENT_SCHEMA_VERSION,
             title = safeTitle,
@@ -271,6 +299,12 @@ class PlanSchemaValidator(
             mixReverb = plan.mixReverb.coerceIn(0.05f, 0.75f),
             masteringTargetLufs = plan.masteringTargetLufs.coerceIn(-18f, -7f),
             allowedCommands = filteredCommands,
+            targetDurationSec = safeDurationSec,
+            presetAssignments = validPresetAssignments,
+            stereoWidth = plan.stereoWidth.coerceIn(0.25f, 0.98f),
+            masteringPreset = safeMasteringPreset,
+            suggestedQuickActions = safeQuickActions,
+            creativeIdeas = safeIdeas,
         )
 
         return PlanValidationReport(

@@ -71,10 +71,12 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.example.data.preferences.PreferredAiProvider
 import com.example.data.preferences.StudioPrefsState
+import com.example.domain.ai.CustomApiProviderService
 import com.example.domain.model.AiMemoryPreference
 import com.example.domain.model.AiRoutingMode
 import com.example.domain.model.CustomAiProvider
 import com.example.domain.model.DeviceMemoryTelemetry
+import com.example.domain.model.FreeProviderTemplate
 import com.example.domain.model.LocalModelDownloadStatus
 import com.example.domain.model.LocalModelRuntimeState
 import com.example.ui.theme.AccentPalette
@@ -113,17 +115,24 @@ fun LocalAiSettingsScreen(
     geminiDirectKeyConfigured: Boolean = false,
     geminiDirectModelId: String = "gemini-2.5-flash",
     geminiDiscoveredModels: List<String> = emptyList(),
+    geminiFreeModels: List<String> = emptyList(),
     geminiTestStatus: String? = null,
     onSaveGeminiDirectKey: (String) -> Unit = {},
     onSelectGeminiModel: (String) -> Unit = {},
     onDiscoverGeminiModels: () -> Unit = {},
     onDiscoverProviderModels: (CustomAiProvider) -> Unit = {},
+    onSelectBestFreeModel: (CustomAiProvider) -> Unit = {},
+    onAddProviderFromTemplate: (FreeProviderTemplate, String?) -> Unit = { _, _ -> },
     modifier: Modifier = Modifier,
 ) {
     var geminiKeyDraft by remember { mutableStateOf("") }
     var memKey by remember { mutableStateOf("") }
     var memValue by remember { mutableStateOf("") }
     var showAddProviderDialog by remember { mutableStateOf(false) }
+    var editingProvider by remember { mutableStateOf<CustomAiProvider?>(null) }
+    var selectedTemplateForDialog by remember { mutableStateOf<FreeProviderTemplate?>(null) }
+    var freeModelsOnlyFilter by remember { mutableStateOf(true) }
+    var geminiFreeOnlyFilter by remember { mutableStateOf(true) }
 
     LazyColumn(
         modifier = modifier.fillMaxSize(),
@@ -310,15 +319,36 @@ fun LocalAiSettingsScreen(
                         Text(st, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                     }
                     if (geminiDiscoveredModels.isNotEmpty()) {
+                        val effectiveGeminiFree = geminiFreeModels.ifEmpty {
+                            geminiDiscoveredModels.filter {
+                                CustomApiProviderService.isLikelyFreeModel(it, "https://generativelanguage.googleapis.com")
+                            }
+                        }
+                        val shownGemini = if (geminiFreeOnlyFilter && effectiveGeminiFree.isNotEmpty()) {
+                            effectiveGeminiFree
+                        } else geminiDiscoveredModels
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            FilterChip(
+                                selected = geminiFreeOnlyFilter,
+                                onClick = { geminiFreeOnlyFilter = !geminiFreeOnlyFilter },
+                                label = { Text("Gratuits (${effectiveGeminiFree.size}/${geminiDiscoveredModels.size})") },
+                                modifier = Modifier.testTag("gemini_free_filter_chip"),
+                            )
+                        }
                         Row(
                             modifier = Modifier.horizontalScroll(rememberScrollState()),
                             horizontalArrangement = Arrangement.spacedBy(8.dp),
                         ) {
-                            geminiDiscoveredModels.take(10).forEach { modelName ->
+                            shownGemini.take(15).forEach { modelName ->
+                                val isFree = modelName in effectiveGeminiFree
                                 FilterChip(
                                     selected = geminiDirectModelId == modelName,
                                     onClick = { onSelectGeminiModel(modelName) },
-                                    label = { Text(modelName, maxLines = 1) },
+                                    label = { Text(if (isFree) "FREE • $modelName" else modelName, maxLines = 1) },
                                 )
                             }
                         }
@@ -342,10 +372,14 @@ fun LocalAiSettingsScreen(
                     ) {
                         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                             Icon(Icons.Rounded.CloudDone, contentDescription = null, tint = MaterialTheme.colorScheme.primary)
-                            Text("Custom API Providers", style = MaterialTheme.typography.titleMedium)
+                            Text("Custom API & Modèles Gratuits", style = MaterialTheme.typography.titleMedium)
                         }
                         Button(
-                            onClick = { showAddProviderDialog = true },
+                            onClick = {
+                                editingProvider = null
+                                selectedTemplateForDialog = null
+                                showAddProviderDialog = true
+                            },
                             modifier = Modifier.testTag("add_provider_button"),
                         ) {
                             Icon(Icons.Rounded.Add, contentDescription = null, modifier = Modifier.size(16.dp))
@@ -354,29 +388,73 @@ fun LocalAiSettingsScreen(
                         }
                     }
                     Text(
-                        "Connect OpenAI-compatible endpoints (OpenRouter, Groq, Ollama LAN, Together, custom). HTTPS enforced by default; cleartext http:// allowed ONLY for private LAN/localhost IPs. API keys are encrypted via Android Keystore (AES-256-GCM) and Test validates a structured MusicProjectPlan JSON response.",
+                        "Connectez n'importe quel endpoint OpenAI-compatible (OpenRouter :free, Groq, Mistral, HuggingFace, Ollama LAN 0€) avec découverte auto, filtre modèles gratuits et chaîne de fallback. Clés chiffrées Android Keystore.",
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
-                    if (customProviders.isNotEmpty()) {
-                        OutlinedButton(
-                            onClick = onRunFailoverTest,
-                            modifier = Modifier.testTag("test_failover_button"),
-                        ) {
-                            Text("Test Priority Failover Chain")
+
+                    // Quick 1-Tap Free Provider Templates
+                    Text("Modèles & APIs Gratuits (Accès Rapide)", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.tertiary)
+                    Row(
+                        modifier = Modifier.horizontalScroll(rememberScrollState()),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        CustomApiProviderService.freeProviderTemplates.forEach { tpl ->
+                            FilterChip(
+                                selected = false,
+                                onClick = {
+                                    if (!tpl.requiresKey) {
+                                        onAddProviderFromTemplate(tpl, null)
+                                    } else {
+                                        editingProvider = null
+                                        selectedTemplateForDialog = tpl
+                                        showAddProviderDialog = true
+                                    }
+                                },
+                                label = { Text(tpl.name, maxLines = 1) },
+                                modifier = Modifier.testTag("tpl_${tpl.id}"),
+                            )
                         }
                     }
+
+                    Row(
+                        modifier = Modifier.horizontalScroll(rememberScrollState()),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        FilterChip(
+                            selected = freeModelsOnlyFilter,
+                            onClick = { freeModelsOnlyFilter = !freeModelsOnlyFilter },
+                            label = {
+                                Text(if (freeModelsOnlyFilter) "Filtre: Gratuits uniquement" else "Filtre: Tous les modèles")
+                            },
+                            modifier = Modifier.testTag("custom_free_models_filter"),
+                        )
+                        if (customProviders.isNotEmpty()) {
+                            OutlinedButton(
+                                onClick = onRunFailoverTest,
+                                modifier = Modifier.testTag("test_failover_button"),
+                            ) {
+                                Text("Tester Fallback")
+                            }
+                        }
+                    }
+
                     providerTestStatus?.let { st ->
                         Text(st, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.primary)
                     }
                     if (customProviders.isEmpty()) {
                         Text(
-                            "No custom API providers configured yet.",
+                            "Aucun fournisseur configuré. Choisissez un modèle gratuit ci-dessus (OpenRouter :free, Groq, Ollama LAN) ou appuyez sur Add.",
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                         )
                     } else {
-                        customProviders.forEach { p ->
+                        customProviders.sortedWith(compareBy({ it.isFallback }, { it.priority })).forEach { p ->
+                            val freePool = p.freeModels.ifEmpty {
+                                p.discoveredModels.filter { CustomApiProviderService.isLikelyFreeModel(it, p.baseUrl) }
+                            }
+                            val modelsToShow = if (freeModelsOnlyFilter && freePool.isNotEmpty()) freePool else p.discoveredModels
                             Surface(
                                 shape = RoundedCornerShape(12.dp),
                                 color = MaterialTheme.colorScheme.surfaceContainerLow,
@@ -390,7 +468,7 @@ fun LocalAiSettingsScreen(
                                     ) {
                                         Column(modifier = Modifier.weight(1f)) {
                                             Text(
-                                                "${p.name} ${if (p.isFallback) "(Fallback)" else "(P${p.priority})"}",
+                                                "${p.name} • ${if (p.isFallback) "Fallback P${p.priority}" else "Principal P${p.priority}"}",
                                                 style = MaterialTheme.typography.titleSmall,
                                             )
                                             Text(
@@ -412,31 +490,61 @@ fun LocalAiSettingsScreen(
                                     ) {
                                         if (p.hasApiKeyStored) {
                                             Icon(Icons.Rounded.Key, contentDescription = null, tint = MaterialTheme.colorScheme.tertiary, modifier = Modifier.size(14.dp))
-                                            Text("Keystore Encrypted", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.tertiary)
+                                            Text("Keystore", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.tertiary)
                                         }
-                                        Text("• Status: ${p.lastTestStatus}", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                        val isCurFree = p.modelId in freePool || CustomApiProviderService.isLikelyFreeModel(p.modelId, p.baseUrl)
+                                        if (isCurFree) {
+                                            Text("• GRATUIT", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.tertiary)
+                                        }
+                                        Text("• ${p.lastTestStatus}", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                                     }
-                                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                    Row(
+                                        modifier = Modifier.horizontalScroll(rememberScrollState()),
+                                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                    ) {
                                         OutlinedButton(onClick = { onTestCustomProvider(p) }) {
                                             Text("Test")
                                         }
                                         OutlinedButton(onClick = { onDiscoverProviderModels(p) }) {
-                                            Text("Models")
+                                            Text("Découvrir")
+                                        }
+                                        if (freePool.isNotEmpty()) {
+                                            OutlinedButton(onClick = { onSelectBestFreeModel(p) }) {
+                                                Text("Gratuit (${freePool.size})")
+                                            }
+                                        }
+                                        TextButton(onClick = {
+                                            editingProvider = p
+                                            selectedTemplateForDialog = null
+                                            showAddProviderDialog = true
+                                        }) {
+                                            Text("Modifier")
                                         }
                                         TextButton(onClick = { onDeleteCustomProvider(p.id) }) {
-                                            Text("Delete", color = MaterialTheme.colorScheme.error)
+                                            Text("Suppr", color = MaterialTheme.colorScheme.error)
                                         }
                                     }
                                     if (p.discoveredModels.isNotEmpty()) {
+                                        Text(
+                                            text = if (freeModelsOnlyFilter) {
+                                                if (freePool.isNotEmpty()) "Modèles gratuits détectés (${freePool.size}/${p.discoveredModels.size}) :"
+                                                else "Aucun modèle marqué gratuit trouvé (${p.discoveredModels.size} au total — désactivez le filtre pour tout voir)"
+                                            } else {
+                                                "Tous les modèles découverts (${p.discoveredModels.size}) :"
+                                            },
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        )
                                         Row(
                                             modifier = Modifier.horizontalScroll(rememberScrollState()),
                                             horizontalArrangement = Arrangement.spacedBy(6.dp),
                                         ) {
-                                            p.discoveredModels.take(10).forEach { modelId ->
+                                            modelsToShow.take(20).forEach { modelId ->
+                                                val isFree = modelId in freePool || CustomApiProviderService.isLikelyFreeModel(modelId, p.baseUrl)
                                                 FilterChip(
                                                     selected = p.modelId == modelId,
                                                     onClick = { onSaveCustomProvider(p.copy(modelId = modelId), null) },
-                                                    label = { Text(modelId, maxLines = 1) },
+                                                    label = { Text(if (isFree) "FREE • $modelId" else modelId, maxLines = 1) },
                                                 )
                                             }
                                         }
@@ -680,10 +788,18 @@ fun LocalAiSettingsScreen(
 
     if (showAddProviderDialog) {
         AddCustomProviderDialog(
-            onDismiss = { showAddProviderDialog = false },
+            existingProvider = editingProvider,
+            initialTemplate = selectedTemplateForDialog,
+            onDismiss = {
+                showAddProviderDialog = false
+                editingProvider = null
+                selectedTemplateForDialog = null
+            },
             onSave = { provider, apiKey ->
                 onSaveCustomProvider(provider, apiKey)
                 showAddProviderDialog = false
+                editingProvider = null
+                selectedTemplateForDialog = null
             },
         )
     }
@@ -691,43 +807,88 @@ fun LocalAiSettingsScreen(
 
 @Composable
 private fun AddCustomProviderDialog(
+    existingProvider: CustomAiProvider? = null,
+    initialTemplate: FreeProviderTemplate? = null,
     onDismiss: () -> Unit,
     onSave: (CustomAiProvider, String?) -> Unit,
 ) {
-    var name by remember { mutableStateOf("OpenRouter") }
-    var baseUrl by remember { mutableStateOf("https://openrouter.ai/api") }
-    var endpoint by remember { mutableStateOf("/v1/chat/completions") }
-    var modelId by remember { mutableStateOf("meta-llama/llama-3.1-8b-instruct") }
-    var apiKey by remember { mutableStateOf("") }
-    var timeoutSec by remember { mutableIntStateOf(30) }
-    var temperature by remember { mutableFloatStateOf(0.7f) }
-    var priority by remember { mutableIntStateOf(1) }
-    var isFallback by remember { mutableStateOf(false) }
+    var name by remember(existingProvider, initialTemplate) {
+        mutableStateOf(existingProvider?.name ?: initialTemplate?.name ?: "OpenRouter (Free Models)")
+    }
+    var baseUrl by remember(existingProvider, initialTemplate) {
+        mutableStateOf(existingProvider?.baseUrl ?: initialTemplate?.baseUrl ?: "https://openrouter.ai/api")
+    }
+    var endpoint by remember(existingProvider, initialTemplate) {
+        mutableStateOf(existingProvider?.endpoint ?: initialTemplate?.endpoint ?: "/v1/chat/completions")
+    }
+    var modelId by remember(existingProvider, initialTemplate) {
+        mutableStateOf(existingProvider?.modelId ?: initialTemplate?.defaultFreeModel ?: "meta-llama/llama-3.3-70b-instruct:free")
+    }
+    var apiKey by remember(existingProvider) { mutableStateOf("") }
+    var timeoutSec by remember(existingProvider) { mutableIntStateOf(existingProvider?.timeoutSec ?: 30) }
+    var temperature by remember(existingProvider) { mutableFloatStateOf(existingProvider?.temperature ?: 0.7f) }
+    var priority by remember(existingProvider) { mutableIntStateOf(existingProvider?.priority ?: 1) }
+    var isFallback by remember(existingProvider) { mutableStateOf(existingProvider?.isFallback ?: false) }
 
     AlertDialog(
         onDismissRequest = onDismiss,
-        title = { Text("Add OpenAI-Compatible Provider") },
+        title = { Text(if (existingProvider != null) "Modifier Fournisseur API" else "Ajouter API OpenAI-Compatible") },
         text = {
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                OutlinedTextField(value = name, onValueChange = { name = it }, label = { Text("Provider Name") }, singleLine = true)
-                OutlinedTextField(value = baseUrl, onValueChange = { baseUrl = it }, label = { Text("Base URL (HTTPS, or HTTP for LAN)") }, singleLine = true)
-                OutlinedTextField(value = endpoint, onValueChange = { endpoint = it }, label = { Text("Endpoint") }, singleLine = true)
-                OutlinedTextField(value = modelId, onValueChange = { modelId = it }, label = { Text("Model ID") }, singleLine = true)
+                if (existingProvider == null) {
+                    Row(
+                        modifier = Modifier.horizontalScroll(rememberScrollState()),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    ) {
+                        CustomApiProviderService.freeProviderTemplates.forEach { tpl ->
+                            FilterChip(
+                                selected = baseUrl == tpl.baseUrl,
+                                onClick = {
+                                    name = tpl.name
+                                    baseUrl = tpl.baseUrl
+                                    endpoint = tpl.endpoint
+                                    modelId = tpl.defaultFreeModel
+                                },
+                                label = { Text(tpl.name.substringBefore(" ("), maxLines = 1) },
+                            )
+                        }
+                    }
+                }
+                OutlinedTextField(value = name, onValueChange = { name = it }, label = { Text("Nom du fournisseur") }, singleLine = true)
+                OutlinedTextField(value = baseUrl, onValueChange = { baseUrl = it }, label = { Text("Base URL (HTTPS ou HTTP LAN)") }, singleLine = true)
+                OutlinedTextField(value = endpoint, onValueChange = { endpoint = it }, label = { Text("Endpoint (/v1/chat/completions)") }, singleLine = true)
+                OutlinedTextField(value = modelId, onValueChange = { modelId = it }, label = { Text("Model ID (:free / local / etc.)") }, singleLine = true)
                 OutlinedTextField(
                     value = apiKey,
                     onValueChange = { apiKey = it },
-                    label = { Text("API Key (Keystore encrypted)") },
+                    label = {
+                        Text(
+                            if (existingProvider?.hasApiKeyStored == true) "Nouvelle clé API (laisser vide = garder)"
+                            else "Clé API (optionnelle en LAN, chiffrée Keystore)"
+                        )
+                    },
                     visualTransformation = PasswordVisualTransformation(),
                     singleLine = true,
                 )
-                Text("Priority: $priority • Timeout: ${timeoutSec}s • Temp: ${"%.1f".format(temperature)}", style = MaterialTheme.typography.labelSmall)
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Text("Priorité chaîne: P$priority", style = MaterialTheme.typography.labelMedium)
+                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        OutlinedButton(onClick = { if (priority > 1) priority-- }) { Text("-") }
+                        OutlinedButton(onClick = { if (priority < 5) priority++ }) { Text("+") }
+                    }
+                }
+                Text("Timeout: ${timeoutSec}s • Temp: ${"%.1f".format(temperature)}", style = MaterialTheme.typography.labelSmall)
                 Slider(value = temperature, onValueChange = { temperature = it }, valueRange = 0f..1.5f)
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.SpaceBetween,
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
-                    Text("Fallback Provider")
+                    Text("Utiliser en Fallback (secours)")
                     Switch(checked = isFallback, onCheckedChange = { isFallback = it })
                 }
             }
@@ -735,19 +896,26 @@ private fun AddCustomProviderDialog(
         confirmButton = {
             TextButton(onClick = {
                 if (name.isNotBlank() && baseUrl.isNotBlank() && modelId.isNotBlank()) {
+                    val base = existingProvider
                     onSave(
                         CustomAiProvider(
-                            id = "prov_${UUID.randomUUID().toString().take(8)}",
+                            id = base?.id ?: "prov_${UUID.randomUUID().toString().take(8)}",
                             name = name.trim(),
                             baseUrl = baseUrl.trim(),
                             endpoint = endpoint.trim().ifBlank { "/v1/chat/completions" },
                             modelId = modelId.trim(),
                             timeoutSec = timeoutSec,
                             temperature = temperature,
-                            enabled = true,
+                            maxTokens = base?.maxTokens ?: 1024,
+                            enabled = base?.enabled ?: true,
                             priority = priority,
                             isFallback = isFallback,
-                            hasApiKeyStored = apiKey.isNotBlank(),
+                            hasApiKeyStored = (base?.hasApiKeyStored == true) || apiKey.isNotBlank(),
+                            lastTestStatus = base?.lastTestStatus ?: "Untested",
+                            lastLatencyMs = base?.lastLatencyMs ?: 0L,
+                            lastError = base?.lastError,
+                            discoveredModels = base?.discoveredModels ?: emptyList(),
+                            freeModels = base?.freeModels ?: emptyList(),
                         ),
                         apiKey.ifBlank { null },
                     )

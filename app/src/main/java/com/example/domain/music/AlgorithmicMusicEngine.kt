@@ -17,6 +17,7 @@ import com.example.domain.model.SynthPreset
 import com.example.domain.model.TrackModel
 import com.example.domain.model.TrackType
 import java.util.UUID
+import kotlin.math.roundToInt
 import kotlin.random.Random
 
 /**
@@ -128,11 +129,11 @@ object AlgorithmicMusicEngine {
         val arrangement = if ("ARRANGEMENT" in lockedElements && existingProject != null) {
             existingProject.arrangement
         } else {
-            buildArrangement(plan.arrangementOrder)
+            buildArrangement(plan.arrangementOrder, targetDurationSec = plan.targetDurationSec, bpm = bpm)
         }
 
         val mix = MixSettings(
-            stereoWidth = (0.55f + randNorm * 0.25f).coerceIn(0.3f, 0.95f),
+            stereoWidth = plan.stereoWidth.coerceIn(0.3f, 0.95f),
             lowCutHz = if (plan.genre.contains("House", true) || plan.genre.contains("Techno", true)) 30f else 25f,
             reverbMix = plan.mixReverb.coerceIn(0.05f, 0.75f),
             delayFeedback = (0.22f + randNorm * 0.22f).coerceIn(0.1f, 0.65f),
@@ -143,13 +144,23 @@ object AlgorithmicMusicEngine {
         val mastering = MasteringSettings(
             targetLufs = plan.masteringTargetLufs.coerceIn(-18f, -7f),
             limiterCeilingDb = -0.3f,
-            warmSaturation = if (plan.genre.contains("Lo-Fi", true)) 0.34f else 0.18f,
-            compressorRatio = if (plan.genre.contains("Ambient", true)) 1.8f else 2.6f,
-            presetName = when {
-                plan.genre.contains("Ambient", true) -> "Wide Cinema"
-                plan.genre.contains("Lo-Fi", true) -> "Warm Tape"
-                plan.genre.contains("Techno", true) -> "Peak Punch"
-                else -> "Club Transparent"
+            warmSaturation = when {
+                plan.masteringPreset.contains("Warm", true) || plan.genre.contains("Lo-Fi", true) -> 0.34f
+                plan.masteringPreset.contains("Punch", true) -> 0.22f
+                else -> 0.18f
+            },
+            compressorRatio = when {
+                plan.masteringPreset.contains("Punch", true) -> 3.1f
+                plan.genre.contains("Ambient", true) -> 1.8f
+                else -> 2.6f
+            },
+            presetName = plan.masteringPreset.ifBlank {
+                when {
+                    plan.genre.contains("Ambient", true) -> "Wide Cinema"
+                    plan.genre.contains("Lo-Fi", true) -> "Warm Tape"
+                    plan.genre.contains("Techno", true) -> "Peak Punch"
+                    else -> "Club Transparent"
+                }
             },
         )
 
@@ -198,19 +209,17 @@ object AlgorithmicMusicEngine {
         rng: Random,
         randomness: Float,
     ): TrackModel {
-        val preset = presetFor(type, rng)
-        val noteBase = plan.instrumentNotes[type.name]
-        val packName = noteBase ?: when (type) {
-            TrackType.DRUMS -> "Organic House Kit v1"
-            TrackType.PERCUSSIONS -> "Shaker & Wood Perc"
-            TrackType.SUB_BASS -> "Warm Sine Sub"
-            TrackType.MAIN_BASS -> "Analog Mono Bass"
-            TrackType.CHORDS -> "Tape Electric Keys"
-            TrackType.MAIN_MELODY -> "Studio Analog Lead"
-            TrackType.ARPEGGIATOR -> "Modular Pulse Arp"
-            TrackType.ATMOSPHERIC_PADS -> "Horizon Pad DSP"
-            TrackType.FX -> "Analog Air Sweep"
+        val requestedPresetId = plan.presetAssignments[type.name]
+        val preset = if (!requestedPresetId.isNullOrBlank()) {
+            (SynthPresetLibrary.allPresets + factoryPresets).firstOrNull {
+                it.id.equals(requestedPresetId, ignoreCase = true) ||
+                    it.name.equals(requestedPresetId, ignoreCase = true)
+            } ?: presetFor(type, rng)
+        } else {
+            presetFor(type, rng)
         }
+        val noteBase = plan.instrumentNotes[type.name]
+        val packName = noteBase ?: preset.name
 
         val volume = when (type) {
             TrackType.DRUMS -> 0.88f
@@ -459,10 +468,41 @@ object AlgorithmicMusicEngine {
         return c1.map { NoteEvent((it + 12).coerceIn(54, 84), 0, 16, 0.44f) }
     }
 
-    fun buildArrangement(order: List<String>): List<ArrangementSection> {
+    fun buildArrangement(
+        order: List<String>,
+        targetDurationSec: Int = 0,
+        bpm: Int = 124,
+    ): List<ArrangementSection> {
         val parsed = order.mapNotNull { raw ->
             runCatching { SectionType.valueOf(raw.trim().uppercase().replace(" ", "_").replace("-", "_")) }.getOrNull()
         }.ifEmpty { SectionType.entries }
+
+        val baseBarsList = parsed.map { it.defaultBars }
+        val baseTotalBars = baseBarsList.sum().coerceAtLeast(1)
+        val scaledBars = if (targetDurationSec > 0) {
+            val safeBpm = bpm.coerceIn(MusicProject.MIN_BPM, MusicProject.MAX_BPM)
+            val targetTotalBars = ((targetDurationSec * safeBpm) / 240.0).roundToInt().coerceIn(8, 240)
+            val ratio = targetTotalBars.toDouble() / baseTotalBars.toDouble()
+            val rawScaled = baseBarsList.map { b -> (b * ratio).roundToInt().coerceAtLeast(2) }.toMutableList()
+            var diff = targetTotalBars - rawScaled.sum()
+            var cursor = 0
+            while (diff != 0 && rawScaled.isNotEmpty()) {
+                val i = cursor % rawScaled.size
+                if (diff > 0) {
+                    rawScaled[i] += 1
+                    diff--
+                } else if (rawScaled[i] > 2) {
+                    rawScaled[i] -= 1
+                    diff++
+                } else if (rawScaled.all { it <= 2 }) {
+                    break
+                }
+                cursor++
+            }
+            rawScaled
+        } else {
+            baseBarsList
+        }
 
         return parsed.mapIndexed { idx, type ->
             val tracks = when (type) {
@@ -479,7 +519,7 @@ object AlgorithmicMusicEngine {
                 id = "sec_${idx}_${type.name.lowercase()}",
                 type = type,
                 label = type.label,
-                bars = type.defaultBars,
+                bars = scaledBars[idx],
                 energy = type.defaultEnergy,
                 activeTracks = tracks,
                 filterSweep = type == SectionType.BUILD_UP || type == SectionType.BREAKDOWN || type == SectionType.OUTRO,
@@ -646,6 +686,67 @@ object AlgorithmicMusicEngine {
                     versionNumber = project.versionNumber + 1,
                 )
             }
+            "MASTER_CLUB" -> project.copy(
+                mix = project.mix.copy(
+                    sidechainAmount = (project.mix.sidechainAmount + 0.12f).coerceIn(0.45f, 0.85f),
+                    stereoWidth = 0.76f,
+                ),
+                mastering = project.mastering.copy(
+                    targetLufs = -9.5f,
+                    warmSaturation = 0.22f,
+                    compressorRatio = 3.2f,
+                    presetName = "Peak Punch",
+                ),
+                versionNumber = project.versionNumber + 1,
+            )
+            "MASTER_WARM" -> project.copy(
+                mix = project.mix.copy(
+                    chorusDepth = (project.mix.chorusDepth + 0.1f).coerceAtMost(0.45f),
+                    stereoWidth = 0.64f,
+                ),
+                mastering = project.mastering.copy(
+                    targetLufs = -12.5f,
+                    warmSaturation = 0.36f,
+                    compressorRatio = 2.4f,
+                    presetName = "Warm Tape",
+                ),
+                versionNumber = project.versionNumber + 1,
+            )
+            "MASTER_STREAMING" -> project.copy(
+                mix = project.mix.copy(stereoWidth = 0.72f),
+                mastering = project.mastering.copy(
+                    targetLufs = -13.5f,
+                    warmSaturation = 0.15f,
+                    compressorRatio = 2.1f,
+                    presetName = "Streaming Balanced",
+                ),
+                versionNumber = project.versionNumber + 1,
+            )
+            "ADAPT_DURATION_60", "ADAPT_DURATION_120", "ADAPT_DURATION_180" -> {
+                val secTarget = when (directive) {
+                    "ADAPT_DURATION_60" -> 60
+                    "ADAPT_DURATION_180" -> 180
+                    else -> 120
+                }
+                val order = project.arrangement.map { it.type.name }
+                project.copy(
+                    arrangement = buildArrangement(order, targetDurationSec = secTarget, bpm = project.bpm),
+                    versionNumber = project.versionNumber + 1,
+                )
+            }
+            "INCREASE_ENERGY" -> project.copy(
+                tracks = project.tracks.map { t ->
+                    if (t.locked) t
+                    else when (t.type) {
+                        TrackType.DRUMS -> t.copy(volume = (t.volume + 0.06f).coerceAtMost(0.98f))
+                        TrackType.ARPEGGIATOR -> t.copy(muted = false, volume = (t.volume + 0.12f).coerceAtLeast(0.55f))
+                        TrackType.MAIN_BASS -> t.copy(notes = generateMainBassNotes(project.chords, project.rootKey, project.scale, 0.84f, rng, 0.4f))
+                        else -> t
+                    }
+                },
+                mastering = project.mastering.copy(targetLufs = -9.8f, presetName = "Peak Punch"),
+                versionNumber = project.versionNumber + 1,
+            )
             else -> project.copy(versionNumber = project.versionNumber + 1)
         }
         return updated.copy(script = generateMusicScript(updated), updatedAtMs = System.currentTimeMillis())
@@ -656,7 +757,7 @@ object AlgorithmicMusicEngine {
         sb.appendLine("# MELODY LAB STUDIO — AI MUSIC SCRIPT v${project.schemaVersion}")
         sb.appendLine("TRACK \"${project.title}\"")
         sb.appendLine("GENRE \"${project.genre}\"")
-        sb.appendLine("TEMPO ${project.bpm} BPM")
+        sb.appendLine("TEMPO ${project.bpm} BPM • DURATION ~${project.durationSeconds}s (${project.totalBars} bars)")
         sb.appendLine("KEY \"${project.rootKey.displayName} ${project.scale.displayName}\"")
         sb.appendLine("SWING ${(project.swing * 100).toInt()}%")
         sb.appendLine("SEED ${project.randomSeed}")
@@ -678,7 +779,7 @@ object AlgorithmicMusicEngine {
             sb.appendLine("  - ${t.name} | ${t.preset.name} (${t.preset.waveform.label}) | vol=${(t.volume * 100).toInt()}% | $state")
         }
         sb.appendLine()
-        sb.appendLine("MIX: sidechain=${(project.mix.sidechainAmount * 100).toInt()}%, reverb=${(project.mix.reverbMix * 100).toInt()}%, lowCut=${project.mix.lowCutHz.toInt()}Hz")
+        sb.appendLine("MIX: sidechain=${(project.mix.sidechainAmount * 100).toInt()}%, reverb=${(project.mix.reverbMix * 100).toInt()}%, width=${(project.mix.stereoWidth * 100).toInt()}%, lowCut=${project.mix.lowCutHz.toInt()}Hz")
         sb.appendLine("MASTER: ${project.mastering.presetName}, target=${project.mastering.targetLufs} LUFS, ceiling=${project.mastering.limiterCeilingDb} dB")
         return sb.toString()
     }

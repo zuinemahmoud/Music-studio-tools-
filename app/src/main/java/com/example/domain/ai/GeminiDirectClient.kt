@@ -63,9 +63,11 @@ class GeminiDirectClient(
                     )
                 }
                 val models = parseDiscoveredGeminiModels(raw)
+                val freeIds = models.filter { CustomApiProviderService.isLikelyFreeModel(it, "https://generativelanguage.googleapis.com") }
                 CustomApiProviderService.ModelDiscoveryResult(
                     ok = models.isNotEmpty(),
                     models = models,
+                    freeModels = freeIds,
                     endpointUsed = "generativelanguage.googleapis.com/v1beta/models",
                     latencyMs = elapsed,
                     errorMessage = if (models.isEmpty()) "No generateContent Gemini models returned." else null,

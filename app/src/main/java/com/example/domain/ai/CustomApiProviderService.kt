@@ -1,8 +1,11 @@
 package com.example.domain.ai
 
 import com.example.domain.model.CustomAiProvider
+import com.example.domain.model.DiscoveredModelInfo
+import com.example.domain.model.FreeProviderTemplate
 import com.squareup.moshi.JsonClass
 import com.squareup.moshi.Moshi
+import com.squareup.moshi.Types
 import com.squareup.moshi.kotlin.reflect.KotlinJsonAdapterFactory
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
@@ -49,9 +52,9 @@ data class ProviderCallResult(
 
 /**
  * OpenAI-compatible HTTP client supporting custom providers (baseUrl, endpoint, modelId),
- * structured MusicProjectPlan connection testing, format-mismatch protection, TLS-by-default
- * enforcement (HTTP allowed only for explicit LAN/loopback addresses), bounded 256 KB reads,
- * and automatic priority-based failover.
+ * structured MusicProjectPlan connection testing, automatic model discovery with free-model
+ * detection/filtering (OpenRouter pricing/":free", Groq, HuggingFace, Ollama LAN, Gemini),
+ * TLS-by-default enforcement, bounded reads, and automatic priority-based failover.
  *
  * Uses pure-Kotlin Moshi serialization (works identically on Android & JVM unit tests).
  * API keys are resolved via a lambda from [com.example.domain.security.KeystoreSecretVault]
@@ -64,6 +67,9 @@ class CustomApiProviderService(
     private val jsonMedia = "application/json; charset=utf-8".toMediaType()
     private val requestAdapter = moshi.adapter(ChatCompletionRequestDto::class.java)
     private val responseAdapter = moshi.adapter(ChatCompletionResponseDto::class.java)
+    private val mapAdapter = moshi.adapter<Map<String, Any?>>(
+        Types.newParameterizedType(Map::class.java, String::class.java, Any::class.java)
+    )
 
     suspend fun testConnection(
         provider: CustomAiProvider,
@@ -71,7 +77,7 @@ class CustomApiProviderService(
         validator: PlanSchemaValidator = PlanSchemaValidator(),
     ): ProviderCallResult {
         val systemPrompt = "You are a JSON API health check for Melody Lab Studio. Return ONLY valid raw JSON matching MusicProjectPlan, no markdown."
-        val userPrompt = """Return strictly one JSON object: {"schemaVersion":1,"title":"Health Check","genre":"Deep House","bpm":124,"key":"F#","scale":"MINOR","swing":0.14,"mood":"Hypnotic","chordProgression":["F#m7","Dmaj7","Bm7","C#m7"],"activeTracks":["DRUMS","MAIN_BASS","CHORDS","MAIN_MELODY"],"drumPatternKick":[0,4,8,12],"drumPatternSnare":[4,12],"drumPatternHiHat":[2,6,10,14],"drumPatternPerc":[3,11],"arrangementOrder":["INTRO","GROOVE","DROP","OUTRO"],"allowedCommands":["SET_TEMPO","SET_KEY_SCALE","UPDATE_CHORDS"]}"""
+        val userPrompt = """Return strictly one JSON object: {"schemaVersion":2,"title":"Health Check","genre":"Deep House","bpm":124,"key":"F#","scale":"MINOR","swing":0.14,"mood":"Hypnotic","chordProgression":["F#m7","Dmaj7","Bm7","C#m7"],"activeTracks":["DRUMS","MAIN_BASS","CHORDS","MAIN_MELODY"],"drumPatternKick":[0,4,8,12],"drumPatternSnare":[4,12],"drumPatternHiHat":[2,6,10,14],"drumPatternPerc":[3,11],"arrangementOrder":["INTRO","GROOVE_INTRO","DROP","OUTRO"],"allowedCommands":["SET_TEMPO","SET_KEY_SCALE","UPDATE_CHORDS"]}"""
         val res = sendChatCompletion(
             provider = provider,
             apiKey = apiKey,
@@ -98,48 +104,59 @@ class CustomApiProviderService(
         keyLookup: (String) -> String?,
         brief: String,
         memorySummary: String,
+        studioCatalogContext: String = "",
     ): ProviderCallResult {
         val systemPrompt = """
-            You are the AI Music Director planner for Melody Lab Studio.
+            You are the AI Music Director & Score Script Composer for Melody Lab Studio.
+            You do NOT generate raw audio files — you generate precise musical metrics, harmony, drum grids, preset/sample assignments, arrangement, mastering targets, and Studio quick-action ideas.
             Output ONLY raw valid JSON (no markdown fences, no commentary) matching MusicProjectPlan:
-            schemaVersion (1), title, genre, bpm (60..200), key (C,C#,D,D#,E,F,F#,G,G#,A,A#,B),
-            scale (MINOR/MAJOR/DORIAN/PHRYGIAN), swing (0..0.35), mood,
-            chordProgression (array of 2-8 chords), activeTracks (array of TrackType names like DRUMS,MAIN_BASS,CHORDS,MAIN_MELODY,ARPEGGIATOR),
+            schemaVersion (2), title, genre, bpm (60..200), key (C,C#,D,D#,E,F,F#,G,G#,A,A#,B),
+            scale (MINOR/MAJOR/DORIAN/PHRYGIAN/LYDIAN/MIXOLYDIAN/HARMONIC_MINOR/MELODIC_MINOR/PENTATONIC_MINOR/BLUES),
+            swing (0..0.35), mood, targetDurationSec (30..300),
+            chordProgression (array of 2-8 chords), activeTracks (array of TrackType names like DRUMS,PERCUSSIONS,SUB_BASS,MAIN_BASS,CHORDS,MAIN_MELODY,ARPEGGIATOR,ATMOSPHERIC_PADS,FX),
             drumPatternKick (step indices 0..15), drumPatternSnare (0..15), drumPatternHiHat (0..15), drumPatternPerc (0..15),
-            arrangementOrder (array like INTRO,BUILD_UP,GROOVE,BREAKDOWN,DROP,OUTRO),
-            mixSidechain (0..0.9), mixReverb (0..0.8), masteringTargetLufs (-18..-6),
-            allowedCommands (subset of SET_TEMPO,SET_KEY_SCALE,UPDATE_CHORDS,REPLACE_TRACK_NOTES,REPLACE_DRUM_PATTERN,APPLY_SYNTH_PRESET,SET_ARRANGEMENT,APPLY_MIX,APPLY_MASTERING).
+            bassDensity (0.2..1.0), melodyDensity (0.2..1.0), arpEnabled (bool),
+            presetAssignments (optional map of TrackType->presetId from available presets),
+            instrumentNotes (map of TrackType->sound/sample note),
+            arrangementOrder (array like INTRO,GROOVE_INTRO,MAIN,BUILD_UP,DROP,BREAKDOWN,SECOND_DROP,OUTRO),
+            mixSidechain (0..0.9), mixReverb (0..0.75), stereoWidth (0.3..0.95),
+            masteringTargetLufs (-18..-7), masteringPreset (string),
+            creativeRationale (string), suggestedQuickActions (array of short actionable tips/ideas),
+            allowedCommands (subset of SET_TEMPO,SET_KEY_SCALE,UPDATE_CHORDS,REPLACE_TRACK_NOTES,REPLACE_DRUM_PATTERN,APPLY_SYNTH_PRESET,SET_ARRANGEMENT,APPLY_MIX,APPLY_MASTERING,GENERATE_SCRIPT,SAVE_SNAPSHOT).
             User preferences: $memorySummary
+            $studioCatalogContext
         """.trimIndent()
         return sendWithFailover(
             providers = providers,
             keyLookup = keyLookup,
             systemPrompt = systemPrompt,
             userPrompt = brief,
-            maxTokens = 768,
+            maxTokens = 1024,
         )
     }
 
     data class ModelDiscoveryResult(
         val ok: Boolean,
         val models: List<String> = emptyList(),
+        val freeModels: List<String> = emptyList(),
+        val modelDetails: List<DiscoveredModelInfo> = emptyList(),
         val endpointUsed: String = "",
         val latencyMs: Long = 0L,
         val errorMessage: String? = null,
     )
 
     /**
-     * Automatically queries `/v1/models` and `/models` (OpenAI, Ollama, Gemini formats)
-     * with strict TLS-by-default/LAN-only guard and 256 KB read cap.
-     * Manual model ID entry remains supported when a provider does not expose a catalog.
+     * Automatically queries `/v1/models`, `/models`, and `/api/tags` (OpenAI, OpenRouter, Groq,
+     * Ollama, HuggingFace, Gemini formats) with strict TLS-by-default/LAN-only guard and bounded reads,
+     * flagging free/zero-cost models so users without paid plans can filter immediately.
      */
     suspend fun discoverModels(
         provider: CustomAiProvider,
         apiKey: String?,
     ): ModelDiscoveryResult = withContext(Dispatchers.IO) {
         val base = provider.baseUrl.trim().trimEnd('/')
-        val candidates = listOf(
-            "$base/v1/models",
+        val candidates = listOfNotNull(
+            if (base.endsWith("/v1")) "$base/models" else "$base/v1/models",
             "$base/models",
             "$base/api/tags", // Ollama native fallback
         ).distinct()
@@ -170,16 +187,22 @@ class CustomApiProviderService(
                         errors.add("$url -> HTTP ${resp.code}")
                         return@use
                     }
-                    val raw = readBoundedUtf8(resp, MAX_RESPONSE_BYTES)
+                    val raw = readBoundedUtf8(resp, MAX_CATALOG_BYTES)
                     if (raw == null) {
                         errors.add("$url -> response exceeded safety cap")
                         return@use
                     }
-                    val parsed = parseDiscoveredModels(raw)
-                    if (parsed.isNotEmpty()) {
+                    val detailed = parseDiscoveredModelsDetailed(raw, provider.baseUrl)
+                    if (detailed.isNotEmpty()) {
+                        val freeIds = detailed.filter { it.isFree }.map { it.id }
+                        val allIds = (freeIds + detailed.filterNot { it.isFree }.map { it.id })
+                            .distinct()
+                            .take(200)
                         return@withContext ModelDiscoveryResult(
                             ok = true,
-                            models = parsed,
+                            models = allIds,
+                            freeModels = freeIds.distinct(),
+                            modelDetails = detailed,
                             endpointUsed = url,
                             latencyMs = elapsed,
                         )
@@ -197,6 +220,76 @@ class CustomApiProviderService(
         )
     }
 
+    @Suppress("UNCHECKED_CAST")
+    internal fun parseDiscoveredModelsDetailed(rawJson: String, baseUrl: String = ""): List<DiscoveredModelInfo> {
+        val isLocal = isLocalLanUrl(baseUrl)
+        val isKnownFreeHost = baseUrl.contains("groq.com", true) ||
+            baseUrl.contains("huggingface.co", true) ||
+            baseUrl.contains("mistral.ai", true) ||
+            baseUrl.contains("generativelanguage.googleapis.com", true)
+
+        val out = linkedMapOf<String, DiscoveredModelInfo>()
+        val root = runCatching { mapAdapter.fromJson(rawJson) }.getOrNull()
+        val dataList = root?.get("data") as? List<*>
+        dataList?.forEach { entry ->
+            val obj = entry as? Map<*, *> ?: return@forEach
+            val id = (obj["id"] as? String)?.trim().orEmpty()
+            if (id.isBlank() || id.equals("list", true)) return@forEach
+            val name = (obj["name"] as? String)?.trim().orEmpty().ifBlank { id }
+            val pricing = obj["pricing"] as? Map<*, *>
+            val promptPrice = pricing?.get("prompt")?.toString()?.toDoubleOrNull()
+            val completionPrice = pricing?.get("completion")?.toString()?.toDoubleOrNull()
+            val explicitlyFreePrice = promptPrice != null && completionPrice != null &&
+                promptPrice == 0.0 && completionPrice == 0.0
+            val explicitlyPaidPrice = (promptPrice != null && promptPrice > 0.0) ||
+                (completionPrice != null && completionPrice > 0.0)
+            val explicitFreeFlag = (obj["free"] as? Boolean == true) ||
+                (obj["tier"] as? String)?.equals("free", true) == true
+            val isFree = !explicitlyPaidPrice && (
+                isLocal ||
+                    explicitlyFreePrice ||
+                    explicitFreeFlag ||
+                    isLikelyFreeModel(id, baseUrl) ||
+                    (pricing == null && isKnownFreeHost)
+                )
+            val summary = when {
+                isLocal -> "Local 0$"
+                explicitlyFreePrice || id.contains(":free", true) -> "Free (0$)"
+                isFree -> "Free tier"
+                promptPrice != null -> "Paid"
+                else -> ""
+            }
+            out[id] = DiscoveredModelInfo(id = id, name = name, isFree = isFree, priceSummary = summary)
+        }
+
+        val modelsList = root?.get("models") as? List<*>
+        modelsList?.forEach { entry ->
+            val obj = entry as? Map<*, *> ?: return@forEach
+            val rawId = (obj["name"] as? String) ?: (obj["model"] as? String) ?: (obj["id"] as? String)
+            val id = rawId?.removePrefix("models/")?.trim().orEmpty()
+            if (id.isBlank()) return@forEach
+            val isFree = isLocal || isLikelyFreeModel(id, baseUrl) || isKnownFreeHost
+            val summary = if (isLocal) "Local 0$" else if (isFree) "Free tier" else ""
+            out.putIfAbsent(id, DiscoveredModelInfo(id = id, name = id, isFree = isFree, priceSummary = summary))
+        }
+
+        // Fallback regex extraction if response structure differs slightly
+        if (out.isEmpty()) {
+            parseDiscoveredModels(rawJson).forEach { id ->
+                val isFree = isLocal || isLikelyFreeModel(id, baseUrl) || isKnownFreeHost
+                out[id] = DiscoveredModelInfo(
+                    id = id,
+                    name = id,
+                    isFree = isFree,
+                    priceSummary = if (isLocal) "Local 0$" else if (isFree) "Free" else "",
+                )
+            }
+        }
+
+        // Sort free models first so zero-cost models are never hidden past truncation limits
+        return out.values.sortedWith(compareByDescending<DiscoveredModelInfo> { it.isFree }.thenBy { it.id })
+    }
+
     internal fun parseDiscoveredModels(rawJson: String): List<String> {
         val found = linkedSetOf<String>()
         // OpenAI format: {"data":[{"id":"gpt-4o-mini"}, ...]}
@@ -211,7 +304,7 @@ class CustomApiProviderService(
                 if (clean.isNotBlank()) found.add(clean)
             }
         }
-        return found.toList().take(60)
+        return found.toList().take(200)
     }
 
     suspend fun generateTextWithFailover(
@@ -398,7 +491,95 @@ class CustomApiProviderService(
     }
 
     companion object {
-        const val MAX_RESPONSE_BYTES = 262_144 // 256 KB strict cap
+        const val MAX_RESPONSE_BYTES = 262_144 // 256 KB strict cap for chat/plan responses
+        const val MAX_CATALOG_BYTES = 1_572_864 // 1.5 MB bounded cap for /models catalogs (e.g. OpenRouter)
+
+        val freeProviderTemplates: List<FreeProviderTemplate> = listOf(
+            FreeProviderTemplate(
+                id = "tpl_openrouter_free",
+                name = "OpenRouter (Free Models)",
+                baseUrl = "https://openrouter.ai/api",
+                endpoint = "/v1/chat/completions",
+                defaultFreeModel = "meta-llama/llama-3.3-70b-instruct:free",
+                requiresKey = true,
+                freeTierNote = "Gratuit (modèles :free & pricing=0, clé gratuite openrouter.ai)",
+            ),
+            FreeProviderTemplate(
+                id = "tpl_groq_free",
+                name = "Groq (Fast Free Tier)",
+                baseUrl = "https://api.groq.com/openai",
+                endpoint = "/v1/chat/completions",
+                defaultFreeModel = "llama-3.3-70b-versatile",
+                requiresKey = true,
+                freeTierNote = "Tier gratuit très rapide (console.groq.com)",
+            ),
+            FreeProviderTemplate(
+                id = "tpl_mistral_free",
+                name = "Mistral AI (Free Tier)",
+                baseUrl = "https://api.mistral.ai",
+                endpoint = "/v1/chat/completions",
+                defaultFreeModel = "mistral-small-latest",
+                requiresKey = true,
+                freeTierNote = "Plan gratuit Experiment sur console.mistral.ai",
+            ),
+            FreeProviderTemplate(
+                id = "tpl_hf_free",
+                name = "Hugging Face Router",
+                baseUrl = "https://router.huggingface.co",
+                endpoint = "/v1/chat/completions",
+                defaultFreeModel = "meta-llama/Llama-3.2-3B-Instruct",
+                requiresKey = true,
+                freeTierNote = "Crédits gratuits mensuels avec token HuggingFace",
+            ),
+            FreeProviderTemplate(
+                id = "tpl_ollama_lan",
+                name = "Ollama Local LAN (0€)",
+                baseUrl = "http://192.168.1.100:11434",
+                endpoint = "/v1/chat/completions",
+                defaultFreeModel = "llama3.2:3b",
+                requiresKey = false,
+                freeTierNote = "100% gratuit & illimité sur PC/réseau local sans clé",
+            ),
+            FreeProviderTemplate(
+                id = "tpl_lmstudio_lan",
+                name = "LM Studio LAN (0€)",
+                baseUrl = "http://192.168.1.100:1234",
+                endpoint = "/v1/chat/completions",
+                defaultFreeModel = "local-model",
+                requiresKey = false,
+                freeTierNote = "100% gratuit & illimité sur serveur local LAN",
+            ),
+        )
+
+        fun isLikelyFreeModel(modelId: String, baseUrl: String = ""): Boolean {
+            if (isLocalLanUrl(baseUrl)) return true
+            val id = modelId.trim().lowercase()
+            return id.endsWith(":free") ||
+                id.contains(":free") ||
+                id.contains("-free") ||
+                id.contains("(free)") ||
+                id.contains("flash-lite") ||
+                id.contains("gemini-2.0-flash") ||
+                id.contains("gemini-2.5-flash") ||
+                id.startsWith("gemma") ||
+                id == "local-model" ||
+                baseUrl.contains("groq.com", true)
+        }
+
+        fun isLocalLanUrl(url: String): Boolean {
+            val lower = url.trim().lowercase()
+            if (!lower.startsWith("http://")) return false
+            val withoutScheme = lower.removePrefix("http://")
+            val authority = withoutScheme.substringBefore("/").substringBefore("?").substringBefore("#")
+            val host = if (authority.startsWith("[")) authority.substringAfter("[").substringBefore("]") else authority.substringBefore(":")
+            return host == "localhost" ||
+                host == "127.0.0.1" ||
+                host == "::1" ||
+                host.endsWith(".local") ||
+                host.startsWith("10.") ||
+                host.startsWith("192.168.") ||
+                isRfc1918ClassB(host)
+        }
 
         /**
          * Transport security guard:
@@ -418,15 +599,7 @@ class CustomApiProviderService(
                 else authority.substringBefore(":")
             }.getOrDefault("")
 
-            val isLan = host == "localhost" ||
-                host == "127.0.0.1" ||
-                host == "::1" ||
-                host.endsWith(".local") ||
-                host.startsWith("10.") ||
-                host.startsWith("192.168.") ||
-                isRfc1918ClassB(host)
-
-            return if (isLan) {
+            return if (isLocalLanUrl(lower)) {
                 true to null
             } else {
                 false to "Cleartext http:// is blocked for public hosts ($host). Use https:// or a private LAN IP."
