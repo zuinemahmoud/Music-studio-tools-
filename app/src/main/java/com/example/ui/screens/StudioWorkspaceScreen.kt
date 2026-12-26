@@ -38,8 +38,8 @@ import androidx.compose.material.icons.rounded.LockOpen
 import androidx.compose.material.icons.rounded.Share
 import androidx.compose.material.icons.rounded.Star
 import androidx.compose.material.icons.rounded.StarOutline
-import androidx.compose.material.icons.rounded.VolumeOff
-import androidx.compose.material.icons.rounded.VolumeUp
+import androidx.compose.material.icons.automirrored.rounded.VolumeOff
+import androidx.compose.material.icons.automirrored.rounded.VolumeUp
 import androidx.compose.material3.Button
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
@@ -608,7 +608,7 @@ fun StudioWorkspaceScreen(
                                 }
                                 IconButton(onClick = { onToggleTrackMute(trk.id) }) {
                                     Icon(
-                                        if (trk.muted) Icons.Rounded.VolumeOff else Icons.Rounded.VolumeUp,
+                                        if (trk.muted) Icons.AutoMirrored.Rounded.VolumeOff else Icons.AutoMirrored.Rounded.VolumeUp,
                                         contentDescription = if (trk.muted) "Unmute ${trk.name}" else "Mute ${trk.name}",
                                         tint = if (trk.muted) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurface,
                                     )

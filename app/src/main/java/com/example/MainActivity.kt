@@ -21,10 +21,12 @@ import androidx.compose.material.icons.outlined.Home
 import androidx.compose.material.icons.outlined.Palette
 import androidx.compose.material.icons.outlined.Settings
 import androidx.compose.material.icons.rounded.AutoAwesome
+import androidx.compose.material.icons.rounded.Bolt
 import androidx.compose.material.icons.rounded.GraphicEq
 import androidx.compose.material.icons.rounded.Home
 import androidx.compose.material.icons.rounded.Palette
 import androidx.compose.material.icons.rounded.Settings
+import androidx.compose.material3.FloatingActionButton
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.NavigationBar
@@ -40,7 +42,9 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.vector.ImageVector
@@ -56,6 +60,9 @@ import androidx.navigation.compose.rememberNavController
 import com.example.domain.ai.configureAppCheck
 import com.example.domain.model.IntelligenceMode
 import com.example.ui.MainViewModel
+import com.example.ui.components.QuickThemePickerDialog
+import com.example.ui.components.StudioHelpDialog
+import com.example.ui.components.StudioQuickHubDialog
 import com.example.ui.screens.AiDirectorScreen
 import com.example.ui.screens.CreativeStudioScreen
 import com.example.ui.screens.HomeScreen
@@ -134,6 +141,10 @@ private fun MelodyLabRootApp(vm: MainViewModel) {
     val waveform by vm.waveform.collectAsStateWithLifecycle()
 
     val snackbarHostState = remember { SnackbarHostState() }
+    var showQuickHub by remember { mutableStateOf(false) }
+    var showThemePicker by remember { mutableStateOf(false) }
+    var showHelpDialog by remember { mutableStateOf(false) }
+
     LaunchedEffect(uiState.bannerMessage) {
         val msg = uiState.bannerMessage
         if (!msg.isNullOrBlank()) {
@@ -150,11 +161,69 @@ private fun MelodyLabRootApp(vm: MainViewModel) {
         }
     }
 
+    if (showQuickHub) {
+        StudioQuickHubDialog(
+            project = uiState.currentProject,
+            isPlaying = isPlaying,
+            canUndo = uiState.canUndo,
+            canRedo = uiState.canRedo,
+            themeMode = prefs.themeMode,
+            accentPalette = prefs.accentPalette,
+            onDismiss = { showQuickHub = false },
+            onTogglePlay = vm::togglePlayback,
+            onUndo = vm::undo,
+            onRedo = vm::redo,
+            onKeepVersion = { vm.keepCurrentVersion() },
+            onApplyDirective = vm::applyDirective,
+            onGenerateRandom = { vm.generateRandomTrack(null) },
+            onExportMidi = vm::exportMidi,
+            onExportWav = vm::exportWav,
+            onShareScript = vm::shareScriptIntent,
+            onNavigateRoute = { route ->
+                StudioDestination.entries.firstOrNull { it.route == route }?.let(::navigateTo)
+            },
+            onThemeModeChange = vm::setThemeMode,
+            onAccentChange = vm::setAccentPalette,
+            onOpenHelp = { showQuickHub = false; showHelpDialog = true },
+            onResetProject = vm::resetToDefaultProject,
+        )
+    }
+
+    if (showThemePicker) {
+        QuickThemePickerDialog(
+            themeMode = prefs.themeMode,
+            accentPalette = prefs.accentPalette,
+            onThemeModeChange = vm::setThemeMode,
+            onAccentChange = vm::setAccentPalette,
+            onDismiss = { showThemePicker = false },
+        )
+    }
+
+    if (showHelpDialog) {
+        StudioHelpDialog(
+            onDismiss = { showHelpDialog = false },
+            onOpenSettings = { navigateTo(StudioDestination.SETTINGS) },
+        )
+    }
+
     BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
         val useRail = maxWidth >= 600.dp
 
         Scaffold(
             contentWindowInsets = WindowInsets.safeDrawing,
+            floatingActionButton = {
+                FloatingActionButton(
+                    onClick = { showQuickHub = true },
+                    containerColor = MaterialTheme.colorScheme.primaryContainer,
+                    contentColor = MaterialTheme.colorScheme.onPrimaryContainer,
+                    modifier = Modifier.testTag("global_quick_hub_fab"),
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.Bolt,
+                        contentDescription = "Accès rapide & Quick Actions",
+                    )
+                }
+            },
             snackbarHost = {
                 SnackbarHost(snackbarHostState) { data ->
                     Snackbar(
@@ -244,6 +313,10 @@ private fun MelodyLabRootApp(vm: MainViewModel) {
                                 onContinueProject = { navigateTo(StudioDestination.WORKSPACE) },
                                 onOpenProject = vm::openProject,
                                 onOpenLocalAiManager = { navigateTo(StudioDestination.SETTINGS) },
+                                onOpenQuickHub = { showQuickHub = true },
+                                onOpenThemePicker = { showThemePicker = true },
+                                onOpenHelp = { showHelpDialog = true },
+                                onQuickAction = vm::applyDirective,
                             )
                         }
 
@@ -273,6 +346,9 @@ private fun MelodyLabRootApp(vm: MainViewModel) {
                                  onUpdateCriteria = vm::updateCriteriaSpec,
                                  onLaunchFromCriteria = vm::applyCriteriaToCurrentProject,
                                  onOpenManualStudio = { navigateTo(StudioDestination.WORKSPACE) },
+                                 onShareScript = vm::shareScriptIntent,
+                                 onOpenThemePicker = { showThemePicker = true },
+                                 onOpenHelp = { showHelpDialog = true },
                             )
                         }
 

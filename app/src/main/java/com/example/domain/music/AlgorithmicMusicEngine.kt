@@ -118,8 +118,7 @@ object AlgorithmicMusicEngine {
 
         val tracks = TrackType.entries.map { type ->
             val lockedTrack = existingProject?.tracks?.firstOrNull { it.type == type }
-            val isLocked = lockedTrack != null && (lockedTrack.locked || type.name in lockedElements)
-            if (isLocked && lockedTrack != null) {
+            if (lockedTrack != null && (lockedTrack.locked || type.name in lockedElements)) {
                 lockedTrack
             } else {
                 buildTrack(type, plan, rootKey, scale, chords, rng, randNorm)

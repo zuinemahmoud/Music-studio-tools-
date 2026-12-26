@@ -23,14 +23,15 @@ jobs:
       - name: Set up Android SDK & accept licenses
         uses: android-actions/setup-android@v3
         with:
-          packages: 'platform-tools platforms;android-37 build-tools;36.0.0'
+          packages: 'platform-tools'
 
       - name: Ensure Android SDK licenses & API 37 platform are ready
         run: |
           SDK_DIR="${ANDROID_SDK_ROOT:-$ANDROID_HOME}"
           mkdir -p "$SDK_DIR/licenses"
           yes | sdkmanager --licenses >/dev/null 2>&1 || true
-          sdkmanager "platforms;android-37" "build-tools;36.0.0" || true
+          sdkmanager "platforms;android-37" "build-tools;36.0.0" || sdkmanager --install "platforms;android-37" || true
+          ls -la "$SDK_DIR/platforms" "$SDK_DIR/build-tools" || true
 
       - name: Read app version from Gradle
         id: app_version

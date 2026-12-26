@@ -3,6 +3,7 @@ package com.example.ui.theme
 import android.app.Activity
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.ColorScheme
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Shapes
 import androidx.compose.material3.darkColorScheme
@@ -15,16 +16,21 @@ import androidx.compose.ui.unit.dp
 import androidx.core.view.WindowCompat
 
 enum class ThemeMode(val label: String) {
-    SYSTEM("System"),
+    SYSTEM("Auto"),
     DARK("Dark"),
+    AMOLED("AMOLED"),
     LIGHT("Light"),
 }
 
-enum class AccentPalette(val label: String, val previewColor: Color) {
-    CYAN("Cyan", CyanPrimaryDark),
-    AMBER("Amber", AmberPrimaryDark),
-    EMERALD("Emerald", EmeraldPrimaryDark),
-    VIOLET("Violet", VioletPrimaryDark),
+enum class AccentPalette(val label: String, val previewColor: Color, val tagline: String) {
+    CYAN("Cyan", CyanPrimaryDark, "Studio Console"),
+    AMBER("Amber", AmberPrimaryDark, "Analog Tape"),
+    EMERALD("Emerald", EmeraldPrimaryDark, "Modular Synth"),
+    VIOLET("Violet", VioletPrimaryDark, "Cosmic Pad"),
+    ROSE("Rose", RosePrimaryDark, "Synthwave 80s"),
+    COBALT("Cobalt", CobaltPrimaryDark, "Deep House"),
+    CORAL("Coral", CoralPrimaryDark, "Sunset Lo-Fi"),
+    LIME("Lime", LimePrimaryDark, "Acid 303"),
 }
 
 val StudioShapes = Shapes(
@@ -35,210 +41,155 @@ val StudioShapes = Shapes(
     extraLarge = RoundedCornerShape(28.dp),
 )
 
-private fun buildDarkColorScheme(accent: AccentPalette) = when (accent) {
-    AccentPalette.CYAN -> darkColorScheme(
-        primary = CyanPrimaryDark,
-        onPrimary = CyanOnPrimaryDark,
-        primaryContainer = CyanContainerDark,
-        onPrimaryContainer = CyanOnContainerDark,
-        secondary = AmberPrimaryDark,
-        onSecondary = AmberOnPrimaryDark,
-        secondaryContainer = AmberContainerDark,
-        onSecondaryContainer = AmberOnContainerDark,
-        tertiary = EmeraldPrimaryDark,
-        onTertiary = EmeraldOnPrimaryDark,
-        background = ObsidianBg,
-        onBackground = ObsidianOnBg,
-        surface = ObsidianSurface,
-        onSurface = ObsidianOnBg,
-        surfaceVariant = ObsidianSurfaceVariant,
-        onSurfaceVariant = ObsidianOnSurfaceVariant,
-        surfaceContainerLowest = ObsidianBg,
-        surfaceContainerLow = ObsidianSurface,
-        surfaceContainer = ObsidianSurfaceVariant,
-        surfaceContainerHigh = ObsidianSurfaceHigh,
-        surfaceContainerHighest = ObsidianOutline,
-        outline = ObsidianOutline,
-        outlineVariant = ObsidianOutlineVariant,
-        error = StatusErrorDark,
-        onError = Color(0xFF2B0007),
+private data class AccentTokens(
+    val primary: Color,
+    val onPrimary: Color,
+    val primaryContainer: Color,
+    val onPrimaryContainer: Color,
+    val secondary: Color,
+    val onSecondary: Color,
+    val secondaryContainer: Color,
+    val onSecondaryContainer: Color,
+    val tertiary: Color,
+    val onTertiary: Color,
+)
+
+private fun darkAccentTokens(accent: AccentPalette): AccentTokens = when (accent) {
+    AccentPalette.CYAN -> AccentTokens(
+        CyanPrimaryDark, CyanOnPrimaryDark, CyanContainerDark, CyanOnContainerDark,
+        AmberPrimaryDark, AmberOnPrimaryDark, AmberContainerDark, AmberOnContainerDark,
+        EmeraldPrimaryDark, EmeraldOnPrimaryDark,
     )
-    AccentPalette.AMBER -> darkColorScheme(
-        primary = AmberPrimaryDark,
-        onPrimary = AmberOnPrimaryDark,
-        primaryContainer = AmberContainerDark,
-        onPrimaryContainer = AmberOnContainerDark,
-        secondary = CyanPrimaryDark,
-        onSecondary = CyanOnPrimaryDark,
-        secondaryContainer = CyanContainerDark,
-        onSecondaryContainer = CyanOnContainerDark,
-        tertiary = EmeraldPrimaryDark,
-        onTertiary = EmeraldOnPrimaryDark,
-        background = ObsidianBg,
-        onBackground = ObsidianOnBg,
-        surface = ObsidianSurface,
-        onSurface = ObsidianOnBg,
-        surfaceVariant = ObsidianSurfaceVariant,
-        onSurfaceVariant = ObsidianOnSurfaceVariant,
-        surfaceContainerLowest = ObsidianBg,
-        surfaceContainerLow = ObsidianSurface,
-        surfaceContainer = ObsidianSurfaceVariant,
-        surfaceContainerHigh = ObsidianSurfaceHigh,
-        surfaceContainerHighest = ObsidianOutline,
-        outline = ObsidianOutline,
-        outlineVariant = ObsidianOutlineVariant,
-        error = StatusErrorDark,
-        onError = Color(0xFF2B0007),
+    AccentPalette.AMBER -> AccentTokens(
+        AmberPrimaryDark, AmberOnPrimaryDark, AmberContainerDark, AmberOnContainerDark,
+        CyanPrimaryDark, CyanOnPrimaryDark, CyanContainerDark, CyanOnContainerDark,
+        EmeraldPrimaryDark, EmeraldOnPrimaryDark,
     )
-    AccentPalette.EMERALD -> darkColorScheme(
-        primary = EmeraldPrimaryDark,
-        onPrimary = EmeraldOnPrimaryDark,
-        primaryContainer = EmeraldContainerDark,
-        onPrimaryContainer = EmeraldOnContainerDark,
-        secondary = AmberPrimaryDark,
-        onSecondary = AmberOnPrimaryDark,
-        secondaryContainer = AmberContainerDark,
-        onSecondaryContainer = AmberOnContainerDark,
-        tertiary = CyanPrimaryDark,
-        onTertiary = CyanOnPrimaryDark,
-        background = ObsidianBg,
-        onBackground = ObsidianOnBg,
-        surface = ObsidianSurface,
-        onSurface = ObsidianOnBg,
-        surfaceVariant = ObsidianSurfaceVariant,
-        onSurfaceVariant = ObsidianOnSurfaceVariant,
-        surfaceContainerLowest = ObsidianBg,
-        surfaceContainerLow = ObsidianSurface,
-        surfaceContainer = ObsidianSurfaceVariant,
-        surfaceContainerHigh = ObsidianSurfaceHigh,
-        surfaceContainerHighest = ObsidianOutline,
-        outline = ObsidianOutline,
-        outlineVariant = ObsidianOutlineVariant,
-        error = StatusErrorDark,
-        onError = Color(0xFF2B0007),
+    AccentPalette.EMERALD -> AccentTokens(
+        EmeraldPrimaryDark, EmeraldOnPrimaryDark, EmeraldContainerDark, EmeraldOnContainerDark,
+        AmberPrimaryDark, AmberOnPrimaryDark, AmberContainerDark, AmberOnContainerDark,
+        CyanPrimaryDark, CyanOnPrimaryDark,
     )
-    AccentPalette.VIOLET -> darkColorScheme(
-        primary = VioletPrimaryDark,
-        onPrimary = VioletOnPrimaryDark,
-        primaryContainer = VioletContainerDark,
-        onPrimaryContainer = VioletOnContainerDark,
-        secondary = CyanPrimaryDark,
-        onSecondary = CyanOnPrimaryDark,
-        secondaryContainer = CyanContainerDark,
-        onSecondaryContainer = CyanOnContainerDark,
-        tertiary = EmeraldPrimaryDark,
-        onTertiary = EmeraldOnPrimaryDark,
-        background = ObsidianBg,
+    AccentPalette.VIOLET -> AccentTokens(
+        VioletPrimaryDark, VioletOnPrimaryDark, VioletContainerDark, VioletOnContainerDark,
+        CyanPrimaryDark, CyanOnPrimaryDark, CyanContainerDark, CyanOnContainerDark,
+        EmeraldPrimaryDark, EmeraldOnPrimaryDark,
+    )
+    AccentPalette.ROSE -> AccentTokens(
+        RosePrimaryDark, RoseOnPrimaryDark, RoseContainerDark, RoseOnContainerDark,
+        CyanPrimaryDark, CyanOnPrimaryDark, CyanContainerDark, CyanOnContainerDark,
+        AmberPrimaryDark, AmberOnPrimaryDark,
+    )
+    AccentPalette.COBALT -> AccentTokens(
+        CobaltPrimaryDark, CobaltOnPrimaryDark, CobaltContainerDark, CobaltOnContainerDark,
+        AmberPrimaryDark, AmberOnPrimaryDark, AmberContainerDark, AmberOnContainerDark,
+        CyanPrimaryDark, CyanOnPrimaryDark,
+    )
+    AccentPalette.CORAL -> AccentTokens(
+        CoralPrimaryDark, CoralOnPrimaryDark, CoralContainerDark, CoralOnContainerDark,
+        CyanPrimaryDark, CyanOnPrimaryDark, CyanContainerDark, CyanOnContainerDark,
+        EmeraldPrimaryDark, EmeraldOnPrimaryDark,
+    )
+    AccentPalette.LIME -> AccentTokens(
+        LimePrimaryDark, LimeOnPrimaryDark, LimeContainerDark, LimeOnContainerDark,
+        VioletPrimaryDark, VioletOnPrimaryDark, VioletContainerDark, VioletOnContainerDark,
+        CyanPrimaryDark, CyanOnPrimaryDark,
+    )
+}
+
+private fun lightAccentTokens(accent: AccentPalette): AccentTokens = when (accent) {
+    AccentPalette.CYAN -> AccentTokens(
+        CyanPrimaryLight, CyanOnPrimaryLight, CyanContainerLight, CyanOnContainerLight,
+        AmberPrimaryLight, AmberOnPrimaryLight, AmberContainerLight, AmberOnContainerLight,
+        EmeraldPrimaryLight, EmeraldOnPrimaryLight,
+    )
+    AccentPalette.AMBER -> AccentTokens(
+        AmberPrimaryLight, AmberOnPrimaryLight, AmberContainerLight, AmberOnContainerLight,
+        CyanPrimaryLight, CyanOnPrimaryLight, CyanContainerLight, CyanOnContainerLight,
+        EmeraldPrimaryLight, EmeraldOnPrimaryLight,
+    )
+    AccentPalette.EMERALD -> AccentTokens(
+        EmeraldPrimaryLight, EmeraldOnPrimaryLight, EmeraldContainerLight, EmeraldOnContainerLight,
+        AmberPrimaryLight, AmberOnPrimaryLight, AmberContainerLight, AmberOnContainerLight,
+        CyanPrimaryLight, CyanOnPrimaryLight,
+    )
+    AccentPalette.VIOLET -> AccentTokens(
+        VioletPrimaryLight, VioletOnPrimaryLight, VioletContainerLight, VioletOnContainerLight,
+        CyanPrimaryLight, CyanOnPrimaryLight, CyanContainerLight, CyanOnContainerLight,
+        EmeraldPrimaryLight, EmeraldOnPrimaryLight,
+    )
+    AccentPalette.ROSE -> AccentTokens(
+        RosePrimaryLight, RoseOnPrimaryLight, RoseContainerLight, RoseOnContainerLight,
+        CyanPrimaryLight, CyanOnPrimaryLight, CyanContainerLight, CyanOnContainerLight,
+        AmberPrimaryLight, AmberOnPrimaryLight,
+    )
+    AccentPalette.COBALT -> AccentTokens(
+        CobaltPrimaryLight, CobaltOnPrimaryLight, CobaltContainerLight, CobaltOnContainerLight,
+        AmberPrimaryLight, AmberOnPrimaryLight, AmberContainerLight, AmberOnContainerLight,
+        CyanPrimaryLight, CyanOnPrimaryLight,
+    )
+    AccentPalette.CORAL -> AccentTokens(
+        CoralPrimaryLight, CoralOnPrimaryLight, CoralContainerLight, CoralOnContainerLight,
+        CyanPrimaryLight, CyanOnPrimaryLight, CyanContainerLight, CyanOnContainerLight,
+        EmeraldPrimaryLight, EmeraldOnPrimaryLight,
+    )
+    AccentPalette.LIME -> AccentTokens(
+        LimePrimaryLight, LimeOnPrimaryLight, LimeContainerLight, LimeOnContainerLight,
+        VioletPrimaryLight, VioletOnPrimaryLight, VioletContainerLight, VioletOnContainerLight,
+        CyanPrimaryLight, CyanOnPrimaryLight,
+    )
+}
+
+private fun buildDarkColorScheme(accent: AccentPalette, amoled: Boolean): ColorScheme {
+    val t = darkAccentTokens(accent)
+    val bg = if (amoled) AmoledBg else ObsidianBg
+    val surf = if (amoled) AmoledSurface else ObsidianSurface
+    val surfVar = if (amoled) AmoledSurfaceVariant else ObsidianSurfaceVariant
+    val surfHigh = if (amoled) AmoledSurfaceHigh else ObsidianSurfaceHigh
+    val outline = if (amoled) AmoledOutline else ObsidianOutline
+    val outlineVar = if (amoled) AmoledOutlineVariant else ObsidianOutlineVariant
+    return darkColorScheme(
+        primary = t.primary,
+        onPrimary = t.onPrimary,
+        primaryContainer = t.primaryContainer,
+        onPrimaryContainer = t.onPrimaryContainer,
+        secondary = t.secondary,
+        onSecondary = t.onSecondary,
+        secondaryContainer = t.secondaryContainer,
+        onSecondaryContainer = t.onSecondaryContainer,
+        tertiary = t.tertiary,
+        onTertiary = t.onTertiary,
+        background = bg,
         onBackground = ObsidianOnBg,
-        surface = ObsidianSurface,
+        surface = surf,
         onSurface = ObsidianOnBg,
-        surfaceVariant = ObsidianSurfaceVariant,
+        surfaceVariant = surfVar,
         onSurfaceVariant = ObsidianOnSurfaceVariant,
-        surfaceContainerLowest = ObsidianBg,
-        surfaceContainerLow = ObsidianSurface,
-        surfaceContainer = ObsidianSurfaceVariant,
-        surfaceContainerHigh = ObsidianSurfaceHigh,
-        surfaceContainerHighest = ObsidianOutline,
-        outline = ObsidianOutline,
-        outlineVariant = ObsidianOutlineVariant,
+        surfaceContainerLowest = bg,
+        surfaceContainerLow = surf,
+        surfaceContainer = surfVar,
+        surfaceContainerHigh = surfHigh,
+        surfaceContainerHighest = outline,
+        outline = outline,
+        outlineVariant = outlineVar,
         error = StatusErrorDark,
         onError = Color(0xFF2B0007),
     )
 }
 
-private fun buildLightColorScheme(accent: AccentPalette) = when (accent) {
-    AccentPalette.CYAN -> lightColorScheme(
-        primary = CyanPrimaryLight,
-        onPrimary = CyanOnPrimaryLight,
-        primaryContainer = CyanContainerLight,
-        onPrimaryContainer = CyanOnContainerLight,
-        secondary = AmberPrimaryLight,
-        onSecondary = AmberOnPrimaryLight,
-        secondaryContainer = AmberContainerLight,
-        onSecondaryContainer = AmberOnContainerLight,
-        tertiary = EmeraldPrimaryLight,
-        onTertiary = EmeraldOnPrimaryLight,
-        background = PaperBg,
-        onBackground = PaperOnBg,
-        surface = PaperSurface,
-        onSurface = PaperOnBg,
-        surfaceVariant = PaperSurfaceVariant,
-        onSurfaceVariant = PaperOnSurfaceVariant,
-        surfaceContainerLowest = PaperSurface,
-        surfaceContainerLow = PaperBg,
-        surfaceContainer = PaperSurfaceVariant,
-        surfaceContainerHigh = PaperSurfaceHigh,
-        surfaceContainerHighest = PaperOutline,
-        outline = PaperOutline,
-        outlineVariant = PaperOutlineVariant,
-        error = StatusErrorLight,
-        onError = Color.White,
-    )
-    AccentPalette.AMBER -> lightColorScheme(
-        primary = AmberPrimaryLight,
-        onPrimary = AmberOnPrimaryLight,
-        primaryContainer = AmberContainerLight,
-        onPrimaryContainer = AmberOnContainerLight,
-        secondary = CyanPrimaryLight,
-        onSecondary = CyanOnPrimaryLight,
-        secondaryContainer = CyanContainerLight,
-        onSecondaryContainer = CyanOnContainerLight,
-        tertiary = EmeraldPrimaryLight,
-        onTertiary = EmeraldOnPrimaryLight,
-        background = PaperBg,
-        onBackground = PaperOnBg,
-        surface = PaperSurface,
-        onSurface = PaperOnBg,
-        surfaceVariant = PaperSurfaceVariant,
-        onSurfaceVariant = PaperOnSurfaceVariant,
-        surfaceContainerLowest = PaperSurface,
-        surfaceContainerLow = PaperBg,
-        surfaceContainer = PaperSurfaceVariant,
-        surfaceContainerHigh = PaperSurfaceHigh,
-        surfaceContainerHighest = PaperOutline,
-        outline = PaperOutline,
-        outlineVariant = PaperOutlineVariant,
-        error = StatusErrorLight,
-        onError = Color.White,
-    )
-    AccentPalette.EMERALD -> lightColorScheme(
-        primary = EmeraldPrimaryLight,
-        onPrimary = EmeraldOnPrimaryLight,
-        primaryContainer = EmeraldContainerLight,
-        onPrimaryContainer = EmeraldOnContainerLight,
-        secondary = AmberPrimaryLight,
-        onSecondary = AmberOnPrimaryLight,
-        secondaryContainer = AmberContainerLight,
-        onSecondaryContainer = AmberOnContainerLight,
-        tertiary = CyanPrimaryLight,
-        onTertiary = CyanOnPrimaryLight,
-        background = PaperBg,
-        onBackground = PaperOnBg,
-        surface = PaperSurface,
-        onSurface = PaperOnBg,
-        surfaceVariant = PaperSurfaceVariant,
-        onSurfaceVariant = PaperOnSurfaceVariant,
-        surfaceContainerLowest = PaperSurface,
-        surfaceContainerLow = PaperBg,
-        surfaceContainer = PaperSurfaceVariant,
-        surfaceContainerHigh = PaperSurfaceHigh,
-        surfaceContainerHighest = PaperOutline,
-        outline = PaperOutline,
-        outlineVariant = PaperOutlineVariant,
-        error = StatusErrorLight,
-        onError = Color.White,
-    )
-    AccentPalette.VIOLET -> lightColorScheme(
-        primary = VioletPrimaryLight,
-        onPrimary = VioletOnPrimaryLight,
-        primaryContainer = VioletContainerLight,
-        onPrimaryContainer = VioletOnContainerLight,
-        secondary = CyanPrimaryLight,
-        onSecondary = CyanOnPrimaryLight,
-        secondaryContainer = CyanContainerLight,
-        onSecondaryContainer = CyanOnContainerLight,
-        tertiary = EmeraldPrimaryLight,
-        onTertiary = EmeraldOnPrimaryLight,
+private fun buildLightColorScheme(accent: AccentPalette): ColorScheme {
+    val t = lightAccentTokens(accent)
+    return lightColorScheme(
+        primary = t.primary,
+        onPrimary = t.onPrimary,
+        primaryContainer = t.primaryContainer,
+        onPrimaryContainer = t.onPrimaryContainer,
+        secondary = t.secondary,
+        onSecondary = t.onSecondary,
+        secondaryContainer = t.secondaryContainer,
+        onSecondaryContainer = t.onSecondaryContainer,
+        tertiary = t.tertiary,
+        onTertiary = t.onTertiary,
         background = PaperBg,
         onBackground = PaperOnBg,
         surface = PaperSurface,
@@ -265,10 +216,14 @@ fun MelodyLabTheme(
 ) {
     val isDark = when (themeMode) {
         ThemeMode.SYSTEM -> isSystemInDarkTheme()
-        ThemeMode.DARK -> true
+        ThemeMode.DARK, ThemeMode.AMOLED -> true
         ThemeMode.LIGHT -> false
     }
-    val colorScheme = if (isDark) buildDarkColorScheme(accentPalette) else buildLightColorScheme(accentPalette)
+    val colorScheme = if (isDark) {
+        buildDarkColorScheme(accentPalette, amoled = themeMode == ThemeMode.AMOLED)
+    } else {
+        buildLightColorScheme(accentPalette)
+    }
 
     val view = LocalView.current
     if (!view.isInEditMode) {

@@ -406,7 +406,7 @@ class AiMusicDirector(
             BriefParser.parseToPlan(effectiveBrief)
         }
 
-        val safePlan = if (criteriaSpec != null) {
+        val (finalReport, safePlan) = if (criteriaSpec != null) {
             val mergedPresets = rawSafePlan.presetAssignments + criteriaSpec.preferredPresets
             val revalidated = validator.validatePlanObject(
                 rawSafePlan.copy(
@@ -421,9 +421,12 @@ class AiMusicDirector(
                 ),
                 sourceLabel,
             )
-            revalidated.sanitizedPlan ?: rawSafePlan
+            val chosen = revalidated.sanitizedPlan ?: rawSafePlan
+            revalidated.copy(
+                warnings = (report.warnings + revalidated.warnings).distinct(),
+            ) to chosen
         } else {
-            rawSafePlan
+            report to rawSafePlan
         }
 
         val commands = MusicDirectorCommand.compileFromValidatedPlan(safePlan)
@@ -447,7 +450,7 @@ class AiMusicDirector(
 
         return PlanningOutcome(
             project = materialized,
-            validationReport = report,
+            validationReport = finalReport,
             compiledCommands = commands,
             engineStatus = engineStatus,
             sourceLabel = sourceLabel,

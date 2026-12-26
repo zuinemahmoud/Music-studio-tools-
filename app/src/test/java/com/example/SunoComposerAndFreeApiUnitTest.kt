@@ -259,4 +259,58 @@ class SunoComposerAndFreeApiUnitTest {
         assertTrue(catalog.contains("inst_vinyl_rhodes"))
         assertTrue(catalog.contains("Analog Kick 909"))
     }
+
+    @Test
+    fun `studio themes include 8 accent palettes and AMOLED mode and compact mode labels`() {
+        assertEquals(8, com.example.ui.theme.AccentPalette.entries.size)
+        assertTrue(com.example.ui.theme.ThemeMode.entries.contains(com.example.ui.theme.ThemeMode.AMOLED))
+        assertEquals(4, com.example.ui.theme.ThemeMode.entries.size)
+        IntelligenceMode.entries.forEach { mode ->
+            assertTrue("Expected shortLabel for $mode", mode.shortLabel.isNotBlank())
+            assertTrue("shortLabel too long for compact phone: ${mode.shortLabel}", mode.shortLabel.length <= 8)
+        }
+    }
+
+    @Test
+    fun `all curated genre brief templates validate cleanly through zero-trust schema validator`() {
+        val templates = com.example.ui.components.curatedGenreBriefs
+        assertTrue(templates.size >= 8)
+        templates.forEach { tpl ->
+            val plan = BriefParser.parseToPlan(tpl.brief)
+            val json = validator.serializePlan(plan)
+            val report = validator.validateJson(json, "Template:${tpl.label}")
+            assertTrue("Template ${tpl.label} failed validation: ${report.errors}", report.isValid)
+        }
+    }
+
+    @Test
+    fun `orchestrateFromBrief returns revalidated report matching criteriaSpec overrides`() = runBlocking {
+        val criteria = AiCriteriaSpec(
+            genre = "Melodic Techno",
+            mood = "Dark",
+            bpm = 132,
+            rootKey = "A",
+            scale = "MINOR",
+            targetDurationSec = 120,
+            masteringProfile = "Peak Punch",
+            preferredPresets = mapOf("MAIN_BASS" to "inst_303"),
+        )
+        val outcome = director.orchestrateFromBrief(
+            brief = "Track sombre hypnotique",
+            preferredProvider = com.example.data.preferences.PreferredAiProvider.ALGORITHMIC_ONLY,
+            activeLocalModelName = null,
+            memories = emptyList(),
+            criteriaSpec = criteria,
+            seed = 12345L,
+            randomnessPercent = 50,
+            existingProject = null,
+            lockedElements = emptySet(),
+            onActivity = {},
+        )
+        assertTrue(outcome.validationReport.isValid)
+        assertEquals(132, outcome.validationReport.sanitizedPlan?.bpm)
+        assertEquals(120, outcome.validationReport.sanitizedPlan?.targetDurationSec)
+        assertEquals("inst_303", outcome.project.tracks.first { it.type == TrackType.MAIN_BASS }.preset.id)
+        assertEquals("Peak Punch", outcome.project.mastering.presetName)
+    }
 }

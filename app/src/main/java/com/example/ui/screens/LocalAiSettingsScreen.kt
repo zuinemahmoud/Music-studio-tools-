@@ -79,6 +79,7 @@ import com.example.domain.model.DeviceMemoryTelemetry
 import com.example.domain.model.FreeProviderTemplate
 import com.example.domain.model.LocalModelDownloadStatus
 import com.example.domain.model.LocalModelRuntimeState
+import com.example.ui.components.ThemeModeAndAccentCompactPicker
 import com.example.ui.theme.AccentPalette
 import com.example.ui.theme.ThemeMode
 import java.util.UUID
@@ -150,7 +151,7 @@ fun LocalAiSettingsScreen(
             }
         }
 
-        // Visual Theme Manager
+        // Visual Theme Manager (System / Dark / AMOLED / Light + 8 Curated Palettes)
         item {
             Surface(
                 shape = RoundedCornerShape(18.dp),
@@ -158,49 +159,27 @@ fun LocalAiSettingsScreen(
                 border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
             ) {
                 Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        Icon(Icons.Rounded.Palette, contentDescription = null, tint = MaterialTheme.colorScheme.primary)
-                        Text("Visual Theme Manager", style = MaterialTheme.typography.titleMedium)
-                    }
-                    SingleChoiceSegmentedButtonRow(modifier = Modifier.fillMaxWidth()) {
-                        ThemeMode.entries.forEachIndexed { idx, mode ->
-                            SegmentedButton(
-                                shape = SegmentedButtonDefaults.itemShape(idx, ThemeMode.entries.size),
-                                onClick = { onThemeModeChange(mode) },
-                                selected = prefs.themeMode == mode,
-                                modifier = Modifier.testTag("theme_${mode.name.lowercase()}"),
-                            ) { Text(mode.label) }
-                        }
-                    }
                     Row(
                         modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(12.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween,
                     ) {
-                        AccentPalette.entries.forEach { accent ->
-                            val selected = prefs.accentPalette == accent
-                            Column(
-                                horizontalAlignment = Alignment.CenterHorizontally,
-                                modifier = Modifier
-                                    .clickable { onAccentChange(accent) }
-                                    .padding(4.dp)
-                                    .testTag("accent_${accent.name.lowercase()}"),
-                            ) {
-                                Box(
-                                    modifier = Modifier
-                                        .size(38.dp)
-                                        .clip(CircleShape)
-                                        .background(accent.previewColor)
-                                        .border(
-                                            width = if (selected) 3.dp else 1.dp,
-                                            color = if (selected) MaterialTheme.colorScheme.onSurface else MaterialTheme.colorScheme.outlineVariant,
-                                            shape = CircleShape,
-                                        ),
-                                )
-                                Spacer(Modifier.height(4.dp))
-                                Text(accent.label, style = MaterialTheme.typography.labelSmall)
-                            }
+                        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            Icon(Icons.Rounded.Palette, contentDescription = null, tint = MaterialTheme.colorScheme.primary)
+                            Text("Thèmes & Apparence (${AccentPalette.entries.size} palettes)", style = MaterialTheme.typography.titleMedium)
                         }
+                        Text(
+                            "${prefs.themeMode.label} • ${prefs.accentPalette.label}",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.primary,
+                        )
                     }
+                    ThemeModeAndAccentCompactPicker(
+                        themeMode = prefs.themeMode,
+                        accentPalette = prefs.accentPalette,
+                        onThemeModeChange = onThemeModeChange,
+                        onAccentChange = onAccentChange,
+                    )
                 }
             }
         }

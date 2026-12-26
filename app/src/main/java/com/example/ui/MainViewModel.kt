@@ -2277,6 +2277,29 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     fun setLowRamMode(enabled: Boolean) = viewModelScope.launch { prefs.setLowRamMode(enabled) }
     fun setAiMemoryEnabled(enabled: Boolean) = viewModelScope.launch { prefs.setAiMemoryEnabled(enabled) }
 
+    fun resetToDefaultProject() {
+        viewModelScope.launch {
+            val prev = _uiState.value.currentProject
+            pushUndo(prev)
+            repository.saveSnapshot(prev, "Before Reset v${prev.versionNumber}", "Safety backup before reset", "Safety Backup")
+            val fresh = AlgorithmicMusicEngine.buildDefaultProject(seed = System.currentTimeMillis() and 0xFFFFFFL)
+            audioEngine.updateProject(fresh)
+            repository.saveProject(fresh)
+            _uiState.update {
+                it.copy(
+                    currentProject = fresh,
+                    canUndo = undoStack.isNotEmpty(),
+                    canRedo = redoStack.isNotEmpty(),
+                    scriptBundle = MusicScriptGenerator.buildBundle(fresh),
+                    harmonicReport = MusicTheory.validateHarmonicCoherence(fresh),
+                    copilotSuggestions = director.generateCopilotSuggestions(fresh, samples.value),
+                    bannerMessage = "Nouveau projet studio initialisé (v${prev.versionNumber} sauvegardé).",
+                    isErrorBanner = false,
+                )
+            }
+        }
+    }
+
     // --- Local AI Memory CRUD ---
     fun addMemory(category: String, key: String, value: String) = viewModelScope.launch {
         if (key.isBlank() || value.isBlank()) return@launch
@@ -2292,6 +2315,11 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     fun deleteMemory(id: String) = viewModelScope.launch { repository.deleteMemory(id) }
     fun clearAllMemories() = viewModelScope.launch { repository.clearAllMemories() }
+
+    private val clockFormatter = object : ThreadLocal<java.text.SimpleDateFormat>() {
+        override fun initialValue(): java.text.SimpleDateFormat =
+            java.text.SimpleDateFormat("HH:mm:ss", java.util.Locale.getDefault())
+    }
 
     private fun mutateProject(
         saveSnapshot: Boolean,
@@ -2314,7 +2342,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             if (saveSnapshot) {
                 repository.saveSnapshot(next, "Edit v${next.versionNumber}", "User edit", "Studio")
             }
-            val stamp = java.text.SimpleDateFormat("HH:mm:ss", java.util.Locale.getDefault()).format(java.util.Date())
+            val stamp = clockFormatter.get()?.format(java.util.Date()) ?: ""
             _uiState.update { it.copy(autoSaveLabel = "Auto-saved $stamp") }
         }
     }

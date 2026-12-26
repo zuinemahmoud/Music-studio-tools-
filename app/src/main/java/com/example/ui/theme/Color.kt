@@ -12,6 +12,14 @@ val ObsidianOutlineVariant = Color(0xFF202738)
 val ObsidianOnBg = Color(0xFFE9EEF7)
 val ObsidianOnSurfaceVariant = Color(0xFF9BA6BC)
 
+// --- Studio AMOLED True-Black Palette (OLED Console) ---
+val AmoledBg = Color(0xFF000000)
+val AmoledSurface = Color(0xFF090C12)
+val AmoledSurfaceVariant = Color(0xFF121722)
+val AmoledSurfaceHigh = Color(0xFF1B2231)
+val AmoledOutline = Color(0xFF2B354B)
+val AmoledOutlineVariant = Color(0xFF192030)
+
 // --- Studio Light Palette (Crisp Matte Paper Console) ---
 val PaperBg = Color(0xFFF5F7FB)
 val PaperSurface = Color(0xFFFFFFFF)
@@ -62,6 +70,46 @@ val VioletPrimaryLight = Color(0xFF6338B0)
 val VioletOnPrimaryLight = Color(0xFFFFFFFF)
 val VioletContainerLight = Color(0xFFEADDFF)
 val VioletOnContainerLight = Color(0xFF220055)
+
+// Rose Synthwave
+val RosePrimaryDark = Color(0xFFFF5C93)
+val RoseOnPrimaryDark = Color(0xFF3B0019)
+val RoseContainerDark = Color(0xFF5E0F31)
+val RoseOnContainerDark = Color(0xFFFFD9E6)
+val RosePrimaryLight = Color(0xFFB31C56)
+val RoseOnPrimaryLight = Color(0xFFFFFFFF)
+val RoseContainerLight = Color(0xFFFFD9E6)
+val RoseOnContainerLight = Color(0xFF3B0019)
+
+// Cobalt Deep House
+val CobaltPrimaryDark = Color(0xFF5AA9FF)
+val CobaltOnPrimaryDark = Color(0xFF001C3A)
+val CobaltContainerDark = Color(0xFF003B75)
+val CobaltOnContainerDark = Color(0xFFD6E9FF)
+val CobaltPrimaryLight = Color(0xFF0D59B0)
+val CobaltOnPrimaryLight = Color(0xFFFFFFFF)
+val CobaltContainerLight = Color(0xFFD6E9FF)
+val CobaltOnContainerLight = Color(0xFF001C3A)
+
+// Coral Sunset Lo-Fi
+val CoralPrimaryDark = Color(0xFFFF8A65)
+val CoralOnPrimaryDark = Color(0xFF3B1100)
+val CoralContainerDark = Color(0xFF63240C)
+val CoralOnContainerDark = Color(0xFFFFDBD0)
+val CoralPrimaryLight = Color(0xFFB2431E)
+val CoralOnPrimaryLight = Color(0xFFFFFFFF)
+val CoralContainerLight = Color(0xFFFFDBD0)
+val CoralOnContainerLight = Color(0xFF3B1100)
+
+// Lime Acid 303
+val LimePrimaryDark = Color(0xFFC6FF00)
+val LimeOnPrimaryDark = Color(0xFF1F2B00)
+val LimeContainerDark = Color(0xFF3B4F00)
+val LimeOnContainerDark = Color(0xFFE8FF99)
+val LimePrimaryLight = Color(0xFF4B6600)
+val LimeOnPrimaryLight = Color(0xFFFFFFFF)
+val LimeContainerLight = Color(0xFFDDFF7A)
+val LimeOnContainerLight = Color(0xFF172100)
 
 // Semantic status tokens
 val StatusSuccessDark = Color(0xFF00E676)

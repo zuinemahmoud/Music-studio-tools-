@@ -21,11 +21,15 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.rounded.HelpOutline
 import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.AutoAwesome
+import androidx.compose.material.icons.rounded.Bolt
 import androidx.compose.material.icons.rounded.BookmarkAdd
 import androidx.compose.material.icons.rounded.Casino
 import androidx.compose.material.icons.rounded.CheckCircle
+import androidx.compose.material.icons.rounded.Clear
+import androidx.compose.material.icons.rounded.Code
 import androidx.compose.material.icons.rounded.ExpandLess
 import androidx.compose.material.icons.rounded.ExpandMore
 import androidx.compose.material.icons.rounded.GraphicEq
@@ -34,6 +38,7 @@ import androidx.compose.material.icons.rounded.LibraryMusic
 import androidx.compose.material.icons.rounded.Lightbulb
 import androidx.compose.material.icons.rounded.Lock
 import androidx.compose.material.icons.rounded.LockOpen
+import androidx.compose.material.icons.rounded.Palette
 import androidx.compose.material.icons.rounded.Pause
 import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.Remove
@@ -81,8 +86,11 @@ import com.example.domain.model.TrackType
 import com.example.domain.music.CompositionProposal
 import com.example.domain.music.SynthPresetLibrary
 import com.example.ui.StudioUiState
+import com.example.ui.components.AiQuickActionsDialog
 import com.example.ui.components.AiStatusChip
 import com.example.ui.components.SchemaAuditCard
+import com.example.ui.components.ScriptPreviewDialog
+import com.example.ui.components.curatedGenreBriefs
 
 @Composable
 fun AiDirectorScreen(
@@ -110,16 +118,53 @@ fun AiDirectorScreen(
     onUpdateCriteria: ((AiCriteriaSpec) -> AiCriteriaSpec) -> Unit = {},
     onLaunchFromCriteria: () -> Unit = {},
     onOpenManualStudio: () -> Unit = {},
+    onShareScript: () -> Unit = {},
+    onOpenThemePicker: () -> Unit = {},
+    onOpenHelp: () -> Unit = {},
     modifier: Modifier = Modifier,
 ) {
     var seedText by remember(uiState.randomConfig.seed) { mutableStateOf(uiState.randomConfig.seed.toString()) }
     var showSchemaInspector by remember { mutableStateOf(false) }
     var showCriteriaBuilder by remember { mutableStateOf(true) }
+    var showAiQuickActionsDialog by remember { mutableStateOf(false) }
+    var showScriptPreviewDialog by remember { mutableStateOf(false) }
+
+    if (showAiQuickActionsDialog) {
+        AiQuickActionsDialog(
+            onDismiss = { showAiQuickActionsDialog = false },
+            onSelectTemplate = { tpl ->
+                onPromptChange(tpl.brief)
+                onUpdateCriteria {
+                    it.copy(
+                        genre = tpl.genre,
+                        mood = tpl.mood,
+                        bpm = tpl.bpm,
+                        rootKey = tpl.key,
+                        scale = tpl.scale,
+                        targetDurationSec = tpl.durationSec,
+                    )
+                }
+            },
+            onApplyDirective = onApplyDirective,
+            onLaunchAutopilot = { onLaunchAutopilot(null) },
+        )
+    }
+
+    if (showScriptPreviewDialog) {
+        ScriptPreviewDialog(
+            title = uiState.currentProject.title,
+            scriptText = uiState.currentProject.script.ifBlank { uiState.scriptBundle.structuredScript },
+            onShare = onShareScript,
+            onDismiss = { showScriptPreviewDialog = false },
+        )
+    }
 
     val quickBriefs = listOf(
         "Deep House 124 F#m" to "Crée-moi un morceau Deep House hypnotique à 124 BPM, en F# minor, avec une basse profonde, des percussions organiques, des synthés analogiques et une progression mélodique évolutive.",
+        "Melodic Techno 128" to "Melodic Techno sombre et progressif à 128 BPM en A minor, 3 min, lead supersaw évolutif, acid 303 discret et mastering Peak Punch.",
         "Synthwave 108 Am" to "Create a nostalgic Synthwave track at 108 BPM in A minor with warm analog pads, punchy retro drums, driving arpeggiator and cinematic drop.",
         "Afro House 122 Gm" to "Organic Afro House groove at 122 BPM in G minor with hypnotic percussion, warm sub bass, Rhodes chords and evolving flute melody.",
+        "Lo-Fi Chill 84 Dm" to "Beat Lo-Fi Chill mélancolique à 84 BPM en D dorian, 2 min, Rhodes vinyle, swing doux et mastering Warm Tape.",
         "Ambient 76 C Maj" to "Wide atmospheric Ambient journey at 76 BPM in C major with lush tape pads, soft piano motif and subtle shimmer FX.",
     )
     val moodPresets = listOf("Hypnotic", "Dark", "Euphoric", "Melancholic", "Organic", "Aggressive", "Dreamy", "Epic")
@@ -131,7 +176,7 @@ fun AiDirectorScreen(
         contentPadding = PaddingValues(horizontal = 16.dp, vertical = 14.dp),
         verticalArrangement = Arrangement.spacedBy(14.dp),
     ) {
-        // Header + Mode Switcher
+        // Header + Quick Pop-up Toolbar + Mode Switcher
         item {
             Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                 Row(
@@ -150,6 +195,41 @@ fun AiDirectorScreen(
                     AiStatusChip(status = uiState.aiStatus)
                 }
 
+                // Helpful Pop-up Quick Toolbar
+                Row(
+                    modifier = Modifier.horizontalScroll(rememberScrollState()),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    FilterChip(
+                        selected = false,
+                        onClick = { showAiQuickActionsDialog = true },
+                        leadingIcon = { Icon(Icons.Rounded.Bolt, contentDescription = null, modifier = Modifier.size(16.dp)) },
+                        label = { Text("Templates & Actions") },
+                        modifier = Modifier.testTag("ai_open_quick_actions_dialog"),
+                    )
+                    FilterChip(
+                        selected = false,
+                        onClick = { showScriptPreviewDialog = true },
+                        leadingIcon = { Icon(Icons.Rounded.Code, contentDescription = null, modifier = Modifier.size(16.dp)) },
+                        label = { Text("Voir Script") },
+                        modifier = Modifier.testTag("ai_open_script_preview"),
+                    )
+                    FilterChip(
+                        selected = false,
+                        onClick = onOpenThemePicker,
+                        leadingIcon = { Icon(Icons.Rounded.Palette, contentDescription = null, modifier = Modifier.size(16.dp)) },
+                        label = { Text("Thèmes") },
+                        modifier = Modifier.testTag("ai_open_theme_picker"),
+                    )
+                    FilterChip(
+                        selected = false,
+                        onClick = onOpenHelp,
+                        leadingIcon = { Icon(Icons.AutoMirrored.Rounded.HelpOutline, contentDescription = null, modifier = Modifier.size(16.dp)) },
+                        label = { Text("Aide IA") },
+                        modifier = Modifier.testTag("ai_open_help_dialog"),
+                    )
+                }
+
                 SingleChoiceSegmentedButtonRow(modifier = Modifier.fillMaxWidth()) {
                     IntelligenceMode.entries.forEachIndexed { idx, mode ->
                         SegmentedButton(
@@ -158,8 +238,31 @@ fun AiDirectorScreen(
                             selected = uiState.intelligenceMode == mode,
                             modifier = Modifier.testTag("mode_${mode.name.lowercase()}"),
                         ) {
-                            Text(mode.label, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                            Text(mode.shortLabel, maxLines = 1, overflow = TextOverflow.Ellipsis)
                         }
+                    }
+                }
+
+                // Active Project Live Metrics Strip
+                val proj = uiState.currentProject
+                Surface(
+                    shape = RoundedCornerShape(14.dp),
+                    color = MaterialTheme.colorScheme.surfaceContainerLow,
+                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+                ) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .horizontalScroll(rememberScrollState())
+                            .padding(horizontal = 12.dp, vertical = 9.dp),
+                        horizontalArrangement = Arrangement.spacedBy(12.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        MetricPill("BPM", "${proj.bpm}")
+                        MetricPill("KEY", "${proj.rootKey.displayName} ${proj.scale.displayName}")
+                        MetricPill("DURÉE", "~${proj.durationSeconds}s (${proj.totalBars}m)")
+                        MetricPill("MASTER", "${proj.mastering.targetLufs} LUFS")
+                        MetricPill("PISTES", "${proj.tracks.size} (${proj.tracks.count { it.locked }} 🔒)")
                     }
                 }
             }
@@ -177,7 +280,41 @@ fun AiDirectorScreen(
                         modifier = Modifier.padding(14.dp),
                         verticalArrangement = Arrangement.spacedBy(10.dp),
                     ) {
-                        Text("Musical Brief", style = MaterialTheme.typography.titleMedium)
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Text("Brief Musical", style = MaterialTheme.typography.titleMedium)
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                TextButton(
+                                    onClick = {
+                                        val pick = curatedGenreBriefs.random()
+                                        onPromptChange(pick.brief)
+                                        onUpdateCriteria {
+                                            it.copy(
+                                                genre = pick.genre,
+                                                mood = pick.mood,
+                                                bpm = pick.bpm,
+                                                rootKey = pick.key,
+                                                scale = pick.scale,
+                                                targetDurationSec = pick.durationSec,
+                                            )
+                                        }
+                                    },
+                                    modifier = Modifier.testTag("ai_random_brief_button"),
+                                ) {
+                                    Icon(Icons.Rounded.Casino, contentDescription = null, modifier = Modifier.size(16.dp))
+                                    Spacer(Modifier.width(4.dp))
+                                    Text("Idée")
+                                }
+                                if (uiState.promptBrief.isNotBlank()) {
+                                    IconButton(onClick = { onPromptChange("") }) {
+                                        Icon(Icons.Rounded.Clear, contentDescription = "Effacer le brief")
+                                    }
+                                }
+                            }
+                        }
                         OutlinedTextField(
                             value = uiState.promptBrief,
                             onValueChange = onPromptChange,
@@ -186,7 +323,7 @@ fun AiDirectorScreen(
                                 .testTag("director_brief_input"),
                             minLines = 3,
                             maxLines = 5,
-                            label = { Text("Describe genre, BPM, key, mood, instruments") },
+                            label = { Text("Style, BPM, tonalité, durée, ambiance, sons & mastering") },
                         )
                         Row(
                             modifier = Modifier.horizontalScroll(rememberScrollState()),
@@ -1084,6 +1221,14 @@ fun AiDirectorScreen(
             }
         }
 
-        item { Spacer(Modifier.height(12.dp)) }
+        item { Spacer(Modifier.height(72.dp)) }
+    }
+}
+
+@Composable
+private fun MetricPill(label: String, value: String) {
+    Column(horizontalAlignment = Alignment.Start) {
+        Text(label, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        Text(value, style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.primary, fontWeight = FontWeight.SemiBold)
     }
 }

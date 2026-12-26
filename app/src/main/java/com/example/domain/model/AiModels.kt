@@ -7,11 +7,11 @@ enum class AiEngineStatus(val badge: String, val detail: String) {
     AI_UNAVAILABLE("AI UNAVAILABLE", "Cloud unreachable; algorithmic fallback ready"),
 }
 
-enum class IntelligenceMode(val label: String, val subtitle: String) {
-    MANUAL("Manuel", "100% manuel — contrôle total du studio sans automatisation IA"),
-    COPILOT("Assisté", "Co-création IA — idées, propositions & actions rapides validées"),
-    AUTOPILOT("Automatique", "Pilote auto — composition, presets, durée, mix, master & script"),
-    RANDOM_CREATIVE("Surprise", "Aléatoire contrôlé par seed reproductible"),
+enum class IntelligenceMode(val label: String, val shortLabel: String, val subtitle: String) {
+    MANUAL("Manuel", "Manuel", "100% manuel — contrôle total du studio sans automatisation IA"),
+    COPILOT("Assisté", "Assisté", "Co-création IA — idées, propositions & actions rapides validées"),
+    AUTOPILOT("Automatique", "Auto", "Pilote auto — composition, presets, durée, mix, master & script"),
+    RANDOM_CREATIVE("Surprise", "Surprise", "Aléatoire contrôlé par seed reproductible"),
 }
 
 enum class AiRole(val title: String, val responsibility: String) {

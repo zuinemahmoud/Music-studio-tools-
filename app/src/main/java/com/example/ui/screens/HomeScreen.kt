@@ -19,15 +19,21 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowForward
+import androidx.compose.material.icons.automirrored.rounded.HelpOutline
 import androidx.compose.material.icons.rounded.AutoAwesome
+import androidx.compose.material.icons.rounded.Bolt
 import androidx.compose.material.icons.rounded.Casino
 import androidx.compose.material.icons.rounded.GraphicEq
 import androidx.compose.material.icons.rounded.Memory
+import androidx.compose.material.icons.rounded.Palette
 import androidx.compose.material.icons.rounded.PlayCircle
 import androidx.compose.material.icons.rounded.Settings
 import androidx.compose.material3.Button
+import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
@@ -72,6 +78,10 @@ fun HomeScreen(
     onContinueProject: () -> Unit,
     onOpenProject: (MusicProject) -> Unit,
     onOpenLocalAiManager: () -> Unit,
+    onOpenQuickHub: () -> Unit = {},
+    onOpenThemePicker: () -> Unit = {},
+    onOpenHelp: () -> Unit = {},
+    onQuickAction: (String, String) -> Unit = { _, _ -> },
     modifier: Modifier = Modifier,
 ) {
     val activeModel = localModels.firstOrNull { it.status == LocalModelDownloadStatus.ACTIVE }
@@ -148,6 +158,51 @@ fun HomeScreen(
                 waveform = waveform,
                 onTogglePlay = onTogglePlay,
             )
+        }
+
+        // One-Tap Quick Actions & Pop-Up Strip
+        item {
+            Row(
+                modifier = Modifier.horizontalScroll(rememberScrollState()),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                FilterChip(
+                    selected = false,
+                    onClick = onOpenQuickHub,
+                    leadingIcon = { Icon(Icons.Rounded.Bolt, contentDescription = null, modifier = Modifier.size(16.dp)) },
+                    label = { Text("Accès Rapide") },
+                    modifier = Modifier.testTag("home_open_quick_hub"),
+                )
+                FilterChip(
+                    selected = false,
+                    onClick = onOpenThemePicker,
+                    leadingIcon = { Icon(Icons.Rounded.Palette, contentDescription = null, modifier = Modifier.size(16.dp)) },
+                    label = { Text("Thèmes (8)") },
+                    modifier = Modifier.testTag("home_open_themes"),
+                )
+                FilterChip(
+                    selected = false,
+                    onClick = { onQuickAction("MASTER_CLUB", "Master Club") },
+                    label = { Text("Master Club") },
+                )
+                FilterChip(
+                    selected = false,
+                    onClick = { onQuickAction("INCREASE_ENERGY", "+ Énergie") },
+                    label = { Text("+ Énergie") },
+                )
+                FilterChip(
+                    selected = false,
+                    onClick = { onQuickAction("ADAPT_DURATION_120", "Durée 2m") },
+                    label = { Text("Durée 2m") },
+                )
+                FilterChip(
+                    selected = false,
+                    onClick = onOpenHelp,
+                    leadingIcon = { Icon(Icons.AutoMirrored.Rounded.HelpOutline, contentDescription = null, modifier = Modifier.size(16.dp)) },
+                    label = { Text("Guide") },
+                    modifier = Modifier.testTag("home_open_help"),
+                )
+            }
         }
 
         // Three Primary Studio Actions
@@ -380,7 +435,7 @@ fun HomeScreen(
             }
         }
 
-        item { Spacer(modifier = Modifier.height(12.dp)) }
+        item { Spacer(modifier = Modifier.height(72.dp)) }
     }
 }
 
