@@ -746,6 +746,59 @@ object AlgorithmicMusicEngine {
                 mastering = project.mastering.copy(targetLufs = -9.8f, presetName = "Peak Punch"),
                 versionNumber = project.versionNumber + 1,
             )
+            "DECREASE_ENERGY" -> project.copy(
+                tracks = project.tracks.map { t ->
+                    if (t.locked) t
+                    else when (t.type) {
+                        TrackType.DRUMS -> t.copy(volume = (t.volume - 0.1f).coerceAtLeast(0.35f))
+                        TrackType.ARPEGGIATOR -> t.copy(volume = (t.volume - 0.14f).coerceAtLeast(0.2f))
+                        TrackType.ATMOSPHERIC_PADS -> t.copy(muted = false, volume = (t.volume + 0.06f).coerceAtMost(0.75f))
+                        else -> t
+                    }
+                },
+                mastering = project.mastering.copy(targetLufs = -13.5f, presetName = "Warm Tape"),
+                versionNumber = project.versionNumber + 1,
+            )
+            "MASTER_CINEMA" -> project.copy(
+                mix = project.mix.copy(
+                    stereoWidth = 0.88f,
+                    reverbMix = (project.mix.reverbMix + 0.14f).coerceAtMost(0.62f),
+                    sidechainAmount = (project.mix.sidechainAmount * 0.7f).coerceAtLeast(0.15f),
+                ),
+                mastering = project.mastering.copy(
+                    targetLufs = -14.0f,
+                    warmSaturation = 0.18f,
+                    compressorRatio = 1.9f,
+                    presetName = "Wide Cinema",
+                ),
+                versionNumber = project.versionNumber + 1,
+            )
+            "BALANCE_MIX" -> project.copy(
+                masterGain = 0.84f,
+                tracks = project.tracks.map { t ->
+                    if (t.locked) t
+                    else when (t.type) {
+                        TrackType.DRUMS -> t.copy(volume = 0.82f, pan = 0f)
+                        TrackType.SUB_BASS -> t.copy(volume = 0.72f, pan = 0f)
+                        TrackType.MAIN_BASS -> t.copy(volume = 0.74f, pan = 0f)
+                        TrackType.CHORDS -> t.copy(volume = 0.62f, pan = -0.18f)
+                        TrackType.ATMOSPHERIC_PADS -> t.copy(volume = 0.52f, pan = 0.22f)
+                        TrackType.MAIN_MELODY -> t.copy(volume = 0.68f, pan = 0.08f)
+                        TrackType.ARPEGGIATOR -> t.copy(volume = 0.48f, pan = -0.25f)
+                        else -> t.copy(volume = t.volume.coerceIn(0.35f, 0.78f))
+                    }
+                },
+                mix = project.mix.copy(
+                    sidechainAmount = project.mix.sidechainAmount.coerceIn(0.25f, 0.55f),
+                    stereoWidth = 0.72f,
+                ),
+                mastering = project.mastering.copy(
+                    targetLufs = -11.5f,
+                    compressorRatio = 2.4f,
+                    presetName = "Balanced Studio",
+                ),
+                versionNumber = project.versionNumber + 1,
+            )
             else -> project.copy(versionNumber = project.versionNumber + 1)
         }
         return updated.copy(script = generateMusicScript(updated), updatedAtMs = System.currentTimeMillis())

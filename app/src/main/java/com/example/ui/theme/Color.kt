@@ -111,6 +111,26 @@ val LimeOnPrimaryLight = Color(0xFFFFFFFF)
 val LimeContainerLight = Color(0xFFDDFF7A)
 val LimeOnContainerLight = Color(0xFF172100)
 
+// Gold Luxury Analog
+val GoldPrimaryDark = Color(0xFFFFD54F)
+val GoldOnPrimaryDark = Color(0xFF2B2000)
+val GoldContainerDark = Color(0xFF4A3900)
+val GoldOnContainerDark = Color(0xFFFFECA8)
+val GoldPrimaryLight = Color(0xFF7D6000)
+val GoldOnPrimaryLight = Color(0xFFFFFFFF)
+val GoldContainerLight = Color(0xFFFFEBA8)
+val GoldOnContainerLight = Color(0xFF271D00)
+
+// Teal Nordic Minimal
+val TealPrimaryDark = Color(0xFF4FD1C5)
+val TealOnPrimaryDark = Color(0xFF002926)
+val TealContainerDark = Color(0xFF00453F)
+val TealOnContainerDark = Color(0xFFB3F2EC)
+val TealPrimaryLight = Color(0xFF006A62)
+val TealOnPrimaryLight = Color(0xFFFFFFFF)
+val TealContainerLight = Color(0xFFBFF0EA)
+val TealOnContainerLight = Color(0xFF00211E)
+
 // Semantic status tokens
 val StatusSuccessDark = Color(0xFF00E676)
 val StatusWarningDark = Color(0xFFFFB300)

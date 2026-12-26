@@ -366,6 +366,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 canUndo = undoStack.isNotEmpty(),
                 canRedo = redoStack.isNotEmpty(),
                 scriptBundle = MusicScriptGenerator.buildBundle(prev),
+                harmonicReport = MusicTheory.validateHarmonicCoherence(prev),
+                copilotSuggestions = director.generateCopilotSuggestions(prev, samples.value),
                 bannerMessage = "Undid last edit.",
                 isErrorBanner = false,
             )
@@ -385,6 +387,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 canUndo = undoStack.isNotEmpty(),
                 canRedo = redoStack.isNotEmpty(),
                 scriptBundle = MusicScriptGenerator.buildBundle(next),
+                harmonicReport = MusicTheory.validateHarmonicCoherence(next),
+                copilotSuggestions = director.generateCopilotSuggestions(next, samples.value),
                 bannerMessage = "Redid edit.",
                 isErrorBanner = false,
             )
@@ -1795,6 +1799,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     canUndo = undoStack.isNotEmpty(),
                     canRedo = redoStack.isNotEmpty(),
                     scriptBundle = MusicScriptGenerator.buildBundle(restored),
+                    harmonicReport = MusicTheory.validateHarmonicCoherence(restored),
                     copilotSuggestions = director.generateCopilotSuggestions(restored, samples.value),
                     bannerMessage = "Restored '${snapshot.label}'.",
                     isErrorBanner = false,
@@ -2284,12 +2289,21 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             repository.saveSnapshot(prev, "Before Reset v${prev.versionNumber}", "Safety backup before reset", "Safety Backup")
             val fresh = AlgorithmicMusicEngine.buildDefaultProject(seed = System.currentTimeMillis() and 0xFFFFFFL)
             audioEngine.updateProject(fresh)
+            _activeProjectId.value = fresh.id
             repository.saveProject(fresh)
             _uiState.update {
                 it.copy(
                     currentProject = fresh,
                     canUndo = undoStack.isNotEmpty(),
                     canRedo = redoStack.isNotEmpty(),
+                    activeCover = CoverDesign(
+                        id = "cov_${fresh.id}",
+                        projectId = fresh.id,
+                        title = fresh.title,
+                        subtitle = "${fresh.genre} • ${fresh.bpm} BPM • ${fresh.rootKey.displayName} ${fresh.scale.displayName}",
+                        artist = "Melody Lab",
+                        album = "V2 Session",
+                    ),
                     scriptBundle = MusicScriptGenerator.buildBundle(fresh),
                     harmonicReport = MusicTheory.validateHarmonicCoherence(fresh),
                     copilotSuggestions = director.generateCopilotSuggestions(fresh, samples.value),

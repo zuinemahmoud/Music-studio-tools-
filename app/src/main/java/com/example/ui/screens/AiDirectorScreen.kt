@@ -121,6 +121,7 @@ fun AiDirectorScreen(
     onShareScript: () -> Unit = {},
     onOpenThemePicker: () -> Unit = {},
     onOpenHelp: () -> Unit = {},
+    onOpenSmartPopup: () -> Unit = {},
     modifier: Modifier = Modifier,
 ) {
     var seedText by remember(uiState.randomConfig.seed) { mutableStateOf(uiState.randomConfig.seed.toString()) }
@@ -200,6 +201,13 @@ fun AiDirectorScreen(
                     modifier = Modifier.horizontalScroll(rememberScrollState()),
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
+                    FilterChip(
+                        selected = false,
+                        onClick = onOpenSmartPopup,
+                        leadingIcon = { Icon(Icons.Rounded.AutoAwesome, contentDescription = null, modifier = Modifier.size(16.dp)) },
+                        label = { Text("Popup IA") },
+                        modifier = Modifier.testTag("ai_open_smart_popup"),
+                    )
                     FilterChip(
                         selected = false,
                         onClick = { showAiQuickActionsDialog = true },
@@ -634,11 +642,14 @@ fun AiDirectorScreen(
                     )
                 }
                 val defaultActions = listOf(
+                    "BALANCE_MIX" to "Équilibrer Mix",
                     "MASTER_CLUB" to "Master Club",
                     "MASTER_WARM" to "Master Warm",
+                    "MASTER_CINEMA" to "Wide Cinema",
                     "ADAPT_DURATION_60" to "Durée 60s",
                     "ADAPT_DURATION_120" to "Durée 2m",
                     "INCREASE_ENERGY" to "+ Énergie",
+                    "DECREASE_ENERGY" to "- Énergie",
                     "MORE_MELODIC" to "+ Mélodique",
                     "MORE_RHYTHMIC" to "+ Rythmique",
                 )

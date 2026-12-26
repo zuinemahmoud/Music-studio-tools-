@@ -331,13 +331,17 @@ fun StudioQuickHubDialog(
                     Text("Quick Actions IA & Mastering", style = MaterialTheme.typography.titleSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                     val quickActions = listOf(
                         Triple("SURPRISE", "Surprise Seed", Icons.Rounded.Casino),
+                        Triple("BALANCE_MIX", "Équilibrer Mix", Icons.Rounded.Tune),
                         Triple("INCREASE_ENERGY", "+ Énergie", Icons.Rounded.Bolt),
+                        Triple("DECREASE_ENERGY", "- Énergie", Icons.Rounded.Tune),
                         Triple("MORE_MELODIC", "+ Mélodique", Icons.Rounded.AutoAwesome),
                         Triple("MORE_RHYTHMIC", "+ Rythmique", Icons.Rounded.GraphicEq),
                         Triple("MASTER_CLUB", "Master Club", Icons.Rounded.Tune),
                         Triple("MASTER_WARM", "Master Warm", Icons.Rounded.Tune),
+                        Triple("MASTER_CINEMA", "Wide Cinema", Icons.Rounded.Tune),
                         Triple("ADAPT_DURATION_60", "Format 60s", Icons.Rounded.Tune),
                         Triple("ADAPT_DURATION_120", "Format 2m", Icons.Rounded.Tune),
+                        Triple("ADAPT_DURATION_180", "Format 3m", Icons.Rounded.Tune),
                     )
                     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                         quickActions.chunked(2).forEach { pair ->
@@ -463,7 +467,7 @@ fun QuickThemePickerDialog(
                 ) {
                     Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         Icon(Icons.Rounded.Palette, contentDescription = null, tint = MaterialTheme.colorScheme.primary)
-                        Text("Thèmes Studio (8 palettes)", style = MaterialTheme.typography.titleMedium)
+                        Text("Thèmes Studio (${AccentPalette.entries.size} palettes)", style = MaterialTheme.typography.titleMedium)
                     }
                     IconButton(onClick = onDismiss) {
                         Icon(Icons.Rounded.Close, contentDescription = "Fermer")
@@ -652,11 +656,14 @@ fun AiQuickActionsDialog(
                         "MORE_MELODIC" to "+ Mélodique",
                         "MORE_RHYTHMIC" to "+ Rythmique",
                         "INCREASE_ENERGY" to "+ Énergie",
+                        "DECREASE_ENERGY" to "- Énergie",
+                        "BALANCE_MIX" to "Équilibrer Mix",
                         "RANDOM_CHORDS" to "Nouveaux Accords",
                         "RANDOM_PRESET" to "Nouveaux Presets",
                         "RANDOM_ARRANGEMENT" to "Nouvelle Structure",
                         "MASTER_CLUB" to "Master Club",
                         "MASTER_WARM" to "Master Warm Tape",
+                        "MASTER_CINEMA" to "Wide Cinema",
                         "MASTER_STREAMING" to "Master Streaming",
                         "ADAPT_DURATION_60" to "Durée 60s",
                         "ADAPT_DURATION_120" to "Durée 2m",
@@ -743,8 +750,8 @@ fun StudioHelpDialog(
                         body = "Dans Settings, utilisez les templates en 1 clic (OpenRouter :free, Groq, Mistral, HuggingFace, Ollama LAN 0€). Activez le filtre « Gratuits uniquement » après découverte automatique des modèles et définissez P1/P2/Fallback.",
                     )
                     HelpSection(
-                        title = "4. Sécurité, Verrouillage & Exports",
-                        body = "Verrouillez (🔒) vos pistes préférées pour les protéger lors des régénérations IA. Chaque action crée un snapshot restaurable. Exportez en MIDI, WAV 16/24-bit, FLAC, stems ou Script.",
+                        title = "4. Popup Intelligent, Verrouillage & Exports",
+                        body = "Le bouton IA (★) ouvre le Popup Intelligent qui analyse votre écran actif, l'accord harmonique et l'écrêtage en direct. Verrouillez (🔒) vos pistes préférées avant toute régénération. Personnalisez parmi 10 palettes (dont AMOLED) et exportez en MIDI, WAV, FLAC, stems ou Script.",
                     )
                 }
                 Row(

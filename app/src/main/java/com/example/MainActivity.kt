@@ -1,5 +1,7 @@
 package com.example
 
+import android.content.ActivityNotFoundException
+import android.content.Intent
 import android.os.Bundle
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
@@ -21,11 +23,12 @@ import androidx.compose.material.icons.outlined.Home
 import androidx.compose.material.icons.outlined.Palette
 import androidx.compose.material.icons.outlined.Settings
 import androidx.compose.material.icons.rounded.AutoAwesome
-import androidx.compose.material.icons.rounded.Bolt
 import androidx.compose.material.icons.rounded.GraphicEq
 import androidx.compose.material.icons.rounded.Home
 import androidx.compose.material.icons.rounded.Palette
 import androidx.compose.material.icons.rounded.Settings
+import androidx.compose.material3.Badge
+import androidx.compose.material3.BadgedBox
 import androidx.compose.material3.FloatingActionButton
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
@@ -48,6 +51,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
@@ -57,10 +61,16 @@ import androidx.navigation.compose.NavHost
 import androidx.navigation.compose.composable
 import androidx.navigation.compose.currentBackStackEntryAsState
 import androidx.navigation.compose.rememberNavController
+import com.example.domain.ai.SmartAction
+import com.example.domain.ai.SmartContextAdvisor
 import com.example.domain.ai.configureAppCheck
 import com.example.domain.model.IntelligenceMode
+import com.example.domain.model.LocalModelDownloadStatus
 import com.example.ui.MainViewModel
+import com.example.ui.components.AiQuickActionsDialog
 import com.example.ui.components.QuickThemePickerDialog
+import com.example.ui.components.ScriptPreviewDialog
+import com.example.ui.components.SmartContextPopupDialog
 import com.example.ui.components.StudioHelpDialog
 import com.example.ui.components.StudioQuickHubDialog
 import com.example.ui.screens.AiDirectorScreen
@@ -140,10 +150,53 @@ private fun MelodyLabRootApp(vm: MainViewModel) {
     val samples by vm.samples.collectAsStateWithLifecycle()
     val waveform by vm.waveform.collectAsStateWithLifecycle()
 
+    val context = LocalContext.current
     val snackbarHostState = remember { SnackbarHostState() }
+    var showSmartPopup by remember { mutableStateOf(false) }
     var showQuickHub by remember { mutableStateOf(false) }
     var showThemePicker by remember { mutableStateOf(false) }
     var showHelpDialog by remember { mutableStateOf(false) }
+    var showGlobalTemplates by remember { mutableStateOf(false) }
+    var showGlobalScriptPreview by remember { mutableStateOf(false) }
+
+    val hasConfiguredApi = remember(customProviders, uiState.geminiDirectKeyConfigured) {
+        uiState.geminiDirectKeyConfigured || customProviders.any { it.enabled }
+    }
+    val hasActiveLocalModel = remember(localModels) {
+        localModels.any { it.status == LocalModelDownloadStatus.ACTIVE }
+    }
+    val smartSnapshot = remember(
+        currentRoute,
+        uiState.currentProject,
+        uiState.harmonicReport,
+        isClipping,
+        snapshots.size,
+        hasConfiguredApi,
+        hasActiveLocalModel,
+        uiState.promptBrief,
+        uiState.compositionProposals.size,
+    ) {
+        SmartContextAdvisor.analyze(
+            currentRoute = currentRoute,
+            project = uiState.currentProject,
+            harmonicReport = uiState.harmonicReport,
+            isClipping = isClipping,
+            hasSnapshots = snapshots.isNotEmpty(),
+            hasConfiguredApi = hasConfiguredApi,
+            hasActiveLocalModel = hasActiveLocalModel,
+            promptBriefBlank = uiState.promptBrief.isBlank(),
+            variantsCount = uiState.compositionProposals.size,
+        )
+    }
+
+    fun launchShareScript() {
+        try {
+            val share = Intent.createChooser(vm.shareScriptIntent(), "Partager le Script Musical")
+            context.startActivity(share)
+        } catch (_: ActivityNotFoundException) {
+            vm.showErrorBanner("Aucune application disponible pour partager le script.")
+        }
+    }
 
     LaunchedEffect(uiState.bannerMessage) {
         val msg = uiState.bannerMessage
@@ -159,6 +212,82 @@ private fun MelodyLabRootApp(vm: MainViewModel) {
             launchSingleTop = true
             restoreState = true
         }
+    }
+
+    fun handleSmartAction(action: SmartAction) {
+        showSmartPopup = false
+        when (action) {
+            SmartAction.FixKey -> vm.fixProjectKey()
+            is SmartAction.ApplyDirective -> vm.applyDirective(action.directiveKey, action.label)
+            SmartAction.GenerateVariants -> {
+                vm.generateCompositionVariants()
+                navigateTo(StudioDestination.DIRECTOR)
+            }
+            SmartAction.SaveSnapshot -> vm.keepCurrentVersion()
+            SmartAction.GenerateRandom -> vm.generateRandomTrack(null)
+            SmartAction.LaunchAutopilot -> {
+                vm.setIntelligenceMode(IntelligenceMode.AUTOPILOT)
+                navigateTo(StudioDestination.DIRECTOR)
+                vm.startAutopilotTrackCreation(null)
+            }
+            is SmartAction.Navigate -> {
+                StudioDestination.entries.firstOrNull { it.route == action.route }?.let(::navigateTo)
+            }
+            SmartAction.OpenTemplates -> showGlobalTemplates = true
+            SmartAction.OpenScriptPreview -> showGlobalScriptPreview = true
+            SmartAction.OpenThemes -> showThemePicker = true
+            SmartAction.OpenQuickHub -> showQuickHub = true
+        }
+    }
+
+    if (showSmartPopup) {
+        SmartContextPopupDialog(
+            snapshot = smartSnapshot,
+            project = uiState.currentProject,
+            harmonicReport = uiState.harmonicReport,
+            isClipping = isClipping,
+            intelligenceMode = uiState.intelligenceMode,
+            onDismiss = { showSmartPopup = false },
+            onExecuteAction = ::handleSmartAction,
+            onBpmChange = vm::updateBpm,
+            onSelectMode = vm::setIntelligenceMode,
+            onOpenHelp = { showSmartPopup = false; showHelpDialog = true },
+        )
+    }
+
+    if (showGlobalTemplates) {
+        AiQuickActionsDialog(
+            onDismiss = { showGlobalTemplates = false },
+            onSelectTemplate = { tpl ->
+                vm.updatePromptBrief(tpl.brief)
+                vm.updateCriteriaSpec {
+                    it.copy(
+                        genre = tpl.genre,
+                        mood = tpl.mood,
+                        bpm = tpl.bpm,
+                        rootKey = tpl.key,
+                        scale = tpl.scale,
+                        targetDurationSec = tpl.durationSec,
+                    )
+                }
+                navigateTo(StudioDestination.DIRECTOR)
+            },
+            onApplyDirective = vm::applyDirective,
+            onLaunchAutopilot = {
+                vm.setIntelligenceMode(IntelligenceMode.AUTOPILOT)
+                navigateTo(StudioDestination.DIRECTOR)
+                vm.startAutopilotTrackCreation(null)
+            },
+        )
+    }
+
+    if (showGlobalScriptPreview) {
+        ScriptPreviewDialog(
+            title = uiState.currentProject.title,
+            scriptText = uiState.currentProject.script.ifBlank { uiState.scriptBundle.structuredScript },
+            onShare = ::launchShareScript,
+            onDismiss = { showGlobalScriptPreview = false },
+        )
     }
 
     if (showQuickHub) {
@@ -178,7 +307,7 @@ private fun MelodyLabRootApp(vm: MainViewModel) {
             onGenerateRandom = { vm.generateRandomTrack(null) },
             onExportMidi = vm::exportMidi,
             onExportWav = vm::exportWav,
-            onShareScript = vm::shareScriptIntent,
+            onShareScript = ::launchShareScript,
             onNavigateRoute = { route ->
                 StudioDestination.entries.firstOrNull { it.route == route }?.let(::navigateTo)
             },
@@ -213,15 +342,28 @@ private fun MelodyLabRootApp(vm: MainViewModel) {
             contentWindowInsets = WindowInsets.safeDrawing,
             floatingActionButton = {
                 FloatingActionButton(
-                    onClick = { showQuickHub = true },
-                    containerColor = MaterialTheme.colorScheme.primaryContainer,
-                    contentColor = MaterialTheme.colorScheme.onPrimaryContainer,
+                    onClick = { showSmartPopup = true },
+                    containerColor = if (smartSnapshot.alertCount > 0) MaterialTheme.colorScheme.errorContainer else MaterialTheme.colorScheme.primaryContainer,
+                    contentColor = if (smartSnapshot.alertCount > 0) MaterialTheme.colorScheme.onErrorContainer else MaterialTheme.colorScheme.onPrimaryContainer,
                     modifier = Modifier.testTag("global_quick_hub_fab"),
                 ) {
-                    Icon(
-                        imageVector = Icons.Rounded.Bolt,
-                        contentDescription = "Accès rapide & Quick Actions",
-                    )
+                    BadgedBox(
+                        badge = {
+                            if (smartSnapshot.alertCount > 0) {
+                                Badge(
+                                    containerColor = MaterialTheme.colorScheme.error,
+                                    contentColor = MaterialTheme.colorScheme.onError,
+                                ) {
+                                    Text("${smartSnapshot.alertCount}")
+                                }
+                            }
+                        },
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.AutoAwesome,
+                            contentDescription = "Popup Intelligent & Actions Rapides",
+                        )
+                    }
                 }
             },
             snackbarHost = {
@@ -314,6 +456,7 @@ private fun MelodyLabRootApp(vm: MainViewModel) {
                                 onOpenProject = vm::openProject,
                                 onOpenLocalAiManager = { navigateTo(StudioDestination.SETTINGS) },
                                 onOpenQuickHub = { showQuickHub = true },
+                                onOpenSmartPopup = { showSmartPopup = true },
                                 onOpenThemePicker = { showThemePicker = true },
                                 onOpenHelp = { showHelpDialog = true },
                                 onQuickAction = vm::applyDirective,
@@ -346,9 +489,10 @@ private fun MelodyLabRootApp(vm: MainViewModel) {
                                  onUpdateCriteria = vm::updateCriteriaSpec,
                                  onLaunchFromCriteria = vm::applyCriteriaToCurrentProject,
                                  onOpenManualStudio = { navigateTo(StudioDestination.WORKSPACE) },
-                                 onShareScript = vm::shareScriptIntent,
+                                 onShareScript = ::launchShareScript,
                                  onOpenThemePicker = { showThemePicker = true },
                                  onOpenHelp = { showHelpDialog = true },
+                                 onOpenSmartPopup = { showSmartPopup = true },
                             )
                         }
 

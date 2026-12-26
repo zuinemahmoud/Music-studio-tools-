@@ -7,9 +7,13 @@ on:
     branches: [ main ]
   workflow_dispatch:
 
+permissions:
+  contents: read
+
 jobs:
   build_and_test:
     runs-on: ubuntu-latest
+    timeout-minutes: 30
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
@@ -20,17 +24,22 @@ jobs:
           distribution: 'temurin'
           java-version: '21'
 
+      - name: Verify Java runtime
+        run: java -version
+
       - name: Set up Android SDK & accept licenses
         uses: android-actions/setup-android@v3
         with:
           packages: 'platform-tools'
 
-      - name: Ensure Android SDK licenses & API 37 platform are ready
+      - name: Ensure Android SDK licenses & required platforms are ready
         run: |
           SDK_DIR="${ANDROID_SDK_ROOT:-$ANDROID_HOME}"
           mkdir -p "$SDK_DIR/licenses"
           yes | sdkmanager --licenses >/dev/null 2>&1 || true
-          sdkmanager "platforms;android-37" "build-tools;36.0.0" || sdkmanager --install "platforms;android-37" || true
+          sdkmanager --update >/dev/null 2>&1 || true
+          sdkmanager "platforms;android-36" "build-tools;36.0.0" || true
+          sdkmanager "platforms;android-37" || sdkmanager --install "platforms;android-37.0" || echo "::warning::platforms;android-37 not yet listed; Gradle auto-download will run if available."
           ls -la "$SDK_DIR/platforms" "$SDK_DIR/build-tools" || true
 
       - name: Read app version from Gradle

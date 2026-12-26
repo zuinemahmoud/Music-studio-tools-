@@ -31,6 +31,8 @@ enum class AccentPalette(val label: String, val previewColor: Color, val tagline
     COBALT("Cobalt", CobaltPrimaryDark, "Deep House"),
     CORAL("Coral", CoralPrimaryDark, "Sunset Lo-Fi"),
     LIME("Lime", LimePrimaryDark, "Acid 303"),
+    GOLD("Gold", GoldPrimaryDark, "Luxury Analog"),
+    TEAL("Teal", TealPrimaryDark, "Nordic Minimal"),
 }
 
 val StudioShapes = Shapes(
@@ -95,6 +97,16 @@ private fun darkAccentTokens(accent: AccentPalette): AccentTokens = when (accent
         VioletPrimaryDark, VioletOnPrimaryDark, VioletContainerDark, VioletOnContainerDark,
         CyanPrimaryDark, CyanOnPrimaryDark,
     )
+    AccentPalette.GOLD -> AccentTokens(
+        GoldPrimaryDark, GoldOnPrimaryDark, GoldContainerDark, GoldOnContainerDark,
+        TealPrimaryDark, TealOnPrimaryDark, TealContainerDark, TealOnContainerDark,
+        AmberPrimaryDark, AmberOnPrimaryDark,
+    )
+    AccentPalette.TEAL -> AccentTokens(
+        TealPrimaryDark, TealOnPrimaryDark, TealContainerDark, TealOnContainerDark,
+        GoldPrimaryDark, GoldOnPrimaryDark, GoldContainerDark, GoldOnContainerDark,
+        CobaltPrimaryDark, CobaltOnPrimaryDark,
+    )
 }
 
 private fun lightAccentTokens(accent: AccentPalette): AccentTokens = when (accent) {
@@ -137,6 +149,16 @@ private fun lightAccentTokens(accent: AccentPalette): AccentTokens = when (accen
         LimePrimaryLight, LimeOnPrimaryLight, LimeContainerLight, LimeOnContainerLight,
         VioletPrimaryLight, VioletOnPrimaryLight, VioletContainerLight, VioletOnContainerLight,
         CyanPrimaryLight, CyanOnPrimaryLight,
+    )
+    AccentPalette.GOLD -> AccentTokens(
+        GoldPrimaryLight, GoldOnPrimaryLight, GoldContainerLight, GoldOnContainerLight,
+        TealPrimaryLight, TealOnPrimaryLight, TealContainerLight, TealOnContainerLight,
+        AmberPrimaryLight, AmberOnPrimaryLight,
+    )
+    AccentPalette.TEAL -> AccentTokens(
+        TealPrimaryLight, TealOnPrimaryLight, TealContainerLight, TealOnContainerLight,
+        GoldPrimaryLight, GoldOnPrimaryLight, GoldContainerLight, GoldOnContainerLight,
+        CobaltPrimaryLight, CobaltOnPrimaryLight,
     )
 }
 

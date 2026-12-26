@@ -61,6 +61,7 @@ import com.example.domain.model.MusicProject
 import com.example.ui.StudioUiState
 import com.example.ui.components.AiStatusChip
 import com.example.ui.components.CompactTransportBar
+import com.example.ui.theme.AccentPalette
 
 @Composable
 fun HomeScreen(
@@ -79,6 +80,7 @@ fun HomeScreen(
     onOpenProject: (MusicProject) -> Unit,
     onOpenLocalAiManager: () -> Unit,
     onOpenQuickHub: () -> Unit = {},
+    onOpenSmartPopup: () -> Unit = {},
     onOpenThemePicker: () -> Unit = {},
     onOpenHelp: () -> Unit = {},
     onQuickAction: (String, String) -> Unit = { _, _ -> },
@@ -168,6 +170,13 @@ fun HomeScreen(
             ) {
                 FilterChip(
                     selected = false,
+                    onClick = onOpenSmartPopup,
+                    leadingIcon = { Icon(Icons.Rounded.AutoAwesome, contentDescription = null, modifier = Modifier.size(16.dp)) },
+                    label = { Text("Popup IA") },
+                    modifier = Modifier.testTag("home_open_smart_popup"),
+                )
+                FilterChip(
+                    selected = false,
                     onClick = onOpenQuickHub,
                     leadingIcon = { Icon(Icons.Rounded.Bolt, contentDescription = null, modifier = Modifier.size(16.dp)) },
                     label = { Text("Accès Rapide") },
@@ -177,8 +186,13 @@ fun HomeScreen(
                     selected = false,
                     onClick = onOpenThemePicker,
                     leadingIcon = { Icon(Icons.Rounded.Palette, contentDescription = null, modifier = Modifier.size(16.dp)) },
-                    label = { Text("Thèmes (8)") },
+                    label = { Text("Thèmes (${AccentPalette.entries.size})") },
                     modifier = Modifier.testTag("home_open_themes"),
+                )
+                FilterChip(
+                    selected = false,
+                    onClick = { onQuickAction("BALANCE_MIX", "Équilibrer Mix") },
+                    label = { Text("Équilibrer") },
                 )
                 FilterChip(
                     selected = false,

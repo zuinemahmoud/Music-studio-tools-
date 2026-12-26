@@ -261,14 +261,76 @@ class SunoComposerAndFreeApiUnitTest {
     }
 
     @Test
-    fun `studio themes include 8 accent palettes and AMOLED mode and compact mode labels`() {
-        assertEquals(8, com.example.ui.theme.AccentPalette.entries.size)
+    fun `studio themes include 10 accent palettes and AMOLED mode and compact mode labels`() {
+        assertEquals(10, com.example.ui.theme.AccentPalette.entries.size)
         assertTrue(com.example.ui.theme.ThemeMode.entries.contains(com.example.ui.theme.ThemeMode.AMOLED))
         assertEquals(4, com.example.ui.theme.ThemeMode.entries.size)
         IntelligenceMode.entries.forEach { mode ->
             assertTrue("Expected shortLabel for $mode", mode.shortLabel.isNotBlank())
             assertTrue("shortLabel too long for compact phone: ${mode.shortLabel}", mode.shortLabel.length <= 8)
         }
+    }
+
+    @Test
+    fun `smart context advisor flags clipping and out-of-key alerts and adapts to active screen`() {
+        val project = AlgorithmicMusicEngine.buildDefaultProject(seed = 77L)
+        val outOfKeyReport = com.example.domain.music.MusicTheory.HarmonicCoherenceReport(
+            scorePercent = 72,
+            totalNotes = 25,
+            outOfKeyNotes = 4,
+            summary = "4 out-of-key notes",
+        )
+        val alertSnap = com.example.domain.ai.SmartContextAdvisor.analyze(
+            currentRoute = "workspace",
+            project = project,
+            harmonicReport = outOfKeyReport,
+            isClipping = true,
+            hasSnapshots = false,
+            hasConfiguredApi = false,
+            hasActiveLocalModel = false,
+            promptBriefBlank = false,
+            variantsCount = 0,
+        )
+        assertEquals(2, alertSnap.alertCount)
+        assertTrue(alertSnap.healthScore < 65)
+        assertTrue(alertSnap.recommendations.any { it.id == "fix_clipping" })
+        assertTrue(alertSnap.recommendations.any { it.id == "fix_key" })
+
+        val homeSnap = com.example.domain.ai.SmartContextAdvisor.analyze(
+            currentRoute = "home",
+            project = project,
+            harmonicReport = com.example.domain.music.MusicTheory.HarmonicCoherenceReport(100, 20, 0, "ok"),
+            isClipping = false,
+            hasSnapshots = true,
+            hasConfiguredApi = false,
+            hasActiveLocalModel = false,
+            promptBriefBlank = false,
+            variantsCount = 0,
+        )
+        assertEquals(0, homeSnap.alertCount)
+        assertTrue(homeSnap.recommendations.any { it.id == "setup_free_api" })
+    }
+
+    @Test
+    fun `new directives balance mix, apply wide cinema master, and decrease energy respecting locked tracks`() {
+        val base = AlgorithmicMusicEngine.buildDefaultProject(seed = 99L)
+        val lockedBase = base.copy(
+            tracks = base.tracks.map { t ->
+                if (t.type == TrackType.DRUMS) t.copy(locked = true, volume = 0.91f) else t
+            }
+        )
+        val balanced = AlgorithmicMusicEngine.applyDirective(lockedBase, "BALANCE_MIX", seed = 100L)
+        assertEquals("Balanced Studio", balanced.mastering.presetName)
+        assertEquals(0.91f, balanced.tracks.first { it.type == TrackType.DRUMS }.volume, 0.001f)
+
+        val cinema = AlgorithmicMusicEngine.applyDirective(balanced, "MASTER_CINEMA", seed = 101L)
+        assertEquals("Wide Cinema", cinema.mastering.presetName)
+        assertEquals(-14.0f, cinema.mastering.targetLufs, 0.01f)
+        assertEquals(0.88f, cinema.mix.stereoWidth, 0.001f)
+
+        val calm = AlgorithmicMusicEngine.applyDirective(lockedBase, "DECREASE_ENERGY", seed = 102L)
+        assertEquals("Warm Tape", calm.mastering.presetName)
+        assertEquals(0.91f, calm.tracks.first { it.type == TrackType.DRUMS }.volume, 0.001f)
     }
 
     @Test
