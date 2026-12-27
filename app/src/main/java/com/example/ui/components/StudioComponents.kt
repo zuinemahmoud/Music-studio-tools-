@@ -159,8 +159,9 @@ fun CompactTransportBar(
     onTogglePlay: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
+    val totalSteps = project.sequencerStepCount.coerceIn(16, 64)
     val stepProgress by animateFloatAsState(
-        targetValue = if (isPlaying) (currentStep + 1) / 16f else 0f,
+        targetValue = if (isPlaying) ((currentStep % totalSteps) + 1) / totalSteps.toFloat() else 0f,
         label = "step_progress",
     )
 
@@ -213,7 +214,7 @@ fun CompactTransportBar(
                     color = MaterialTheme.colorScheme.surfaceContainerHigh,
                 ) {
                     Text(
-                        text = if (isPlaying) "STEP ${(currentStep + 1).toString().padStart(2, '0')}" else "${project.totalBars} BARS",
+                        text = if (isPlaying) "STEP ${((currentStep % totalSteps) + 1).toString().padStart(2, '0')}/$totalSteps" else "${project.totalBars} BARS",
                         style = MaterialTheme.typography.labelSmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                         modifier = Modifier.padding(horizontal = 8.dp, vertical = 5.dp),

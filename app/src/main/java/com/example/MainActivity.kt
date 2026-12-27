@@ -584,6 +584,9 @@ private fun MelodyLabRootApp(vm: MainViewModel) {
                                 onCacheFreesoundSample = vm::cacheFreesoundSample,
                                 onClearSampleCache = vm::clearSampleCache,
                                 onShareScript = vm::shareScriptIntent,
+                                onOpenSmartPopup = { showSmartPopup = true },
+                                onOpenThemePicker = { showThemePicker = true },
+                                onApplyQuickDirective = vm::applyDirective,
                             )
                         }
 

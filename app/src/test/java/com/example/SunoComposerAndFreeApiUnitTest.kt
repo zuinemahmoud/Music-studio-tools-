@@ -375,4 +375,119 @@ class SunoComposerAndFreeApiUnitTest {
         assertEquals("inst_303", outcome.project.tracks.first { it.type == TrackType.MAIN_BASS }.preset.id)
         assertEquals("Peak Punch", outcome.project.mastering.presetName)
     }
+
+    @Test
+    fun `sustained note renders continuously across step boundary without clicks or NaN`() {
+        val base = AlgorithmicMusicEngine.buildDefaultProject(seed = 11L)
+        val note = com.example.domain.model.NoteEvent(midiNote = 57, startStep = 0, durationSteps = 4, velocity = 0.9f)
+        val project = base.copy(
+            masterGain = 1.0f,
+            mix = base.mix.copy(reverbMix = 0f, chorusDepth = 0f, sidechainAmount = 0f, distortionDrive = 0f),
+            mastering = base.mastering.copy(warmSaturation = 0f),
+            tracks = base.tracks.map { t ->
+                if (t.type == TrackType.MAIN_MELODY) {
+                    t.copy(
+                        muted = false,
+                        solo = true,
+                        volume = 0.9f,
+                        pan = 0f,
+                        eqLowDb = 0f,
+                        eqMidDb = 0f,
+                        eqHighDb = 0f,
+                        notes = listOf(note),
+                        preset = t.preset.copy(
+                            waveform = com.example.domain.model.OscillatorWaveform.SAW,
+                            filterCutoffHz = 2800f,
+                            resonance = 0.2f,
+                            attackMs = 10,
+                            decayMs = 80,
+                            sustain = 0.85f,
+                            releaseMs = 80,
+                            lfoDepth = 0f,
+                            unisonVoices = 1,
+                        ),
+                    )
+                } else {
+                    t.copy(muted = true, solo = false)
+                }
+            },
+        )
+        val engine = com.example.domain.audio.DspAudioEngine()
+        val step0 = engine.renderStepStereoFloats(project, 0, 2048, com.example.domain.model.PatternSlot.A)
+        val step1 = engine.renderStepStereoFloats(project, 1, 2048, com.example.domain.model.PatternSlot.A)
+        assertTrue(step0.all { it.isFinite() && it in -1f..1f })
+        assertTrue(step1.all { it.isFinite() && it in -1f..1f })
+        // Boundary jump between last sample of step 0 and first sample of step 1 must stay smooth
+        val seamJumpL = abs(step1[0] - step0[step0.size - 2])
+        val seamJumpR = abs(step1[1] - step0[step0.size - 1])
+        assertTrue("Expected smooth left seam jump (<0.25), got $seamJumpL", seamJumpL < 0.25f)
+        assertTrue("Expected smooth right seam jump (<0.25), got $seamJumpR", seamJumpR < 0.25f)
+
+        // Reset clears persistent voice/FX state cleanly and reproduces identical step 0
+        engine.resetFxBuffers()
+        val replay0 = engine.renderStepStereoFloats(project, 0, 2048, com.example.domain.model.PatternSlot.A)
+        assertEquals(step0[512], replay0[512], 0.0001f)
+    }
+
+    @Test
+    fun `damped stereo reverb stays bounded and adds smooth tail over dry output`() {
+        val base = AlgorithmicMusicEngine.buildDefaultProject(seed = 22L)
+        val shortNote = com.example.domain.model.NoteEvent(midiNote = 64, startStep = 0, durationSteps = 1, velocity = 1.0f)
+        fun build(reverb: Float) = base.copy(
+            mix = base.mix.copy(reverbMix = reverb, chorusDepth = 0f, sidechainAmount = 0f),
+            tracks = base.tracks.map { t ->
+                if (t.type == TrackType.MAIN_MELODY) {
+                    t.copy(muted = false, solo = true, volume = 0.9f, notes = listOf(shortNote))
+                } else {
+                    t.copy(muted = true, solo = false)
+                }
+            },
+        )
+        val dryEngine = com.example.domain.audio.DspAudioEngine()
+        dryEngine.renderStepStereoFloats(build(0f), 0, 3072, com.example.domain.model.PatternSlot.A)
+        val dryTail = dryEngine.renderStepStereoFloats(build(0f), 1, 3072, com.example.domain.model.PatternSlot.A)
+
+        val wetEngine = com.example.domain.audio.DspAudioEngine()
+        wetEngine.renderStepStereoFloats(build(0.65f), 0, 3072, com.example.domain.model.PatternSlot.A)
+        val wetTail = wetEngine.renderStepStereoFloats(build(0.65f), 1, 3072, com.example.domain.model.PatternSlot.A)
+
+        assertTrue(wetTail.all { it.isFinite() && it in -1f..1f })
+        val dryEnergy = dryTail.sumOf { (it * it).toDouble() }
+        val wetEnergy = wetTail.sumOf { (it * it).toDouble() }
+        assertTrue("Expected damped reverb tail ($wetEnergy) > dry tail ($dryEnergy)", wetEnergy > dryEnergy + 1.0)
+    }
+
+    @Test
+    fun `conga bongo and perc voices render finite bounded audio without NaN`() {
+        val base = AlgorithmicMusicEngine.buildDefaultProject(seed = 33L)
+        val targetVoices = listOf(
+            com.example.domain.model.DrumVoice.CONGA,
+            com.example.domain.model.DrumVoice.BONGO,
+            com.example.domain.model.DrumVoice.PERC,
+        )
+        val rows = targetVoices.map { voice ->
+            com.example.domain.model.DrumPatternRow(
+                voice = voice,
+                steps = List(16) { it == 0 },
+                accentVelocity = List(16) { 0.9f },
+                muted = false,
+                solo = false,
+            )
+        }
+        val project = base.copy(
+            activePatternSlot = com.example.domain.model.PatternSlot.A,
+            patternBanks = base.patternBanks.map { bank ->
+                if (bank.slot == com.example.domain.model.PatternSlot.A) bank.copy(rows = rows) else bank
+            },
+            tracks = base.tracks.map { t ->
+                if (t.type == TrackType.DRUMS) t.copy(muted = false, solo = true, volume = 0.9f, drumRows = rows)
+                else t.copy(muted = true, solo = false)
+            },
+        )
+        val engine = com.example.domain.audio.DspAudioEngine()
+        val floats = engine.renderStepStereoFloats(project, 0, 4096, com.example.domain.model.PatternSlot.A)
+        assertTrue(floats.all { it.isFinite() && it in -1f..1f })
+        val peak = floats.maxOf { abs(it) }
+        assertTrue("Expected audible percussion peak (>0.05), got $peak", peak > 0.05f)
+    }
 }

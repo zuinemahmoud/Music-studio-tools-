@@ -28,13 +28,17 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.Redo
 import androidx.compose.material.icons.automirrored.rounded.Undo
+import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.AudioFile
+import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material.icons.rounded.ContentCopy
 import androidx.compose.material.icons.rounded.DeleteOutline
 import androidx.compose.material.icons.rounded.Download
 import androidx.compose.material.icons.rounded.FolderOpen
 import androidx.compose.material.icons.rounded.Lock
 import androidx.compose.material.icons.rounded.LockOpen
+import androidx.compose.material.icons.rounded.Palette
+import androidx.compose.material.icons.rounded.Remove
 import androidx.compose.material.icons.rounded.Share
 import androidx.compose.material.icons.rounded.Star
 import androidx.compose.material.icons.rounded.StarOutline
@@ -42,6 +46,7 @@ import androidx.compose.material.icons.automirrored.rounded.VolumeOff
 import androidx.compose.material.icons.automirrored.rounded.VolumeUp
 import androidx.compose.material3.Button
 import androidx.compose.material3.FilterChip
+import androidx.compose.material3.TextButton
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -181,12 +186,16 @@ fun StudioWorkspaceScreen(
     onCacheFreesoundSample: (FreesoundSampleResult) -> Unit = {},
     onClearSampleCache: () -> Unit = {},
     onShareScript: () -> Intent,
+    onOpenSmartPopup: () -> Unit = {},
+    onOpenThemePicker: () -> Unit = {},
+    onApplyQuickDirective: (String, String) -> Unit = { _, _ -> },
     modifier: Modifier = Modifier,
 ) {
     val context = LocalContext.current
     val project = uiState.currentProject
     var selectedTab by remember { mutableStateOf(WorkspaceTab.DRUMS) }
     var selectedSynthTrack by remember { mutableStateOf(TrackType.MAIN_MELODY) }
+    var keyboardOctave by remember { mutableStateOf(4) }
 
     LazyColumn(
         modifier = modifier.fillMaxSize(),
@@ -260,15 +269,75 @@ fun StudioWorkspaceScreen(
                             )
                         }
                     }
-                    Slider(
-                        value = project.bpm.toFloat(),
-                        onValueChange = { onBpmChange(it.toInt()) },
-                        valueRange = 60f..200f,
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .testTag("workspace_bpm_slider"),
-                    )
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(4.dp),
+                    ) {
+                        IconButton(
+                            onClick = { onBpmChange((project.bpm - 1).coerceIn(60, 200)) },
+                            modifier = Modifier.testTag("workspace_bpm_minus"),
+                        ) {
+                            Icon(Icons.Rounded.Remove, contentDescription = "Diminuer le BPM")
+                        }
+                        Slider(
+                            value = project.bpm.toFloat(),
+                            onValueChange = { onBpmChange(it.toInt()) },
+                            valueRange = 60f..200f,
+                            modifier = Modifier
+                                .weight(1f)
+                                .testTag("workspace_bpm_slider"),
+                        )
+                        IconButton(
+                            onClick = { onBpmChange((project.bpm + 1).coerceIn(60, 200)) },
+                            modifier = Modifier.testTag("workspace_bpm_plus"),
+                        ) {
+                            Icon(Icons.Rounded.Add, contentDescription = "Augmenter le BPM")
+                        }
+                    }
                 }
+            }
+        }
+
+        // One-Tap Comfort & Sound Quick Strip
+        item {
+            Row(
+                modifier = Modifier.horizontalScroll(rememberScrollState()),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                FilterChip(
+                    selected = false,
+                    onClick = onOpenSmartPopup,
+                    leadingIcon = { Icon(Icons.Rounded.AutoAwesome, contentDescription = null, modifier = Modifier.size(16.dp)) },
+                    label = { Text("Popup IA") },
+                    modifier = Modifier.testTag("workspace_open_smart_popup"),
+                )
+                FilterChip(
+                    selected = false,
+                    onClick = { onApplyQuickDirective("BALANCE_MIX", "Équilibrer Mix") },
+                    label = { Text("Équilibrer Mix") },
+                )
+                FilterChip(
+                    selected = false,
+                    onClick = { onApplyQuickDirective("MASTER_WARM", "Warm Tape") },
+                    label = { Text("Warm Tape") },
+                )
+                FilterChip(
+                    selected = false,
+                    onClick = { onApplyQuickDirective("MASTER_CLUB", "Club Punch") },
+                    label = { Text("Club Punch") },
+                )
+                FilterChip(
+                    selected = false,
+                    onClick = { onApplyQuickDirective("MASTER_CINEMA", "Wide Cinema") },
+                    label = { Text("Wide Cinema") },
+                )
+                FilterChip(
+                    selected = false,
+                    onClick = onOpenThemePicker,
+                    leadingIcon = { Icon(Icons.Rounded.Palette, contentDescription = null, modifier = Modifier.size(16.dp)) },
+                    label = { Text("Thèmes") },
+                )
             }
         }
 
@@ -355,8 +424,8 @@ fun StudioWorkspaceScreen(
             WorkspaceTab.SYNTH -> {
                 val track = project.tracks.firstOrNull { it.type == selectedSynthTrack }
                     ?: project.tracks.first { !it.type.isPercussive }
-                val pianoNotes = MusicTheory.scaleNotes(project.rootKey, project.scale, 4) +
-                    listOf(MusicTheory.scaleNotes(project.rootKey, project.scale, 5).first())
+                val pianoNotes = MusicTheory.scaleNotes(project.rootKey, project.scale, keyboardOctave) +
+                    listOf(MusicTheory.scaleNotes(project.rootKey, project.scale, (keyboardOctave + 1).coerceAtMost(6)).first())
 
                 item {
                     Surface(
@@ -413,20 +482,18 @@ fun StudioWorkspaceScreen(
                                     )
                                 }
                             }
-                            Column {
-                                Text(
-                                    "Cutoff: ${track.preset.filterCutoffHz.toInt()} Hz • Resonance: ${(track.preset.resonance * 100).toInt()}%",
-                                    style = MaterialTheme.typography.labelMedium,
-                                )
+                            Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                                Text("Cutoff: ${track.preset.filterCutoffHz.toInt()} Hz", style = MaterialTheme.typography.labelMedium)
                                 Slider(
                                     value = track.preset.filterCutoffHz,
                                     onValueChange = { onUpdateCutoff(track.type, it) },
                                     valueRange = 80f..8500f,
                                 )
+                                Text("Resonance: ${(track.preset.resonance * 100).toInt()}%", style = MaterialTheme.typography.labelMedium)
                                 Slider(
                                     value = track.preset.resonance,
                                     onValueChange = { onUpdateResonance(track.type, it) },
-                                    valueRange = 0f..0.88f,
+                                    valueRange = 0f..0.86f,
                                 )
                             }
                             Row(
@@ -452,43 +519,82 @@ fun StudioWorkspaceScreen(
                                 onValueChange = { onUpdateDetune(track.type, it, track.preset.unisonVoices) },
                                 valueRange = 0f..45f,
                             )
-                            Text(
-                                "LFO Vibrato/Tremolo: ${"%.1f".format(track.preset.lfoRateHz)} Hz • ${(track.preset.lfoDepth * 100).toInt()}%",
-                                style = MaterialTheme.typography.labelMedium,
-                            )
-                            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                Slider(
-                                    value = track.preset.lfoRateHz,
-                                    onValueChange = { onUpdateLfo(track.type, it, track.preset.lfoDepth) },
-                                    valueRange = 0f..12f,
-                                    modifier = Modifier.weight(1f),
-                                )
-                                Slider(
-                                    value = track.preset.lfoDepth,
-                                    onValueChange = { onUpdateLfo(track.type, track.preset.lfoRateHz, it) },
-                                    valueRange = 0f..1f,
-                                    modifier = Modifier.weight(1f),
-                                )
+                            Text("LFO Vibrato / Tremolo", style = MaterialTheme.typography.labelMedium)
+                            Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text("Rate: ${"%.1f".format(track.preset.lfoRateHz)} Hz", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                    Slider(
+                                        value = track.preset.lfoRateHz,
+                                        onValueChange = { onUpdateLfo(track.type, it, track.preset.lfoDepth) },
+                                        valueRange = 0f..12f,
+                                    )
+                                }
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text("Depth: ${(track.preset.lfoDepth * 100).toInt()}%", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                    Slider(
+                                        value = track.preset.lfoDepth,
+                                        onValueChange = { onUpdateLfo(track.type, track.preset.lfoRateHz, it) },
+                                        valueRange = 0f..1f,
+                                    )
+                                }
                             }
-                            Text(
-                                "ADSR Envelope: A ${track.preset.attackMs}ms • D ${track.preset.decayMs}ms • S ${(track.preset.sustain * 100).toInt()}% • R ${track.preset.releaseMs}ms",
-                                style = MaterialTheme.typography.labelMedium,
-                            )
-                            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                Slider(
-                                    value = track.preset.attackMs.toFloat(),
-                                    onValueChange = { onUpdateAdsr(track.type, it.toInt(), track.preset.decayMs, track.preset.sustain, track.preset.releaseMs) },
-                                    valueRange = 1f..600f,
-                                    modifier = Modifier.weight(1f),
-                                )
-                                Slider(
-                                    value = track.preset.releaseMs.toFloat(),
-                                    onValueChange = { onUpdateAdsr(track.type, track.preset.attackMs, track.preset.decayMs, track.preset.sustain, it.toInt()) },
-                                    valueRange = 20f..1200f,
-                                    modifier = Modifier.weight(1f),
-                                )
+                            Text("Enveloppe ADSR", style = MaterialTheme.typography.labelMedium)
+                            Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text("Attack: ${track.preset.attackMs} ms", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                    Slider(
+                                        value = track.preset.attackMs.toFloat(),
+                                        onValueChange = { onUpdateAdsr(track.type, it.toInt(), track.preset.decayMs, track.preset.sustain, track.preset.releaseMs) },
+                                        valueRange = 4f..600f,
+                                    )
+                                }
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text("Decay: ${track.preset.decayMs} ms", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                    Slider(
+                                        value = track.preset.decayMs.toFloat(),
+                                        onValueChange = { onUpdateAdsr(track.type, track.preset.attackMs, it.toInt(), track.preset.sustain, track.preset.releaseMs) },
+                                        valueRange = 10f..1200f,
+                                    )
+                                }
                             }
-                            Text("Playable Virtual Keyboard (${project.rootKey.displayName} ${project.scale.displayName})", style = MaterialTheme.typography.titleSmall)
+                            Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text("Sustain: ${(track.preset.sustain * 100).toInt()}%", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                    Slider(
+                                        value = track.preset.sustain,
+                                        onValueChange = { onUpdateAdsr(track.type, track.preset.attackMs, track.preset.decayMs, it, track.preset.releaseMs) },
+                                        valueRange = 0.05f..1f,
+                                    )
+                                }
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text("Release: ${track.preset.releaseMs} ms", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                    Slider(
+                                        value = track.preset.releaseMs.toFloat(),
+                                        onValueChange = { onUpdateAdsr(track.type, track.preset.attackMs, track.preset.decayMs, track.preset.sustain, it.toInt()) },
+                                        valueRange = 25f..1500f,
+                                    )
+                                }
+                            }
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                            ) {
+                                Text(
+                                    "Clavier (${project.rootKey.displayName} ${project.scale.displayName} • Oct $keyboardOctave)",
+                                    style = MaterialTheme.typography.titleSmall,
+                                    modifier = Modifier.weight(1f),
+                                )
+                                Row(verticalAlignment = Alignment.CenterVertically) {
+                                    IconButton(onClick = { keyboardOctave = (keyboardOctave - 1).coerceAtLeast(2) }) {
+                                        Icon(Icons.Rounded.Remove, contentDescription = "Octave inférieure")
+                                    }
+                                    Text("C$keyboardOctave", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.primary)
+                                    IconButton(onClick = { keyboardOctave = (keyboardOctave + 1).coerceAtMost(5) }) {
+                                        Icon(Icons.Rounded.Add, contentDescription = "Octave supérieure")
+                                    }
+                                }
+                            }
                             Row(
                                 modifier = Modifier.fillMaxWidth(),
                                 horizontalArrangement = Arrangement.spacedBy(6.dp),
@@ -499,18 +605,19 @@ fun StudioWorkspaceScreen(
                                             .weight(1f)
                                             .height(92.dp)
                                             .clickable { onAuditionNote(midi, track.preset.waveform) },
-                                        shape = RoundedCornerShape(10.dp),
+                                        shape = RoundedCornerShape(12.dp),
                                         color = MaterialTheme.colorScheme.surfaceContainerLowest,
                                         border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
                                     ) {
                                         Box(
                                             contentAlignment = Alignment.BottomCenter,
-                                            modifier = Modifier.padding(bottom = 8.dp),
+                                            modifier = Modifier.padding(bottom = 10.dp),
                                         ) {
                                             Text(
                                                 text = MusicTheory.midiToName(midi),
                                                 style = MaterialTheme.typography.labelSmall,
                                                 color = MaterialTheme.colorScheme.primary,
+                                                fontWeight = FontWeight.SemiBold,
                                             )
                                         }
                                     }
@@ -650,31 +757,47 @@ fun StudioWorkspaceScreen(
                                     modifier = Modifier.weight(1f),
                                 )
                             }
-                            Row(
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(4.dp),
-                            ) {
-                                Text("EQ Low ${trk.eqLowDb.toInt()}dB", style = MaterialTheme.typography.labelSmall)
-                                Slider(
-                                    value = trk.eqLowDb,
-                                    onValueChange = { onUpdateTrackEq(trk.id, it, trk.eqMidDb, trk.eqHighDb) },
-                                    valueRange = -12f..12f,
-                                    modifier = Modifier.weight(1f),
-                                )
-                                Text("Mid ${trk.eqMidDb.toInt()}dB", style = MaterialTheme.typography.labelSmall)
-                                Slider(
-                                    value = trk.eqMidDb,
-                                    onValueChange = { onUpdateTrackEq(trk.id, trk.eqLowDb, it, trk.eqHighDb) },
-                                    valueRange = -12f..12f,
-                                    modifier = Modifier.weight(1f),
-                                )
-                                Text("Hi ${trk.eqHighDb.toInt()}dB", style = MaterialTheme.typography.labelSmall)
-                                Slider(
-                                    value = trk.eqHighDb,
-                                    onValueChange = { onUpdateTrackEq(trk.id, trk.eqLowDb, trk.eqMidDb, it) },
-                                    valueRange = -12f..12f,
-                                    modifier = Modifier.weight(1f),
-                                )
+                            Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    verticalAlignment = Alignment.CenterVertically,
+                                ) {
+                                    Text("EQ 3 bandes", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.primary)
+                                    TextButton(
+                                        onClick = { onUpdateTrackEq(trk.id, 0f, 0f, 0f) },
+                                        contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp),
+                                    ) {
+                                        Text("Reset EQ", style = MaterialTheme.typography.labelSmall)
+                                    }
+                                }
+                                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                    Text("Low ${trk.eqLowDb.toInt()} dB", style = MaterialTheme.typography.labelSmall, modifier = Modifier.width(64.dp))
+                                    Slider(
+                                        value = trk.eqLowDb,
+                                        onValueChange = { onUpdateTrackEq(trk.id, it, trk.eqMidDb, trk.eqHighDb) },
+                                        valueRange = -12f..12f,
+                                        modifier = Modifier.weight(1f),
+                                    )
+                                }
+                                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                    Text("Mid ${trk.eqMidDb.toInt()} dB", style = MaterialTheme.typography.labelSmall, modifier = Modifier.width(64.dp))
+                                    Slider(
+                                        value = trk.eqMidDb,
+                                        onValueChange = { onUpdateTrackEq(trk.id, trk.eqLowDb, it, trk.eqHighDb) },
+                                        valueRange = -12f..12f,
+                                        modifier = Modifier.weight(1f),
+                                    )
+                                }
+                                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                    Text("High ${trk.eqHighDb.toInt()} dB", style = MaterialTheme.typography.labelSmall, modifier = Modifier.width(64.dp))
+                                    Slider(
+                                        value = trk.eqHighDb,
+                                        onValueChange = { onUpdateTrackEq(trk.id, trk.eqLowDb, trk.eqMidDb, it) },
+                                        valueRange = -12f..12f,
+                                        modifier = Modifier.weight(1f),
+                                    )
+                                }
                             }
                         }
                     }
@@ -894,6 +1017,6 @@ fun StudioWorkspaceScreen(
             }
         }
 
-        item { Spacer(Modifier.height(12.dp)) }
+        item { Spacer(Modifier.height(76.dp)) }
     }
 }

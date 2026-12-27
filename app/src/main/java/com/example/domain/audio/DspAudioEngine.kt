@@ -171,20 +171,43 @@ class DspAudioEngine {
     val sidechainGainReductionDb: StateFlow<Float> = _sidechainGainReductionDb.asStateFlow()
 
     // Guarded by dspLock — single active session ownership prevents races with stop()/restart
+    private data class VoiceKey(val trackOrdinal: Int, val midiNote: Int, val startStep: Int)
+    private data class VoiceState(
+        var phase1: Double = 0.0,
+        var phase2: Double = 0.25,
+        var svfLow: Float = 0f,
+        var svfBand: Float = 0f,
+        var lastStep: Int = -1,
+    )
+    private val activeVoiceStates = HashMap<VoiceKey, VoiceState>(32)
+    private var lastRenderedStep: Int = -1
+
     private val reverbDelayL = FloatArray((SAMPLE_RATE * 0.089).toInt())
     private val reverbDelayR = FloatArray((SAMPLE_RATE * 0.127).toInt())
+    private val reverbDiffL = FloatArray((SAMPLE_RATE * 0.037).toInt())
+    private val reverbDiffR = FloatArray((SAMPLE_RATE * 0.043).toInt())
     private var reverbWriteL = 0
     private var reverbWriteR = 0
+    private var reverbDiffWriteL = 0
+    private var reverbDiffWriteR = 0
+    private var reverbLpL = 0f
+    private var reverbLpR = 0f
     private val chorusDelayL = FloatArray((SAMPLE_RATE * 0.032).toInt())
     private val chorusDelayR = FloatArray((SAMPLE_RATE * 0.032).toInt())
     private var chorusWriteIdx = 0
     private var chorusPhase = 0.0
     private var sidechainEnvState = 1.0f // 1.0 = no ducking; < 1.0 = ducked
 
-    // Reusable scratch buffers (guarded by dspLock) to cut GC churn in audio loop
+    // Reusable scratch buffers (guarded by dspLock) to eliminate GC pauses in audio loop
     private var scratchLeft = FloatArray(4096)
     private var scratchRight = FloatArray(4096)
+    private var scratchTrackLeft = FloatArray(4096)
+    private var scratchTrackRight = FloatArray(4096)
+    private var scratchSidechain = FloatArray(4096)
     private var scratchDrumMono = FloatArray(4096)
+
+    // Reusable single-slot audition tracking to prevent overlapping AudioTrack crackles
+    private var activeAuditionJob: Job? = null
 
     @Volatile
     private var activeProject: MusicProject? = null
@@ -230,7 +253,7 @@ class DspAudioEngine {
                             .setChannelMask(AudioFormat.CHANNEL_OUT_STEREO)
                             .build()
                     )
-                    .setBufferSizeInBytes(minBuf * 2)
+                    .setBufferSizeInBytes(minBuf * 3)
                     .setTransferMode(AudioTrack.MODE_STREAM)
                     .build()
             }.onFailure {
@@ -328,10 +351,18 @@ class DspAudioEngine {
     }
 
     private fun resetFxBuffersLocked() {
+        activeVoiceStates.clear()
+        lastRenderedStep = -1
         reverbDelayL.fill(0f)
         reverbDelayR.fill(0f)
+        reverbDiffL.fill(0f)
+        reverbDiffR.fill(0f)
         reverbWriteL = 0
         reverbWriteR = 0
+        reverbDiffWriteL = 0
+        reverbDiffWriteR = 0
+        reverbLpL = 0f
+        reverbLpR = 0f
         chorusDelayL.fill(0f)
         chorusDelayR.fill(0f)
         chorusWriteIdx = 0
@@ -371,15 +402,27 @@ class DspAudioEngine {
         synchronized(dspLock) { resetFxBuffersLocked() }
     }
 
-    fun auditionNote(midiNote: Int, waveform: OscillatorWaveform, durationMs: Int = 260, volume: Float = 0.55f) {
-        scope.launch {
+    fun auditionNote(midiNote: Int, waveform: OscillatorWaveform, durationMs: Int = 280, volume: Float = 0.50f) {
+        activeAuditionJob?.cancel()
+        activeAuditionJob = scope.launch {
             val count = (SAMPLE_RATE * (durationMs / 1000.0)).toInt().coerceAtLeast(256)
             val freq = MusicTheory.midiToFrequency(midiNote)
+            val dt = freq / SAMPLE_RATE
             val pcm = ShortArray(count * 2)
+            var phase = 0.0
+            var lp = 0.0
+            val lpAlpha = 0.36
+            val attackSamples = (SAMPLE_RATE * 0.008).toInt().coerceAtLeast(16)
+            val releaseSamples = (SAMPLE_RATE * 0.045).toInt().coerceAtLeast(32)
             for (i in 0 until count) {
-                val t = i.toDouble() / SAMPLE_RATE
-                val env = (1.0 - i.toDouble() / count).coerceAtLeast(0.0) * (i.toDouble() / 120.0).coerceAtMost(1.0)
-                val s = (tanh(sampleOsc(waveform, freq * t) * env * volume) * 28000.0).toInt().coerceIn(-32767, 32767).toShort()
+                phase += dt
+                val raw = sampleOsc(waveform, phase, dt)
+                lp += lpAlpha * (raw - lp)
+                val attack = (i.toDouble() / attackSamples).coerceIn(0.0, 1.0)
+                val decay = exp(-3.0 * i.toDouble() / count)
+                val tailFade = ((count - 1 - i).toDouble() / releaseSamples).coerceIn(0.0, 1.0)
+                val env = attack * decay * tailFade
+                val s = (tanh(lp * env * volume * 1.1) * 26000.0).toInt().coerceIn(-32767, 32767).toShort()
                 pcm[i * 2] = s
                 pcm[i * 2 + 1] = s
             }
@@ -388,20 +431,23 @@ class DspAudioEngine {
     }
 
     fun auditionDrum(voice: DrumVoice, gain: Float = 0.85f, pan: Float = 0f) {
-        scope.launch {
-            val count = (SAMPLE_RATE * 0.24).toInt()
+        activeAuditionJob?.cancel()
+        activeAuditionJob = scope.launch {
+            val count = (SAMPLE_RATE * 0.26).toInt()
             val left = FloatArray(count)
             val right = FloatArray(count)
             val (lg, rg) = equalPowerGains(pan)
             synchronized(dspLock) {
-                addDrumVoiceStereo(left, right, voice, gain * 0.65f, lg, rg, Random(voice.midiNote), 0, count)
+                addDrumVoiceStereo(left, right, voice, gain * 0.62f, lg, rg, Random(voice.midiNote), 0, count)
             }
             val pcm = ShortArray(count * 2)
+            val fadeOut = (SAMPLE_RATE * 0.015).toInt().coerceAtLeast(16)
             for (i in 0 until count) {
-                pcm[i * 2] = (tanh(left[i].toDouble()) * 30000.0).toInt().coerceIn(-32767, 32767).toShort()
-                pcm[i * 2 + 1] = (tanh(right[i].toDouble()) * 30000.0).toInt().coerceIn(-32767, 32767).toShort()
+                val tail = ((count - 1 - i).toFloat() / fadeOut).coerceIn(0f, 1f)
+                pcm[i * 2] = (tanh((left[i] * tail).toDouble()) * 27000.0).toInt().coerceIn(-32767, 32767).toShort()
+                pcm[i * 2 + 1] = (tanh((right[i] * tail).toDouble()) * 27000.0).toInt().coerceIn(-32767, 32767).toShort()
             }
-            playOneShotStereo(pcm, 240)
+            playOneShotStereo(pcm, 260)
         }
     }
 
@@ -482,11 +528,22 @@ class DspAudioEngine {
         if (scratchLeft.size < sampleCount) {
             scratchLeft = FloatArray(sampleCount)
             scratchRight = FloatArray(sampleCount)
+            scratchTrackLeft = FloatArray(sampleCount)
+            scratchTrackRight = FloatArray(sampleCount)
+            scratchSidechain = FloatArray(sampleCount)
         }
         val left = scratchLeft
         val right = scratchRight
         left.fill(0f, 0, sampleCount)
         right.fill(0f, 0, sampleCount)
+
+        // Purge stale voice states if playback jumped backwards/discontinuously
+        val melodicLoopLenCheck = project.sequencerStepCount.coerceIn(16, 64)
+        val curMelodicStep = step % melodicLoopLenCheck
+        if (lastRenderedStep >= 0 && curMelodicStep != (lastRenderedStep + 1) % melodicLoopLenCheck && curMelodicStep != lastRenderedStep) {
+            activeVoiceStates.clear()
+        }
+        lastRenderedStep = curMelodicStep
 
         val hasSolo = project.tracks.any { it.solo }
         val rng = Random(step * 997 + project.randomSeed.toInt())
@@ -524,7 +581,7 @@ class DspAudioEngine {
 
         // Build continuous Attack/Release sidechain gain curve (prevents clicks/jumps across steps)
         val scDepth = project.mix.sidechainAmount.coerceIn(0f, 0.9f)
-        val scCurve = FloatArray(sampleCount)
+        val scCurve = scratchSidechain
         val attackSamples = (SAMPLE_RATE * 0.005).toInt().coerceAtLeast(1) // 5ms smooth attack
         val attackCoeff = exp(-1.0 / (SAMPLE_RATE * 0.0025)).toFloat()
         val releaseCoeff = exp(-1.0 / (SAMPLE_RATE * 0.12)).toFloat()
@@ -594,14 +651,15 @@ class DspAudioEngine {
                         TrackType.ATMOSPHERIC_PADS -> 0.42f
                         else -> 0.58f
                     }
-                    val cutoffHz = track.preset.filterCutoffHz.coerceIn(80f, 8500f).toDouble()
-                    val svfF = (2.0 * sin(PI * cutoffHz / SAMPLE_RATE)).coerceIn(0.015, 1.15).toFloat()
-                    val resQ = (1.0f - track.preset.resonance.coerceIn(0f, 0.88f) * 0.88f).coerceIn(0.12f, 1.0f)
+                    val cutoffHz = track.preset.filterCutoffHz.coerceIn(80f, (SAMPLE_RATE * 0.42f)).toDouble()
+                    // 2x oversampled SVF coefficient (warm & unconditionally stable across full cutoff range)
+                    val svfF = (2.0 * sin(PI * cutoffHz / (SAMPLE_RATE * 2.0))).coerceIn(0.008, 0.85).toFloat()
+                    val resQ = (1.0f - track.preset.resonance.coerceIn(0f, 0.86f) * 0.84f).coerceIn(0.16f, 1.0f)
                     val filterType = track.preset.filterType
-                    val attackSec = (track.preset.attackMs.coerceIn(1, 2000) / 1000.0)
+                    val attackSec = (track.preset.attackMs.coerceIn(4, 2000) / 1000.0)
                     val decaySec = (track.preset.decayMs.coerceIn(10, 4000) / 1000.0)
                     val sustainLvl = track.preset.sustain.coerceIn(0.05f, 1.0f).toDouble()
-                    val releaseSec = (track.preset.releaseMs.coerceIn(20, 4000) / 1000.0)
+                    val releaseSec = (track.preset.releaseMs.coerceIn(25, 4000) / 1000.0)
                     val stepDurSec = sampleCount.toDouble() / SAMPLE_RATE
                     val detuneRatio = 2.0.pow(track.preset.detuneCents.coerceIn(-100f, 100f) / 1200.0)
                     val unison = track.preset.unisonVoices.coerceIn(1, 2)
@@ -613,8 +671,10 @@ class DspAudioEngine {
                         sidechainActuallyApplied = true
                         actualMinGainApplied = min(actualMinGainApplied, minCurveGain)
                     }
-                    val trackLeft = FloatArray(sampleCount)
-                    val trackRight = FloatArray(sampleCount)
+                    val trackLeft = scratchTrackLeft
+                    val trackRight = scratchTrackRight
+                    trackLeft.fill(0f, 0, sampleCount)
+                    trackRight.fill(0f, 0, sampleCount)
                     val eqL = trackEqFiltersL[track.type.ordinal]
                     val eqR = trackEqFiltersR[track.type.ordinal]
                     val eqActive = abs(track.eqLowDb) >= 0.1f || abs(track.eqMidDb) >= 0.1f || abs(track.eqHighDb) >= 0.1f
@@ -623,14 +683,17 @@ class DspAudioEngine {
                         val noteStepOffset = (melodicStep - note.startStep).coerceAtLeast(0)
                         val noteElapsedStart = noteStepOffset * stepDurSec
                         val totalNoteDur = note.durationSteps.coerceAtLeast(1) * stepDurSec
-                        var svfLow = 0f
-                        var svfBand = 0f
-                        var phase1 = 0.0
-                        var phase2 = 0.25 // offset second unison oscillator phase
+                        val vKey = VoiceKey(track.type.ordinal, note.midiNote, note.startStep)
+                        val isContinuation = noteStepOffset > 0
+                        val vState = activeVoiceStates.getOrPut(vKey) { VoiceState() }
+                        var svfLow = if (isContinuation) vState.svfLow else 0f
+                        var svfBand = if (isContinuation) vState.svfBand else 0f
+                        var phase1 = if (isContinuation) vState.phase1 else 0.0
+                        var phase2 = if (isContinuation) vState.phase2 else 0.25
                         for (i in 0 until sampleCount) {
                             val localT = i.toDouble() / SAMPLE_RATE
                             val noteT = noteElapsedStart + localT
-                            // True ADSR envelope across multi-step notes
+                            // True ADSR envelope across multi-step notes with gentle micro-click protection
                             val adsr = when {
                                 noteT < attackSec -> (noteT / attackSec).coerceIn(0.0, 1.0)
                                 noteT < attackSec + decaySec -> {
@@ -644,16 +707,20 @@ class DspAudioEngine {
                                 }
                             }.coerceIn(0.0, 1.0)
                             val lfo = if (lfoRate > 0.05 && lfoDepth > 0.005) sin(2.0 * PI * lfoRate * noteT) else 0.0
-                            val vibratoRatio = 1.0 + lfo * lfoDepth * 0.018
-                            val tremolo = 1.0 - (0.5 - 0.5 * lfo) * lfoDepth * 0.25
+                            val vibratoRatio = 1.0 + lfo * lfoDepth * 0.015
+                            val tremolo = 1.0 - (0.5 - 0.5 * lfo) * lfoDepth * 0.22
 
                             val f1 = freq * vibratoRatio
-                            phase1 += f1 / SAMPLE_RATE
-                            val osc1 = sampleOsc(track.preset.waveform, phase1)
+                            val dt1 = f1 / SAMPLE_RATE
+                            phase1 += dt1
+                            if (phase1 >= 1.0) phase1 -= kotlin.math.floor(phase1)
+                            val osc1 = sampleOsc(track.preset.waveform, phase1, dt1)
                             val oscMixed = if (unison >= 2) {
                                 val f2 = freq * detuneRatio * vibratoRatio
-                                phase2 += f2 / SAMPLE_RATE
-                                (osc1 + sampleOsc(track.preset.waveform, phase2)) * 0.55
+                                val dt2 = f2 / SAMPLE_RATE
+                                phase2 += dt2
+                                if (phase2 >= 1.0) phase2 -= kotlin.math.floor(phase2)
+                                (osc1 + sampleOsc(track.preset.waveform, phase2, dt2)) * 0.55
                             } else {
                                 osc1
                             }
@@ -661,12 +728,15 @@ class DspAudioEngine {
                             val scEnv = if (applySidechain) scCurve[i] else 1.0f
                             val rawSample = (oscMixed * adsr * tremolo * note.velocity * note.expression * perNoteGain * scEnv).toFloat()
 
-                            // Chamberlin State-Variable Filter (stable across 22.05 kHz)
-                            svfLow += svfF * svfBand
-                            val svfHigh = rawSample - svfLow - resQ * svfBand
-                            svfBand += svfF * svfHigh
-                            svfLow = svfLow.coerceIn(-4f, 4f)
-                            svfBand = svfBand.coerceIn(-4f, 4f)
+                            // 2x Oversampled Chamberlin SVF (warm, smooth, alias-resistant)
+                            var svfHigh = 0f
+                            for (os in 0 until 2) {
+                                svfLow += svfF * svfBand
+                                svfHigh = rawSample - svfLow - resQ * svfBand
+                                svfBand += svfF * svfHigh
+                                svfLow = svfLow.coerceIn(-3f, 3f)
+                                svfBand = svfBand.coerceIn(-3f, 3f)
+                            }
 
                             val filtered = when (filterType) {
                                 FilterType.LOW_PASS -> svfLow
@@ -675,6 +745,14 @@ class DspAudioEngine {
                             }
                             trackLeft[i] += filtered * trkLeftGain
                             trackRight[i] += filtered * trkRightGain
+                        }
+                        vState.phase1 = phase1
+                        vState.phase2 = phase2
+                        vState.svfLow = svfLow
+                        vState.svfBand = svfBand
+                        vState.lastStep = melodicStep
+                        if (noteElapsedStart + stepDurSec >= totalNoteDur - 0.001) {
+                            activeVoiceStates.remove(vKey)
                         }
                     }
                     // Apply continuous true stereo 3-band crossover EQ cleanly per channel
@@ -691,6 +769,10 @@ class DspAudioEngine {
                     }
                 }
             }
+        }
+        // Clean up any finished voice states older than current step
+        if (activeVoiceStates.size > 48) {
+            activeVoiceStates.entries.removeAll { it.value.lastStep != melodicStep }
         }
 
         // Report real gain reduction actually applied to audible melodic tracks
@@ -725,16 +807,27 @@ class DspAudioEngine {
             val mixedL: Float
             val mixedR: Float
             if (reverbMix > 0.01f) {
-                val wetL = reverbDelayL[reverbWriteL]
-                val wetR = reverbDelayR[reverbWriteR]
-                val fb = (0.34f + reverbMix * 0.36f).coerceIn(0f, 0.72f)
-                reverbDelayL[reverbWriteL] = (dryL + wetR * fb).coerceIn(-2.5f, 2.5f)
-                reverbDelayR[reverbWriteR] = (dryR + wetL * fb).coerceIn(-2.5f, 2.5f)
+                // Short stereo diffuser taps + low-pass damped cross-feedback (warm room tail, zero metallic ring)
+                val dL = reverbDiffL[reverbDiffWriteL]
+                val dR = reverbDiffR[reverbDiffWriteR]
+                reverbDiffL[reverbDiffWriteL] = dryL + dL * 0.25f
+                reverbDiffR[reverbDiffWriteR] = dryR + dR * 0.25f
+                reverbDiffWriteL = (reverbDiffWriteL + 1) % reverbDiffL.size
+                reverbDiffWriteR = (reverbDiffWriteR + 1) % reverbDiffR.size
+
+                val rawWetL = reverbDelayL[reverbWriteL]
+                val rawWetR = reverbDelayR[reverbWriteR]
+                // 1-pole low-pass damping inside feedback loop removes harsh high-frequency ringing
+                reverbLpL += 0.34f * (rawWetL - reverbLpL)
+                reverbLpR += 0.34f * (rawWetR - reverbLpR)
+                val fb = (0.28f + reverbMix * 0.34f).coerceIn(0f, 0.66f)
+                reverbDelayL[reverbWriteL] = ((dryL * 0.65f + dL * 0.35f) + reverbLpR * fb).coerceIn(-2.0f, 2.0f)
+                reverbDelayR[reverbWriteR] = ((dryR * 0.65f + dR * 0.35f) + reverbLpL * fb).coerceIn(-2.0f, 2.0f)
                 reverbWriteL = (reverbWriteL + 1) % reverbDelayL.size
                 reverbWriteR = (reverbWriteR + 1) % reverbDelayR.size
 
-                mixedL = dryL * (1f - reverbMix * 0.32f) + wetL * (reverbMix * 0.52f)
-                mixedR = dryR * (1f - reverbMix * 0.32f) + wetR * (reverbMix * 0.52f)
+                mixedL = dryL * (1f - reverbMix * 0.28f) + reverbLpL * (reverbMix * 0.46f)
+                mixedR = dryR * (1f - reverbMix * 0.28f) + reverbLpR * (reverbMix * 0.46f)
             } else {
                 mixedL = dryL
                 mixedR = dryR
@@ -744,8 +837,8 @@ class DspAudioEngine {
             val preR = mixedR * drive * masterGain
             val p = max(abs(preL), abs(preR))
             if (p > maxAbs) maxAbs = p
-            val limL = tanh(preL.toDouble()).toFloat() * 0.93f
-            val limR = tanh(preR.toDouble()).toFloat() * 0.93f
+            val limL = tanh(preL.toDouble()).toFloat() * 0.89f
+            val limR = tanh(preR.toDouble()).toFloat() * 0.89f
             out[i * 2] = limL
             out[i * 2 + 1] = limR
         }
@@ -870,38 +963,75 @@ class DspAudioEngine {
                 }
             }
             DrumVoice.CONGA -> {
+                var phase = 0.0
                 for (k in 0 until count) {
                     val t = (k + phaseTrim).toDouble() / SAMPLE_RATE
-                    monoBuf[k] = (sin(2.0 * PI * (240.0 + 70.0 * exp(-t * 25.0)) * t) * exp(-t * 13.0) * gain * 0.85).toFloat()
+                    val freq = 225.0 + 95.0 * exp(-t * 25.0)
+                    phase += 2.0 * PI * freq / SAMPLE_RATE
+                    monoBuf[k] = (sin(phase) * exp(-t * 12.5) * gain * 0.85).toFloat()
                 }
             }
             DrumVoice.BONGO -> {
+                var phase = 0.0
                 for (k in 0 until count) {
                     val t = (k + phaseTrim).toDouble() / SAMPLE_RATE
-                    monoBuf[k] = (sin(2.0 * PI * (410.0 + 120.0 * exp(-t * 28.0)) * t) * exp(-t * 18.0) * gain * 0.78).toFloat()
+                    val freq = 390.0 + 140.0 * exp(-t * 28.0)
+                    phase += 2.0 * PI * freq / SAMPLE_RATE
+                    monoBuf[k] = (sin(phase) * exp(-t * 17.5) * gain * 0.78).toFloat()
                 }
             }
             DrumVoice.PERC -> {
+                var phase = 0.0
                 for (k in 0 until count) {
                     val t = (k + phaseTrim).toDouble() / SAMPLE_RATE
-                    monoBuf[k] = (sin(2.0 * PI * (560.0 + 180.0 * exp(-t * 32.0)) * t) * exp(-t * 26.0) * gain * 0.68).toFloat()
+                    val freq = 540.0 + 210.0 * exp(-t * 32.0)
+                    phase += 2.0 * PI * freq / SAMPLE_RATE
+                    monoBuf[k] = (sin(phase) * exp(-t * 25.0) * gain * 0.68).toFloat()
                 }
             }
         }
+        // Apply 1.2ms micro attack ramp to remove harsh speaker clicks on drum transients
+        val rampSamples = (SAMPLE_RATE * 0.0012).toInt().coerceAtLeast(1)
         for (k in 0 until count) {
-            val s = monoBuf[k]
+            val attack = if (k < rampSamples) k.toFloat() / rampSamples else 1f
+            val s = monoBuf[k] * attack
             left[startOffset + k] += s * panL
             right[startOffset + k] += s * panR
         }
     }
 
-    private fun sampleOsc(waveform: OscillatorWaveform, cycles: Double): Double {
+    /**
+     * PolyBLEP anti-aliasing correction removes harsh metallic aliasing on saw/square/pulse waves.
+     */
+    private fun polyBlep(t: Double, dt: Double): Double {
+        if (dt <= 0.0) return 0.0
+        return when {
+            t < dt -> {
+                val x = t / dt
+                x + x - x * x - 1.0
+            }
+            t > 1.0 - dt -> {
+                val x = (t - 1.0) / dt
+                x * x + x + x + 1.0
+            }
+            else -> 0.0
+        }
+    }
+
+    private fun sampleOsc(waveform: OscillatorWaveform, cycles: Double, dt: Double = 0.0): Double {
         val phase = cycles - kotlin.math.floor(cycles)
         return when (waveform) {
             OscillatorWaveform.SINE -> sin(2.0 * PI * phase)
-            OscillatorWaveform.SAW -> 2.0 * phase - 1.0
-            OscillatorWaveform.SQUARE -> if (phase < 0.5) 0.75 else -0.75
-            OscillatorWaveform.PULSE -> if (phase < 0.28) 0.85 else -0.45
+            OscillatorWaveform.SAW -> (2.0 * phase - 1.0) - polyBlep(phase, dt)
+            OscillatorWaveform.SQUARE -> {
+                val naive = if (phase < 0.5) 0.78 else -0.78
+                naive + 0.78 * polyBlep(phase, dt) - 0.78 * polyBlep((phase + 0.5) % 1.0, dt)
+            }
+            OscillatorWaveform.PULSE -> {
+                val pw = 0.28
+                val naive = if (phase < pw) 0.85 else -0.45
+                naive + 0.65 * polyBlep(phase, dt) - 0.65 * polyBlep((phase + (1.0 - pw)) % 1.0, dt)
+            }
             OscillatorWaveform.TRIANGLE -> 1.0 - 4.0 * abs(phase - 0.5)
             OscillatorWaveform.NOISE -> {
                 // Deterministic pseudo-random white noise keyed by cycle position (reproducible renders)
