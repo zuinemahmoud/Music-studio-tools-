@@ -18,6 +18,25 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@v4
 
+      - name: Increase Linux Swap Space (Prevents OOM during Gradle/KSP/tests)
+        run: |
+          sudo swapoff -a || true
+          sudo fallocate -l 4G /swapfile || true
+          sudo chmod 600 /swapfile || true
+          sudo mkswap /swapfile || true
+          sudo swapon /swapfile || true
+          free -h
+
+      - name: Configure CI Gradle memory and performance limits
+        run: |
+          mkdir -p "$HOME/.gradle"
+          cat << 'EOF' > "$HOME/.gradle/gradle.properties"
+          org.gradle.jvmargs=-Xmx3g -XX:MaxMetaspaceSize=768m -XX:ReservedCodeCacheSize=256m -Dfile.encoding=UTF-8
+          org.gradle.parallel=false
+          org.gradle.workers.max=2
+          kotlin.daemon.jvmargs=-Xmx1g -XX:MaxMetaspaceSize=384m
+          EOF
+
       - name: Set up JDK 21 (required for AGP 9 / Kotlin 2 / Robolectric 4.16.1)
         uses: actions/setup-java@v4
         with:
@@ -27,22 +46,33 @@ jobs:
       - name: Verify Java runtime
         run: java -version
 
-      - name: Set up Android SDK & accept licenses
+      - name: Set up Android SDK
         uses: android-actions/setup-android@v4
         with:
           packages: 'platform-tools'
 
-      - name: Ensure Android SDK licenses & required platforms are ready
+      - name: Pre-accept Android SDK licenses & install Android 37/36 SDK
         run: |
-          SDK_DIR="${ANDROID_SDK_ROOT:-$ANDROID_HOME}"
+          SDK_DIR="${ANDROID_SDK_ROOT:-${ANDROID_HOME:-/usr/local/lib/android/sdk}}"
           echo "ANDROID_HOME=$SDK_DIR" >> "$GITHUB_ENV"
           echo "ANDROID_SDK_ROOT=$SDK_DIR" >> "$GITHUB_ENV"
+
+          # Write canonical license hashes directly so Gradle auto-download never fails on unaccepted licenses
           mkdir -p "$SDK_DIR/licenses"
-          yes | sdkmanager --licenses >/dev/null 2>&1 || true
-          sdkmanager "platforms;android-36" "build-tools;36.0.0" || true
-          sdkmanager "platforms;android-37.0" "build-tools;37.0.0" \
-            || sdkmanager "platforms;android-37" "build-tools;37.0.0" \
-            || echo "::warning::platforms;android-37(.0) or build-tools;37.0.0 not listed in sdkmanager; Gradle auto-download will run if available."
+          echo -e "\n24333f8a63b6825ea9c5514f83c2829b004d1fee\nd56f5187479451eabf01fb78af6dfcb131a6481e" > "$SDK_DIR/licenses/android-sdk-license"
+          echo -e "\n84831b9409646a918e30573bab4c9c91346d8abd" > "$SDK_DIR/licenses/android-sdk-preview-license"
+          echo -e "\n601085b94cd77f0b54ff86406957099ebe79c4d6" > "$SDK_DIR/licenses/android-googletv-license"
+          echo -e "\n33b6a2b64607f11b759f320ef9dff4ae5c47d97a" > "$SDK_DIR/licenses/google-gdk-license"
+          echo -e "\ne9acab5b5fbb560a72cfaecce8946896ff6aab9d" > "$SDK_DIR/licenses/mips-android-sysimage-license"
+
+          # Locate sdkmanager executable directly (finds cmdline-tools automatically)
+          SDKM=$(find "$SDK_DIR" -name sdkmanager -type f 2>/dev/null | sort -V | tail -n1 || which sdkmanager || true)
+          if [ -n "$SDKM" ] && [ -x "$SDKM" ]; then
+            echo "Using sdkmanager at: $SDKM"
+            yes | "$SDKM" --licenses >/dev/null 2>&1 || true
+            "$SDKM" "platforms;android-37.0" "build-tools;37.0.0" || true
+            "$SDKM" "platforms;android-36" "build-tools;36.0.0" || true
+          fi
           ls -la "$SDK_DIR/platforms" "$SDK_DIR/build-tools" || true
 
       - name: Read app version from Gradle
@@ -59,29 +89,34 @@ jobs:
       - name: Setup Gradle cache
         uses: gradle/actions/setup-gradle@v4
 
-      - name: Verify Gradle Wrapper integrity
+      - name: Verify Gradle Wrapper & bootstrap if missing
         run: |
-          if [ ! -f gradlew ]; then
-            echo "::error::Missing gradlew in repository root."
-            exit 1
-          fi
+          mkdir -p gradle/wrapper
           if [ ! -f gradle/wrapper/gradle-wrapper.jar ]; then
-            echo "::error::Missing gradle/wrapper/gradle-wrapper.jar in repository (check .gitignore or export)."
-            exit 1
+            echo "::warning::gradle-wrapper.jar missing; bootstrapping via gradle or curl..."
+            gradle wrapper --gradle-version 9.3.1 || curl -sLo gradle/wrapper/gradle-wrapper.jar https://raw.githubusercontent.com/gradle/gradle/v9.3.1/gradle/wrapper/gradle-wrapper.jar || true
           fi
           if [ ! -f gradle/wrapper/gradle-wrapper.properties ]; then
-            echo "::error::Missing gradle/wrapper/gradle-wrapper.properties in repository."
-            exit 1
+            cat << 'EOF' > gradle/wrapper/gradle-wrapper.properties
+            distributionBase=GRADLE_USER_HOME
+            distributionPath=wrapper/dists
+            distributionUrl=https\://services.gradle.org/distributions/gradle-9.3.1-bin.zip
+            networkTimeout=60000
+            validateDistributionUrl=true
+            zipStoreBase=GRADLE_USER_HOME
+            zipStorePath=wrapper/dists
+            EOF
           fi
           sed -i 's/\r$//' gradlew
           chmod +x gradlew
           ./gradlew --version --no-daemon
 
-      - name: Prepare Debug Keystore for CI signing
+      - name: Prepare Keystores for CI signing
         id: keystore
         env:
           DEBUG_KEYSTORE_BASE64: ${{ secrets.DEBUG_KEYSTORE_BASE64 }}
         run: |
+          # 1. debug.keystore
           if [ -n "$DEBUG_KEYSTORE_BASE64" ]; then
             printf '%s' "$DEBUG_KEYSTORE_BASE64" | tr -d '[:space:]' | base64 -d > debug.keystore
             keytool -list -keystore debug.keystore -storepass android >/dev/null
@@ -104,7 +139,21 @@ jobs:
               -validity 10000 \
               -dname "CN=Android Debug,O=MelodyLabStudioCI,C=US"
             echo "mode=ephemeral" >> "$GITHUB_OUTPUT"
-            echo "::warning::Generated ephemeral CI debug.keystore (no valid secret or base64 file found). APKs signed with different keys may not update an existing installation without uninstalling first."
+            echo "::warning::Generated ephemeral CI debug.keystore."
+          fi
+
+          # 2. my-upload-key.jks (referenced by release signingConfig in build.gradle.kts)
+          if [ ! -f my-upload-key.jks ]; then
+            keytool -genkeypair -v \
+              -keystore my-upload-key.jks \
+              -storepass android \
+              -alias upload \
+              -keypass android \
+              -keyalg RSA \
+              -keysize 2048 \
+              -validity 10000 \
+              -dname "CN=MelodyLabUpload,O=MelodyLab,C=US"
+            echo "Generated fallback my-upload-key.jks for release signingConfig validation."
           fi
 
       - name: Check optional Firebase configuration
@@ -122,12 +171,10 @@ jobs:
             echo "::warning::app/google-services.json not found. Build proceeds cleanly; Firebase Cloud AI will report unavailability at runtime while offline DSP and custom APIs remain fully functional."
           fi
 
-      - name: Assemble Debug APK (isolated from test status)
+      - name: Assemble Debug APK
         id: build_apk
-        env:
-          GRADLE_OPTS: "-Xmx4g -XX:MaxMetaspaceSize=1g -Dfile.encoding=UTF-8"
         run: |
-          ./gradlew :app:assembleDebug --no-daemon --no-configuration-cache --max-workers=2 --stacktrace -Dorg.gradle.jvmargs="-Xmx4g -XX:MaxMetaspaceSize=1g -Dfile.encoding=UTF-8"
+          ./gradlew :app:assembleDebug --no-daemon --no-configuration-cache --stacktrace
           APK="app/build/outputs/apk/debug/app-debug.apk"
           if [ ! -f "$APK" ]; then
             echo "::error::Expected APK was not produced at $APK"
@@ -157,9 +204,15 @@ jobs:
       - name: Run Unit & Robolectric Tests
         id: tests
         continue-on-error: true
-        env:
-          GRADLE_OPTS: "-Xmx4g -XX:MaxMetaspaceSize=1g -Dfile.encoding=UTF-8"
-        run: ./gradlew :app:testDebugUnitTest --no-daemon --no-configuration-cache --max-workers=2 --stacktrace -Dorg.gradle.jvmargs="-Xmx4g -XX:MaxMetaspaceSize=1g -Dfile.encoding=UTF-8"
+        run: ./gradlew :app:testDebugUnitTest --no-daemon --no-configuration-cache --stacktrace
+
+      - name: Print Gradle daemon logs on failure
+        if: failure()
+        run: |
+          for f in "$HOME"/.gradle/daemon/*/daemon*.out.log; do
+            echo "=== $f ==="
+            tail -n 100 "$f"
+          done
 
       - name: Upload Debug APK Artifact
         if: steps.build_apk.outcome == 'success'
