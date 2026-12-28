@@ -746,6 +746,60 @@ object AudioAndMidiExporter {
         return (crc and 0xFFFF).toShort()
     }
 
+    /**
+     * Packages all unmuted stereo WAV stems, the Standard MIDI (.mid) file, and project metadata
+     * into a single shareable ZIP bundle inside the private exports directory.
+     */
+    fun exportStemsZip(
+        context: Context,
+        project: MusicProject,
+        engine: DspAudioEngine,
+        bitsPerSample: Int = 16,
+    ): ExportArtifact {
+        val validBits = if (bitsPerSample == 24) 24 else 16
+        val stems = exportTrackStems(context, project, engine, validBits)
+        val midi = exportMidi(context, project)
+        val safeName = project.title.lowercase().replace(Regex("[^a-z0-9]+"), "_").trim('_').ifBlank { "track" }
+        val outFile = File(exportsDir(context), "${safeName}_v${project.versionNumber}_bundle_${validBits}bit.zip")
+        java.util.zip.ZipOutputStream(java.io.BufferedOutputStream(outFile.outputStream())).use { zip ->
+            stems.forEach { stem ->
+                val f = File(stem.absolutePath)
+                if (f.exists()) {
+                    zip.putNextEntry(java.util.zip.ZipEntry("stems/${stem.fileName}"))
+                    f.inputStream().use { it.copyTo(zip) }
+                    zip.closeEntry()
+                }
+            }
+            val midiFile = File(midi.absolutePath)
+            if (midiFile.exists()) {
+                zip.putNextEntry(java.util.zip.ZipEntry(midi.fileName))
+                midiFile.inputStream().use { it.copyTo(zip) }
+                zip.closeEntry()
+            }
+            val manifest = buildString {
+                appendLine("Melody Lab Studio — Project Bundle")
+                appendLine("Title: ${project.title}")
+                appendLine("Genre: ${project.genre}")
+                appendLine("BPM: ${project.bpm}")
+                appendLine("Key: ${project.rootKey.displayName} ${project.scale.displayName}")
+                appendLine("BitDepth: ${validBits}-bit PCM")
+                appendLine("Stems: ${stems.size}")
+                stems.forEach { appendLine(" - ${it.fileName} (SHA-256: ${it.sha256.take(16)}...)") }
+            }.toByteArray(Charsets.UTF_8)
+            zip.putNextEntry(java.util.zip.ZipEntry("README_bundle.txt"))
+            zip.write(manifest)
+            zip.closeEntry()
+        }
+        val bytes = outFile.readBytes()
+        return ExportArtifact(
+            format = "ZIP Bundle (${stems.size} stems + MIDI)",
+            fileName = outFile.name,
+            absolutePath = outFile.absolutePath,
+            sizeBytes = outFile.length(),
+            sha256 = sha256Hex(bytes),
+        )
+    }
+
     fun sha256Hex(bytes: ByteArray): String {
         val digest = MessageDigest.getInstance("SHA-256").digest(bytes)
         return digest.joinToString("") { "%02x".format(it) }

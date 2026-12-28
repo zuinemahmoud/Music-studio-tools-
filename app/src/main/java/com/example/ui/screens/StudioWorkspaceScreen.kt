@@ -31,6 +31,7 @@ import androidx.compose.material.icons.automirrored.rounded.Undo
 import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.AudioFile
 import androidx.compose.material.icons.rounded.AutoAwesome
+import androidx.compose.material.icons.rounded.BookmarkAdd
 import androidx.compose.material.icons.rounded.ContentCopy
 import androidx.compose.material.icons.rounded.DeleteOutline
 import androidx.compose.material.icons.rounded.Download
@@ -39,11 +40,13 @@ import androidx.compose.material.icons.rounded.Lock
 import androidx.compose.material.icons.rounded.LockOpen
 import androidx.compose.material.icons.rounded.Palette
 import androidx.compose.material.icons.rounded.Remove
+import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material.icons.rounded.Share
 import androidx.compose.material.icons.rounded.Star
 import androidx.compose.material.icons.rounded.StarOutline
 import androidx.compose.material.icons.automirrored.rounded.VolumeOff
 import androidx.compose.material.icons.automirrored.rounded.VolumeUp
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.TextButton
@@ -51,9 +54,11 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Slider
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateListOf
@@ -166,14 +171,17 @@ fun StudioWorkspaceScreen(
     onUpdateMixReverb: (Float) -> Unit,
     onUpdateMixChorus: (Float) -> Unit,
     onUpdateMixDistortion: (Float) -> Unit,
+    onUpdateMixStereoWidth: (Float) -> Unit = {},
     onUpdateMasteringLufs: (Float) -> Unit,
     onExportMidi: () -> Unit,
     onExportWav: (Int) -> Unit = {},
     onSetExportBitDepth: (Int) -> Unit = {},
     onExportArrangementWav: (Int) -> Unit = {},
     onExportTrackStems: (Int) -> Unit = {},
+    onExportStemsZip: (Int) -> Unit = {},
     onExportFlac: (Int) -> Unit = {},
     onExportCompressedAudio: () -> Unit = {},
+    onTransformTrackNotes: (TrackType, String) -> Unit = { _, _ -> },
     onApplySynthPreset: (TrackType, SynthPreset) -> Unit = { _, _ -> },
     onUpdateFilterType: (TrackType, FilterType) -> Unit = { _, _ -> },
     onUpdateResonance: (TrackType, Float) -> Unit = { _, _ -> },
@@ -189,6 +197,15 @@ fun StudioWorkspaceScreen(
     onOpenSmartPopup: () -> Unit = {},
     onOpenThemePicker: () -> Unit = {},
     onApplyQuickDirective: (String, String) -> Unit = { _, _ -> },
+    userPresets: List<SynthPreset> = emptyList(),
+    favoritePresetIds: Set<String> = emptySet(),
+    onSaveOrDuplicatePreset: (SynthPreset, String, String?, TrackType?) -> Unit = { _, _, _, _ -> },
+    onDeleteUserPreset: (String) -> Unit = {},
+    onTogglePresetFavorite: (String) -> Unit = {},
+    onUpdateCutoffAutomationStep: (TrackType, Int, Float) -> Unit = { _, _, _ -> },
+    onApplyCutoffAutomationPreset: (TrackType, String) -> Unit = { _, _ -> },
+    onToggleSectionFilterSweep: (String) -> Unit = {},
+    onApplyArrangementPreset: (String) -> Unit = {},
     modifier: Modifier = Modifier,
 ) {
     val context = LocalContext.current
@@ -196,6 +213,10 @@ fun StudioWorkspaceScreen(
     var selectedTab by remember { mutableStateOf(WorkspaceTab.DRUMS) }
     var selectedSynthTrack by remember { mutableStateOf(TrackType.MAIN_MELODY) }
     var keyboardOctave by remember { mutableStateOf(4) }
+    var presetSearchQuery by remember { mutableStateOf("") }
+    var selectedPresetCategory by remember { mutableStateOf("Tous") }
+    var showSavePresetDialog by remember { mutableStateOf(false) }
+    var presetNameDraft by remember { mutableStateOf("") }
 
     LazyColumn(
         modifier = modifier.fillMaxSize(),
@@ -417,6 +438,7 @@ fun StudioWorkspaceScreen(
                         onRunSelfTestPhrase = onRunSelfTestPhrase,
                         onSendTranscribedToMelody = onSendTranscribedToMelody,
                         onExportTranscribedMidi = onExportTranscribedMidi,
+                        onTransformNotes = onTransformTrackNotes,
                     )
                 }
             }
@@ -443,18 +465,154 @@ fun StudioWorkspaceScreen(
                                 style = MaterialTheme.typography.bodySmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                             )
-                            Text("16 Instrument Presets", style = MaterialTheme.typography.labelMedium)
+                            val isCurFav = track.preset.id in favoritePresetIds
+                            val allAvailablePresets = remember(userPresets) { userPresets + SynthPresetLibrary.allPresets }
+                            val filteredPresets = remember(allAvailablePresets, presetSearchQuery, selectedPresetCategory, favoritePresetIds) {
+                                allAvailablePresets.filter { preset ->
+                                    val matchesQuery = presetSearchQuery.isBlank() ||
+                                        preset.name.contains(presetSearchQuery.trim(), ignoreCase = true) ||
+                                        preset.waveform.label.contains(presetSearchQuery.trim(), ignoreCase = true)
+                                    val matchesCat = when (selectedPresetCategory) {
+                                        "Tous" -> true
+                                        "Favoris" -> preset.id in favoritePresetIds
+                                        "Perso" -> preset.id.startsWith("user_")
+                                        else -> SynthPresetLibrary.presetCategory(preset) == selectedPresetCategory
+                                    }
+                                    matchesQuery && matchesCat
+                                }
+                            }
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                Text(
+                                    "${SynthPresetLibrary.allPresets.size} Presets + ${userPresets.size} Perso",
+                                    style = MaterialTheme.typography.labelMedium,
+                                )
+                                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                                    IconButton(onClick = { onTogglePresetFavorite(track.preset.id) }) {
+                                        Icon(
+                                            imageVector = if (isCurFav) Icons.Rounded.Star else Icons.Rounded.StarOutline,
+                                            contentDescription = "Favori preset",
+                                            tint = if (isCurFav) MaterialTheme.colorScheme.secondary else MaterialTheme.colorScheme.onSurfaceVariant,
+                                        )
+                                    }
+                                    OutlinedButton(
+                                        onClick = {
+                                            presetNameDraft = "${track.preset.name} Perso"
+                                            showSavePresetDialog = true
+                                        },
+                                        modifier = Modifier.testTag("save_user_preset_btn"),
+                                    ) {
+                                        Icon(Icons.Rounded.BookmarkAdd, contentDescription = null, modifier = Modifier.size(16.dp))
+                                        Spacer(Modifier.width(4.dp))
+                                        Text("Sauver / Dupliquer")
+                                    }
+                                }
+                            }
+                            OutlinedTextField(
+                                value = presetSearchQuery,
+                                onValueChange = { presetSearchQuery = it },
+                                leadingIcon = { Icon(Icons.Rounded.Search, contentDescription = null) },
+                                label = { Text("Rechercher preset synthé...") },
+                                singleLine = true,
+                                modifier = Modifier.fillMaxWidth(),
+                            )
                             Row(
                                 modifier = Modifier.horizontalScroll(rememberScrollState()),
                                 horizontalArrangement = Arrangement.spacedBy(6.dp),
                             ) {
-                                SynthPresetLibrary.allPresets.forEach { preset ->
+                                (SynthPresetLibrary.allCategories + listOf("Favoris", "Perso")).forEach { cat ->
                                     FilterChip(
-                                        selected = track.preset.id == preset.id,
-                                        onClick = { onApplySynthPreset(track.type, preset) },
-                                        label = { Text(preset.name, maxLines = 1) },
+                                        selected = selectedPresetCategory == cat,
+                                        onClick = { selectedPresetCategory = cat },
+                                        label = { Text(cat, maxLines = 1) },
                                     )
                                 }
+                            }
+                            Row(
+                                modifier = Modifier.horizontalScroll(rememberScrollState()),
+                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            ) {
+                                if (filteredPresets.isEmpty()) {
+                                    Text(
+                                        "Aucun preset pour ce filtre.",
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    )
+                                } else {
+                                    filteredPresets.forEach { preset ->
+                                        val isUser = preset.id.startsWith("user_")
+                                        val isFav = preset.id in favoritePresetIds
+                                        FilterChip(
+                                            selected = track.preset.id == preset.id,
+                                            onClick = { onApplySynthPreset(track.type, preset) },
+                                            label = {
+                                                Text(
+                                                    buildString {
+                                                        if (isFav) append("★ ")
+                                                        if (isUser) append("[Perso] ")
+                                                        append(preset.name)
+                                                    },
+                                                    maxLines = 1,
+                                                )
+                                            },
+                                            trailingIcon = if (isUser) {
+                                                {
+                                                    Icon(
+                                                        Icons.Rounded.DeleteOutline,
+                                                        contentDescription = "Supprimer preset",
+                                                        modifier = Modifier
+                                                            .size(16.dp)
+                                                            .clickable { onDeleteUserPreset(preset.id) },
+                                                    )
+                                                }
+                                            } else null,
+                                        )
+                                    }
+                                }
+                            }
+                            if (showSavePresetDialog) {
+                                AlertDialog(
+                                    onDismissRequest = { showSavePresetDialog = false },
+                                    title = { Text("Sauvegarder / Dupliquer Preset") },
+                                    text = {
+                                        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                                            Text(
+                                                "Enregistrez les réglages actuels (${track.preset.waveform.label}, ${track.preset.filterType.label} ${track.preset.filterCutoffHz.toInt()} Hz, ADSR) en tant que preset réutilisable.",
+                                                style = MaterialTheme.typography.bodySmall,
+                                            )
+                                            OutlinedTextField(
+                                                value = presetNameDraft,
+                                                onValueChange = { presetNameDraft = it },
+                                                label = { Text("Nom du preset") },
+                                                singleLine = true,
+                                            )
+                                        }
+                                    },
+                                    confirmButton = {
+                                        TextButton(onClick = {
+                                            onSaveOrDuplicatePreset(track.preset, presetNameDraft, null, track.type)
+                                            showSavePresetDialog = false
+                                        }) {
+                                            Text("Créer copie")
+                                        }
+                                    },
+                                    dismissButton = {
+                                        Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                                            if (track.preset.id.startsWith("user_")) {
+                                                TextButton(onClick = {
+                                                    onSaveOrDuplicatePreset(track.preset, presetNameDraft, track.preset.id, track.type)
+                                                    showSavePresetDialog = false
+                                                }) {
+                                                    Text("Écraser")
+                                                }
+                                            }
+                                            TextButton(onClick = { showSavePresetDialog = false }) { Text("Annuler") }
+                                        }
+                                    },
+                                )
                             }
                             Text("Oscillator Waveform", style = MaterialTheme.typography.labelMedium)
                             Row(
@@ -495,6 +653,106 @@ fun StudioWorkspaceScreen(
                                     onValueChange = { onUpdateResonance(track.type, it) },
                                     valueRange = 0f..0.86f,
                                 )
+                            }
+                            // Per-step SVF Cutoff Automation (16 steps)
+                            val autoCurve = remember(track.cutoffAutomation) {
+                                if (track.cutoffAutomation.size == 16) track.cutoffAutomation else List(16) { 1.0f }
+                            }
+                            val hasActiveAuto = track.cutoffAutomation.isNotEmpty()
+                            Column(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clip(RoundedCornerShape(12.dp))
+                                    .background(MaterialTheme.colorScheme.surfaceContainerLow)
+                                    .padding(10.dp),
+                                verticalArrangement = Arrangement.spacedBy(8.dp),
+                            ) {
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    verticalAlignment = Alignment.CenterVertically,
+                                ) {
+                                    Text(
+                                        if (hasActiveAuto) "Automation Cutoff (16 pas • active)" else "Automation Cutoff (16 pas)",
+                                        style = MaterialTheme.typography.labelMedium,
+                                        color = if (hasActiveAuto) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface,
+                                    )
+                                    Text(
+                                        "Tap pour cycler",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    )
+                                }
+                                Row(
+                                    modifier = Modifier.horizontalScroll(rememberScrollState()),
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                ) {
+                                    val autoPresets = listOf(
+                                        "FLAT" to "Plat",
+                                        "RISE" to "Montée",
+                                        "FALL" to "Descente",
+                                        "PULSE" to "Pulse",
+                                        "WAVE" to "Onde",
+                                        "RANDOM" to "Aléa",
+                                    )
+                                    autoPresets.forEach { (key, label) ->
+                                        FilterChip(
+                                            selected = key == "FLAT" && !hasActiveAuto,
+                                            onClick = { onApplyCutoffAutomationPreset(track.type, key) },
+                                            label = { Text(label, maxLines = 1) },
+                                            modifier = Modifier.testTag("cutoff_auto_preset_${key.lowercase()}"),
+                                        )
+                                    }
+                                }
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .horizontalScroll(rememberScrollState()),
+                                    horizontalArrangement = Arrangement.spacedBy(4.dp),
+                                    verticalAlignment = Alignment.Bottom,
+                                ) {
+                                    val activeStepMod = currentStep % 16
+                                    autoCurve.forEachIndexed { stepIdx, mult ->
+                                        val norm = ((mult - 0.25f) / 1.75f).coerceIn(0.08f, 1f)
+                                        val isNow = isPlaying && stepIdx == activeStepMod
+                                        Box(
+                                            modifier = Modifier
+                                                .minimumInteractiveComponentSize()
+                                                .width(28.dp)
+                                                .height(56.dp)
+                                                .clip(RoundedCornerShape(6.dp))
+                                                .background(
+                                                    if (isNow) MaterialTheme.colorScheme.primaryContainer
+                                                    else MaterialTheme.colorScheme.surfaceContainerHigh
+                                                )
+                                                .clickable {
+                                                    val next = when {
+                                                        mult < 0.6f -> 1.0f
+                                                        mult < 1.2f -> 1.55f
+                                                        mult < 1.7f -> 1.95f
+                                                        else -> 0.35f
+                                                    }
+                                                    onUpdateCutoffAutomationStep(track.type, stepIdx, next)
+                                                }
+                                                .testTag("cutoff_auto_step_$stepIdx"),
+                                            contentAlignment = Alignment.BottomCenter,
+                                        ) {
+                                            Box(
+                                                modifier = Modifier
+                                                    .fillMaxWidth()
+                                                    .height((48f * norm).dp)
+                                                    .clip(RoundedCornerShape(topStart = 4.dp, topEnd = 4.dp))
+                                                    .background(
+                                                        when {
+                                                            isNow -> MaterialTheme.colorScheme.primary
+                                                            hasActiveAuto -> MaterialTheme.colorScheme.secondary
+                                                            else -> MaterialTheme.colorScheme.outline
+                                                        }
+                                                    ),
+                                            )
+                                        }
+                                    }
+                                }
                             }
                             Row(
                                 modifier = Modifier.fillMaxWidth(),
@@ -648,6 +906,24 @@ fun StudioWorkspaceScreen(
                                 style = MaterialTheme.typography.labelMedium,
                                 color = MaterialTheme.colorScheme.primary,
                             )
+                            Row(
+                                modifier = Modifier.horizontalScroll(rememberScrollState()),
+                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            ) {
+                                listOf(
+                                    "RADIO_2M" to "Radio 2m",
+                                    "CLUB_EXT" to "Club Extended",
+                                    "QUICK_DROP" to "Intro → Drop",
+                                    "AMBIENT_FLOW" to "Ambient Flow",
+                                ).forEach { (key, label) ->
+                                    FilterChip(
+                                        selected = false,
+                                        onClick = { onApplyArrangementPreset(key) },
+                                        label = { Text(label, maxLines = 1) },
+                                        modifier = Modifier.testTag("arrange_preset_${key.lowercase()}"),
+                                    )
+                                }
+                            }
                             project.arrangement.forEach { sec ->
                                 Surface(
                                     shape = RoundedCornerShape(12.dp),
@@ -658,6 +934,7 @@ fun StudioWorkspaceScreen(
                                         Row(
                                             modifier = Modifier.fillMaxWidth(),
                                             horizontalArrangement = Arrangement.SpaceBetween,
+                                            verticalAlignment = Alignment.CenterVertically,
                                         ) {
                                             Text(sec.label, style = MaterialTheme.typography.titleSmall)
                                             Text(
@@ -680,11 +957,24 @@ fun StudioWorkspaceScreen(
                                                     .background(MaterialTheme.colorScheme.primary),
                                             )
                                         }
-                                        Text(
-                                            sec.activeTracks.joinToString(" • ") { it.shortName },
-                                            style = MaterialTheme.typography.labelSmall,
-                                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                        )
+                                        Row(
+                                            modifier = Modifier.fillMaxWidth(),
+                                            horizontalArrangement = Arrangement.SpaceBetween,
+                                            verticalAlignment = Alignment.CenterVertically,
+                                        ) {
+                                            Text(
+                                                sec.activeTracks.joinToString(" • ") { it.shortName },
+                                                style = MaterialTheme.typography.labelSmall,
+                                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                                modifier = Modifier.weight(1f),
+                                            )
+                                            FilterChip(
+                                                selected = sec.filterSweep,
+                                                onClick = { onToggleSectionFilterSweep(sec.id) },
+                                                label = { Text(if (sec.filterSweep) "Sweep ON" else "Sweep") },
+                                                modifier = Modifier.testTag("section_sweep_${sec.id}"),
+                                            )
+                                        }
                                     }
                                 }
                             }
@@ -850,6 +1140,13 @@ fun StudioWorkspaceScreen(
                             Slider(value = project.mix.chorusDepth, onValueChange = onUpdateMixChorus, valueRange = 0f..1f)
                             Text("Warm Drive / Saturation: ${(project.mix.distortionDrive * 100).toInt()}%", style = MaterialTheme.typography.labelMedium)
                             Slider(value = project.mix.distortionDrive, onValueChange = onUpdateMixDistortion, valueRange = 0f..1f)
+                            Text("Largeur Stéréo (Mid/Side): ${(project.mix.stereoWidth * 100).toInt()}%", style = MaterialTheme.typography.labelMedium)
+                            Slider(
+                                value = project.mix.stereoWidth.coerceIn(0f, 1.2f),
+                                onValueChange = onUpdateMixStereoWidth,
+                                valueRange = 0f..1.2f,
+                                modifier = Modifier.testTag("mix_stereo_width_slider"),
+                            )
                             Text("Master Loudness Target: ${"%.1f".format(project.mastering.targetLufs)} LUFS", style = MaterialTheme.typography.labelMedium)
                             Slider(value = project.mastering.targetLufs, onValueChange = onUpdateMasteringLufs, valueRange = -18f..-7f)
 
@@ -937,6 +1234,16 @@ fun StudioWorkspaceScreen(
                                     Spacer(Modifier.width(4.dp))
                                     Text("Compressed M4A")
                                 }
+                            }
+                            OutlinedButton(
+                                onClick = { onExportStemsZip(uiState.exportBitDepth) },
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .testTag("export_stems_zip_button"),
+                            ) {
+                                Icon(Icons.Rounded.Download, contentDescription = null, modifier = Modifier.size(16.dp))
+                                Spacer(Modifier.width(6.dp))
+                                Text("Pack Stems + MIDI (.ZIP)")
                             }
                             if (uiState.lastStemExports.isNotEmpty()) {
                                 Text(

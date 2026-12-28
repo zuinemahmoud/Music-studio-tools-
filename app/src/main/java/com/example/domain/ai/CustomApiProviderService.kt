@@ -1,5 +1,6 @@
 package com.example.domain.ai
 
+import com.example.domain.diagnostics.StudioErrorLogger
 import com.example.domain.model.CustomAiProvider
 import com.example.domain.model.DiscoveredModelInfo
 import com.example.domain.model.FreeProviderTemplate
@@ -8,11 +9,16 @@ import com.squareup.moshi.Moshi
 import com.squareup.moshi.Types
 import com.squareup.moshi.kotlin.reflect.KotlinJsonAdapterFactory
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.RequestBody.Companion.toRequestBody
+import java.io.BufferedReader
+import java.io.InputStreamReader
+import java.net.SocketTimeoutException
+import java.net.UnknownHostException
 import java.util.concurrent.TimeUnit
 
 @JsonClass(generateAdapter = true)
@@ -27,6 +33,7 @@ data class ChatCompletionRequestDto(
     val temperature: Double,
     val max_tokens: Int,
     val messages: List<ChatMessageDto>,
+    val stream: Boolean? = null,
 )
 
 @JsonClass(generateAdapter = true)
@@ -63,6 +70,7 @@ data class ProviderCallResult(
 class CustomApiProviderService(
     private val baseClient: OkHttpClient = OkHttpClient(),
     moshi: Moshi = Moshi.Builder().addLast(KotlinJsonAdapterFactory()).build(),
+    private val retryBackoffMs: Long = 350L,
 ) {
     private val jsonMedia = "application/json; charset=utf-8".toMediaType()
     private val requestAdapter = moshi.adapter(ChatCompletionRequestDto::class.java)
@@ -327,13 +335,30 @@ class CustomApiProviderService(
         systemPrompt: String,
         userPrompt: String,
         maxTokens: Int = 1024,
+    ): ProviderCallResult = sendWithFailoverMessages(
+        providers = providers,
+        keyLookup = keyLookup,
+        messages = listOf(
+            ChatMessageDto(role = "system", content = systemPrompt),
+            ChatMessageDto(role = "user", content = userPrompt),
+        ),
+        maxTokens = maxTokens,
+        onStreamDelta = null,
+    )
+
+    suspend fun sendWithFailoverMessages(
+        providers: List<CustomAiProvider>,
+        keyLookup: (String) -> String?,
+        messages: List<ChatMessageDto>,
+        maxTokens: Int = 1024,
+        onStreamDelta: ((String) -> Unit)? = null,
     ): ProviderCallResult {
         val ordered = providers.filter { it.enabled }.sortedWith(compareBy({ it.isFallback }, { it.priority }))
         if (ordered.isEmpty()) {
             return ProviderCallResult(
                 ok = false,
                 providerName = "None",
-                errorMessage = "No enabled custom API provider configured.",
+                errorMessage = "Aucun fournisseur API activé.",
             )
         }
 
@@ -344,21 +369,30 @@ class CustomApiProviderService(
             } else {
                 maxTokens
             }
-            val res = sendChatCompletion(
-                provider = provider,
-                apiKey = keyLookup(provider.id),
-                systemPrompt = systemPrompt,
-                userPrompt = userPrompt,
-                maxTokens = effectiveMaxTokens,
-            )
+            val res = if (onStreamDelta != null) {
+                streamChatCompletionMessages(
+                    provider = provider,
+                    apiKey = keyLookup(provider.id),
+                    messages = messages,
+                    maxTokens = effectiveMaxTokens,
+                    onDelta = onStreamDelta,
+                )
+            } else {
+                sendChatCompletionMessages(
+                    provider = provider,
+                    apiKey = keyLookup(provider.id),
+                    messages = messages,
+                    maxTokens = effectiveMaxTokens,
+                )
+            }
             if (res.ok) return res
-            errors.add("${provider.name}: ${res.errorMessage ?: "failed"}")
+            errors.add("${provider.name}: ${res.errorMessage ?: "échec"}")
         }
 
         return ProviderCallResult(
             ok = false,
             providerName = ordered.first().name,
-            errorMessage = "All providers failed -> ${errors.joinToString(" | ")}",
+            errorMessage = "Tous les fournisseurs ont échoué -> ${errors.joinToString(" | ")}",
         )
     }
 
@@ -368,6 +402,22 @@ class CustomApiProviderService(
         systemPrompt: String,
         userPrompt: String,
         maxTokens: Int = 1024,
+    ): ProviderCallResult = sendChatCompletionMessages(
+        provider = provider,
+        apiKey = apiKey,
+        messages = listOf(
+            ChatMessageDto(role = "system", content = systemPrompt),
+            ChatMessageDto(role = "user", content = userPrompt),
+        ),
+        maxTokens = maxTokens,
+    )
+
+    suspend fun sendChatCompletionMessages(
+        provider: CustomAiProvider,
+        apiKey: String?,
+        messages: List<ChatMessageDto>,
+        maxTokens: Int = 1024,
+        maxRetries: Int = 2,
     ): ProviderCallResult = withContext(Dispatchers.IO) {
         val url = buildEndpointUrl(provider.baseUrl, provider.endpoint)
         val (allowed, policyError) = isUrlAllowed(url)
@@ -375,7 +425,7 @@ class CustomApiProviderService(
             return@withContext ProviderCallResult(
                 ok = false,
                 providerName = provider.name,
-                errorMessage = policyError ?: "URL rejected by transport security policy.",
+                errorMessage = policyError ?: "URL rejetée par la politique de sécurité.",
             )
         }
 
@@ -384,13 +434,120 @@ class CustomApiProviderService(
                 model = provider.modelId,
                 temperature = provider.temperature.toDouble().coerceIn(0.0, 2.0),
                 max_tokens = maxTokens,
-                messages = listOf(
-                    ChatMessageDto(role = "system", content = systemPrompt),
-                    ChatMessageDto(role = "user", content = userPrompt),
-                ),
+                messages = messages,
+                stream = null,
             )
         )
 
+        val client = baseClient.newBuilder()
+            .connectTimeout(provider.timeoutSec.toLong().coerceIn(5, 60), TimeUnit.SECONDS)
+            .readTimeout(provider.timeoutSec.toLong().coerceIn(5, 90), TimeUnit.SECONDS)
+            .build()
+
+        var lastResult: ProviderCallResult? = null
+        val totalAttempts = (maxRetries.coerceIn(0, 3)) + 1
+        for (attempt in 0 until totalAttempts) {
+            val reqBuilder = Request.Builder()
+                .url(url)
+                .post(bodyJson.toRequestBody(jsonMedia))
+                .addHeader("Content-Type", "application/json")
+            if (!apiKey.isNullOrBlank()) {
+                reqBuilder.addHeader("Authorization", "Bearer $apiKey")
+            }
+
+            val start = System.currentTimeMillis()
+            val attemptResult = try {
+                client.newCall(reqBuilder.build()).execute().use { resp ->
+                    val elapsed = System.currentTimeMillis() - start
+                    val raw = readBoundedUtf8(resp, MAX_RESPONSE_BYTES)
+                    if (raw == null) {
+                        ProviderCallResult(
+                            ok = false,
+                            providerName = provider.name,
+                            httpCode = resp.code,
+                            latencyMs = elapsed,
+                            errorMessage = "Réponse trop volumineuse (> ${MAX_RESPONSE_BYTES / 1024} Ko).",
+                        )
+                    } else if (!resp.isSuccessful) {
+                        ProviderCallResult(
+                            ok = false,
+                            providerName = provider.name,
+                            httpCode = resp.code,
+                            latencyMs = elapsed,
+                            errorMessage = formatHttpError(resp.code, raw, resp.message),
+                        )
+                    } else {
+                        val content = extractAssistantContent(raw)
+                        if (content.isNullOrBlank()) {
+                            ProviderCallResult(
+                                ok = false,
+                                providerName = provider.name,
+                                httpCode = resp.code,
+                                latencyMs = elapsed,
+                                errorMessage = "Réponse vide ou format inattendu du modèle (${provider.modelId}).",
+                            )
+                        } else {
+                            ProviderCallResult(
+                                ok = true,
+                                providerName = provider.name,
+                                content = content,
+                                httpCode = resp.code,
+                                latencyMs = elapsed,
+                            )
+                        }
+                    }
+                }
+            } catch (e: Exception) {
+                ProviderCallResult(
+                    ok = false,
+                    providerName = provider.name,
+                    latencyMs = System.currentTimeMillis() - start,
+                    errorMessage = formatNetworkError(provider.name, e),
+                )
+            }
+
+            if (attemptResult.ok) return@withContext attemptResult
+            lastResult = attemptResult
+            val transient = attemptResult.httpCode in setOf(429, 502, 503, 504) || attemptResult.httpCode == null
+            if (!transient || attempt == totalAttempts - 1) {
+                StudioErrorLogger.warn("API ${provider.name}", attemptResult.errorMessage ?: "Erreur API")
+                return@withContext attemptResult
+            }
+            if (retryBackoffMs > 0L) delay(retryBackoffMs * (attempt + 1))
+        }
+        lastResult ?: ProviderCallResult(ok = false, providerName = provider.name, errorMessage = "Erreur réseau.")
+    }
+
+    /**
+     * Streams SSE deltas (`data: {...}`) when the endpoint supports `stream: true`,
+     * falling back cleanly to standard JSON if a non-SSE JSON body is returned.
+     */
+    suspend fun streamChatCompletionMessages(
+        provider: CustomAiProvider,
+        apiKey: String?,
+        messages: List<ChatMessageDto>,
+        maxTokens: Int = 1024,
+        onDelta: (String) -> Unit,
+    ): ProviderCallResult = withContext(Dispatchers.IO) {
+        val url = buildEndpointUrl(provider.baseUrl, provider.endpoint)
+        val (allowed, policyError) = isUrlAllowed(url)
+        if (!allowed) {
+            return@withContext ProviderCallResult(
+                ok = false,
+                providerName = provider.name,
+                errorMessage = policyError ?: "URL rejetée par la politique de sécurité.",
+            )
+        }
+
+        val bodyJson = requestAdapter.toJson(
+            ChatCompletionRequestDto(
+                model = provider.modelId,
+                temperature = provider.temperature.toDouble().coerceIn(0.0, 2.0),
+                max_tokens = maxTokens,
+                messages = messages,
+                stream = true,
+            )
+        )
         val client = baseClient.newBuilder()
             .connectTimeout(provider.timeoutSec.toLong().coerceIn(5, 60), TimeUnit.SECONDS)
             .readTimeout(provider.timeoutSec.toLong().coerceIn(5, 90), TimeUnit.SECONDS)
@@ -400,6 +557,7 @@ class CustomApiProviderService(
             .url(url)
             .post(bodyJson.toRequestBody(jsonMedia))
             .addHeader("Content-Type", "application/json")
+            .addHeader("Accept", "text/event-stream")
         if (!apiKey.isNullOrBlank()) {
             reqBuilder.addHeader("Authorization", "Bearer $apiKey")
         }
@@ -408,51 +566,114 @@ class CustomApiProviderService(
         try {
             client.newCall(reqBuilder.build()).execute().use { resp ->
                 val elapsed = System.currentTimeMillis() - start
-                val raw = readBoundedUtf8(resp, MAX_RESPONSE_BYTES)
-                if (raw == null) {
-                    return@withContext ProviderCallResult(
-                        ok = false,
-                        providerName = provider.name,
-                        httpCode = resp.code,
-                        latencyMs = elapsed,
-                        errorMessage = "Response exceeded ${MAX_RESPONSE_BYTES / 1024} KB safety cap.",
-                    )
-                }
                 if (!resp.isSuccessful) {
+                    val rawErr = readBoundedUtf8(resp, 32_768).orEmpty()
+                    val msg = formatHttpError(resp.code, rawErr, resp.message)
+                    StudioErrorLogger.warn("API Stream ${provider.name}", msg)
                     return@withContext ProviderCallResult(
                         ok = false,
                         providerName = provider.name,
                         httpCode = resp.code,
                         latencyMs = elapsed,
-                        errorMessage = "HTTP ${resp.code}: ${raw.take(180).ifBlank { resp.message }}",
+                        errorMessage = msg,
                     )
                 }
-                val content = extractAssistantContent(raw)
-                if (content.isNullOrBlank()) {
-                    return@withContext ProviderCallResult(
-                        ok = false,
-                        providerName = provider.name,
-                        httpCode = resp.code,
-                        latencyMs = elapsed,
-                        errorMessage = "Unexpected response format from provider (missing choices[0].message.content).",
-                    )
+                val contentType = resp.header("Content-Type") ?: resp.body?.contentType()?.toString().orEmpty()
+                val streamBody = resp.body ?: return@withContext ProviderCallResult(
+                    ok = false,
+                    providerName = provider.name,
+                    httpCode = resp.code,
+                    latencyMs = elapsed,
+                    errorMessage = "Corps de réponse vide.",
+                )
+
+                if (!contentType.contains("event-stream", ignoreCase = true)) {
+                    val raw = readBoundedUtf8(resp, MAX_RESPONSE_BYTES).orEmpty()
+                    val parsed = extractAssistantContent(raw)
+                    if (!parsed.isNullOrBlank()) {
+                        onDelta(parsed)
+                        return@withContext ProviderCallResult(
+                            ok = true,
+                            providerName = provider.name,
+                            content = parsed,
+                            httpCode = resp.code,
+                            latencyMs = System.currentTimeMillis() - start,
+                        )
+                    }
+                }
+
+                val acc = StringBuilder()
+                BufferedReader(InputStreamReader(streamBody.byteStream(), Charsets.UTF_8)).use { reader ->
+                    var bytesRead = 0
+                    while (true) {
+                        val line = reader.readLine() ?: break
+                        bytesRead += line.length + 1
+                        if (bytesRead > MAX_RESPONSE_BYTES) break
+                        val trimmed = line.trim()
+                        if (trimmed.isEmpty() || !trimmed.startsWith("data:")) continue
+                        val payload = trimmed.removePrefix("data:").trim()
+                        if (payload == "[DONE]") break
+                        val chunkText = extractSseDeltaContent(payload)
+                        if (!chunkText.isNullOrEmpty()) {
+                            acc.append(chunkText)
+                            onDelta(chunkText)
+                        }
+                    }
+                }
+                val finalText = acc.toString().trim()
+                if (finalText.isBlank()) {
+                    return@withContext sendChatCompletionMessages(provider, apiKey, messages, maxTokens, maxRetries = 1)
                 }
                 ProviderCallResult(
                     ok = true,
                     providerName = provider.name,
-                    content = content,
+                    content = finalText,
                     httpCode = resp.code,
-                    latencyMs = elapsed,
+                    latencyMs = System.currentTimeMillis() - start,
                 )
             }
         } catch (e: Exception) {
+            val msg = formatNetworkError(provider.name, e)
+            StudioErrorLogger.warn("API Stream ${provider.name}", msg, e)
             ProviderCallResult(
                 ok = false,
                 providerName = provider.name,
                 latencyMs = System.currentTimeMillis() - start,
-                errorMessage = e.localizedMessage ?: "Network error contacting ${provider.name}.",
+                errorMessage = msg,
             )
         }
+    }
+
+    @Suppress("UNCHECKED_CAST")
+    internal fun extractSseDeltaContent(rawChunkJson: String): String? {
+        return runCatching {
+            val root = mapAdapter.fromJson(rawChunkJson) ?: return null
+            val choices = root["choices"] as? List<*> ?: return null
+            val first = choices.firstOrNull() as? Map<*, *> ?: return null
+            val delta = first["delta"] as? Map<*, *>
+            val deltaContent = delta?.get("content") as? String
+            if (!deltaContent.isNullOrEmpty()) return deltaContent
+            val msg = first["message"] as? Map<*, *>
+            (msg?.get("content") as? String)?.takeIf { it.isNotEmpty() }
+                ?: (first["text"] as? String)?.takeIf { it.isNotEmpty() }
+        }.getOrNull()
+    }
+
+    internal fun formatHttpError(code: Int, rawBody: String, fallbackMsg: String): String {
+        val snippet = rawBody.replace(Regex("\\s+"), " ").trim().take(120)
+        return when (code) {
+            401, 403 -> "Clé API invalide ou refusée (HTTP $code). Vérifiez votre clé."
+            404 -> "Endpoint ou modèle introuvable (HTTP 404). Vérifiez l'URL et le Model ID."
+            429 -> "Quota ou limite de requêtes atteint (HTTP 429). Réessayez ou activez le fallback."
+            500, 502, 503, 504 -> "Serveur IA temporairement indisponible (HTTP $code)."
+            else -> "Erreur HTTP $code : ${snippet.ifBlank { fallbackMsg }}"
+        }
+    }
+
+    internal fun formatNetworkError(providerName: String, e: Exception): String = when (e) {
+        is UnknownHostException -> "Hors-ligne ou adresse introuvable pour $providerName."
+        is SocketTimeoutException -> "Délai dépassé pour $providerName (augmentez le timeout ou passez en local)."
+        else -> "Erreur réseau ($providerName) : ${e.localizedMessage ?: e::class.java.simpleName}"
     }
 
     internal fun buildEndpointUrl(baseUrl: String, endpoint: String): String {

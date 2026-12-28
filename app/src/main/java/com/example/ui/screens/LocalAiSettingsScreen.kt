@@ -17,24 +17,31 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.rounded.HelpOutline
 import androidx.compose.material.icons.rounded.Add
+import androidx.compose.material.icons.rounded.BatterySaver
 import androidx.compose.material.icons.rounded.Cancel
 import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.CloudDone
 import androidx.compose.material.icons.rounded.DeleteOutline
 import androidx.compose.material.icons.rounded.Download
+import androidx.compose.material.icons.rounded.FolderOpen
+import androidx.compose.material.icons.rounded.FormatSize
 import androidx.compose.material.icons.rounded.Info
 import androidx.compose.material.icons.rounded.Key
 import androidx.compose.material.icons.rounded.Memory
 import androidx.compose.material.icons.rounded.Palette
 import androidx.compose.material.icons.rounded.Pause
 import androidx.compose.material.icons.rounded.PlayArrow
+import androidx.compose.material.icons.rounded.Router
 import androidx.compose.material.icons.rounded.Security
 import androidx.compose.material.icons.rounded.SyncAlt
 import androidx.compose.material.icons.rounded.VerifiedUser
@@ -65,6 +72,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.style.TextOverflow
@@ -72,6 +80,7 @@ import androidx.compose.ui.unit.dp
 import com.example.data.preferences.PreferredAiProvider
 import com.example.data.preferences.StudioPrefsState
 import com.example.domain.ai.CustomApiProviderService
+import com.example.domain.ai.DiscoveredLocalServer
 import com.example.domain.model.AiMemoryPreference
 import com.example.domain.model.AiRoutingMode
 import com.example.domain.model.CustomAiProvider
@@ -124,16 +133,62 @@ fun LocalAiSettingsScreen(
     onDiscoverProviderModels: (CustomAiProvider) -> Unit = {},
     onSelectBestFreeModel: (CustomAiProvider) -> Unit = {},
     onAddProviderFromTemplate: (FreeProviderTemplate, String?) -> Unit = { _, _ -> },
+    // Phase 3/6/7 extensions
+    discoveredLocalServers: List<DiscoveredLocalServer> = emptyList(),
+    localScanInProgress: Boolean = false,
+    onScanLocalServers: (String?) -> Unit = {},
+    onConnectLocalServer: (DiscoveredLocalServer) -> Unit = {},
+    onToggleBidirectionalFallback: (Boolean) -> Unit = {},
+    onTextScaleChange: (Float) -> Unit = {},
+    onEconomyModeChange: (Boolean) -> Unit = {},
+    onExportPortableProfileJson: () -> String = { "{}" },
+    onImportPortableProfileJson: (String) -> Unit = {},
+    errorLogsCount: Int = 0,
+    onOpenAbout: () -> Unit = {},
+    onOpenWiki: () -> Unit = {},
+    onNotify: (String) -> Unit = {},
     modifier: Modifier = Modifier,
 ) {
+    val context = LocalContext.current
     var geminiKeyDraft by remember { mutableStateOf("") }
     var memKey by remember { mutableStateOf("") }
     var memValue by remember { mutableStateOf("") }
+    var customLanHost by remember { mutableStateOf("") }
     var showAddProviderDialog by remember { mutableStateOf(false) }
     var editingProvider by remember { mutableStateOf<CustomAiProvider?>(null) }
     var selectedTemplateForDialog by remember { mutableStateOf<FreeProviderTemplate?>(null) }
     var freeModelsOnlyFilter by remember { mutableStateOf(true) }
     var geminiFreeOnlyFilter by remember { mutableStateOf(true) }
+
+    val exportProfileLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.CreateDocument("application/json")
+    ) { uri ->
+        if (uri != null) {
+            runCatching {
+                val json = onExportPortableProfileJson()
+                context.contentResolver.openOutputStream(uri)?.use { out ->
+                    out.write(json.toByteArray(Charsets.UTF_8))
+                }
+            }.onSuccess {
+                onNotify("Profil portable MFTH Studio exporté.")
+            }.onFailure { err ->
+                onNotify("Échec export profil : ${err.localizedMessage}")
+            }
+        }
+    }
+    val importProfileLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.OpenDocument()
+    ) { uri ->
+        if (uri != null) {
+            runCatching {
+                context.contentResolver.openInputStream(uri)?.bufferedReader(Charsets.UTF_8)?.use { it.readText() }.orEmpty()
+            }.onSuccess { raw ->
+                if (raw.isNotBlank()) onImportPortableProfileJson(raw)
+            }.onFailure { err ->
+                onNotify("Impossible de lire le profil : ${err.localizedMessage}")
+            }
+        }
+    }
 
     LazyColumn(
         modifier = modifier.fillMaxSize(),
@@ -180,6 +235,51 @@ fun LocalAiSettingsScreen(
                         onThemeModeChange = onThemeModeChange,
                         onAccentChange = onAccentChange,
                     )
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                            Icon(Icons.Rounded.FormatSize, contentDescription = null, modifier = Modifier.size(18.dp), tint = MaterialTheme.colorScheme.primary)
+                            Text("Taille texte (${"%.2f".format(prefs.textScale)}x)", style = MaterialTheme.typography.titleSmall)
+                        }
+                    }
+                    Row(
+                        modifier = Modifier.horizontalScroll(rememberScrollState()),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        listOf(0.9f to "Compact", 1.0f to "Standard", 1.15f to "Confort", 1.3f to "Grand").forEach { (scale, label) ->
+                            FilterChip(
+                                selected = kotlin.math.abs(prefs.textScale - scale) < 0.04f,
+                                onClick = { onTextScaleChange(scale) },
+                                label = { Text(label) },
+                                modifier = Modifier.testTag("text_scale_${label.lowercase()}"),
+                            )
+                        }
+                    }
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Row(
+                            modifier = Modifier.weight(1f),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            Icon(Icons.Rounded.BatterySaver, contentDescription = null, tint = MaterialTheme.colorScheme.tertiary, modifier = Modifier.size(18.dp))
+                            Column {
+                                Text("Mode Économie (Batterie & RAM)", style = MaterialTheme.typography.titleSmall)
+                                Text(
+                                    "Réduit la fréquence de rafraîchissement oscilloscope DSP sans altérer le rendu audio.",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                )
+                            }
+                        }
+                        Switch(checked = prefs.economyMode, onCheckedChange = onEconomyModeChange)
+                    }
                 }
             }
         }
@@ -221,6 +321,21 @@ fun LocalAiSettingsScreen(
                                 label = { Text(provider.label) },
                             )
                         }
+                    }
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text("Bascule Auto Mode A ↔ Mode B (Fallback)", style = MaterialTheme.typography.titleSmall)
+                            Text(
+                                "Bascule automatiquement vers l'autre moteur (Cloud ↔ Local/Offline) en cas de panne ou timeout.",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                        }
+                        Switch(checked = prefs.autoFallbackLocalToCloud, onCheckedChange = onToggleBidirectionalFallback)
                     }
                     Row(
                         modifier = Modifier.fillMaxWidth(),
@@ -536,24 +651,92 @@ fun LocalAiSettingsScreen(
             }
         }
 
-        // On-Device Local LLM Engine Status
+        // Mode B: Scanner Serveurs Locaux (Ollama / LM Studio / llama.cpp) + On-Device Status
         item {
             Surface(
-                shape = RoundedCornerShape(14.dp),
-                color = MaterialTheme.colorScheme.surfaceContainerLow,
+                shape = RoundedCornerShape(18.dp),
+                color = MaterialTheme.colorScheme.surfaceContainer,
                 border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
             ) {
-                Row(
-                    modifier = Modifier.padding(12.dp),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    verticalAlignment = Alignment.Top,
-                ) {
-                    Icon(Icons.Rounded.Memory, contentDescription = null, tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(18.dp))
-                    Text(
-                        "On-Device Engine: Integrated and operational. GGUF download, verification, and on-device execution are active. Download and activate any model to run 100% offline local AI music planning.",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
+                Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            Icon(Icons.Rounded.Router, contentDescription = null, tint = MaterialTheme.colorScheme.primary)
+                            Column {
+                                Text("Mode B • Scanner Serveurs Locaux", style = MaterialTheme.typography.titleMedium)
+                                Text("Ollama (:11434) • LM Studio (:1234) • llama.cpp (:8080)", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.primary)
+                            }
+                        }
+                    }
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        OutlinedTextField(
+                            value = customLanHost,
+                            onValueChange = { customLanHost = it },
+                            label = { Text("IP LAN optionnelle (ex: 192.168.1.40)") },
+                            singleLine = true,
+                            modifier = Modifier.weight(1f),
+                        )
+                        Button(
+                            onClick = { onScanLocalServers(customLanHost.ifBlank { null }) },
+                            enabled = !localScanInProgress,
+                            modifier = Modifier.testTag("scan_local_servers_btn"),
+                        ) {
+                            Text(if (localScanInProgress) "Scan..." else "Scanner")
+                        }
+                    }
+                    if (localScanInProgress) {
+                        LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
+                    }
+                    if (discoveredLocalServers.isNotEmpty()) {
+                        discoveredLocalServers.forEach { srv ->
+                            Surface(
+                                shape = RoundedCornerShape(12.dp),
+                                color = MaterialTheme.colorScheme.surfaceContainerLow,
+                                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+                            ) {
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(10.dp),
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    verticalAlignment = Alignment.CenterVertically,
+                                ) {
+                                    Column(modifier = Modifier.weight(1f)) {
+                                        Text(srv.label, style = MaterialTheme.typography.titleSmall)
+                                        Text(
+                                            "${srv.latencyMs}ms • ${srv.models.size} modèle(s) (${srv.defaultModel})",
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis,
+                                        )
+                                    }
+                                    OutlinedButton(onClick = { onConnectLocalServer(srv) }) {
+                                        Text("Connecter")
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    Row(
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalAlignment = Alignment.Top,
+                    ) {
+                        Icon(Icons.Rounded.Memory, contentDescription = null, tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(18.dp))
+                        Text(
+                            "On-Device Engine: GGUF download, verification SHA-256 et exécution hors-ligne intégrés pour modèles ≤ 1 Go.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
                 }
             }
         }
@@ -762,6 +945,77 @@ fun LocalAiSettingsScreen(
             }
         }
 
+        // Profil Portable MFTH Studio & À propos / Diagnostic
+        item {
+            Surface(
+                shape = RoundedCornerShape(18.dp),
+                color = MaterialTheme.colorScheme.surfaceContainer,
+                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+            ) {
+                Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Icon(Icons.Rounded.Info, contentDescription = null, tint = MaterialTheme.colorScheme.primary)
+                        Column {
+                            Text("Profil Portable JSON & Support MFTH Studio", style = MaterialTheme.typography.titleMedium)
+                            Text(
+                                "Sauvegardez ou restaurez thèmes, préférences, presets perso, mémoire IA et fournisseurs (sans clés privées).",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                        }
+                    }
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        Button(
+                            onClick = { exportProfileLauncher.launch("mfth_studio_profile.json") },
+                            modifier = Modifier
+                                .weight(1f)
+                                .testTag("export_portable_profile_btn"),
+                        ) {
+                            Icon(Icons.Rounded.Download, contentDescription = null, modifier = Modifier.size(16.dp))
+                            Spacer(Modifier.width(4.dp))
+                            Text("Exporter Profil", maxLines = 1)
+                        }
+                        OutlinedButton(
+                            onClick = { importProfileLauncher.launch(arrayOf("application/json", "*/*")) },
+                            modifier = Modifier
+                                .weight(1f)
+                                .testTag("import_portable_profile_btn"),
+                        ) {
+                            Icon(Icons.Rounded.FolderOpen, contentDescription = null, modifier = Modifier.size(16.dp))
+                            Spacer(Modifier.width(4.dp))
+                            Text("Importer Profil", maxLines = 1)
+                        }
+                    }
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        OutlinedButton(
+                            onClick = onOpenWiki,
+                            modifier = Modifier.weight(1f),
+                        ) {
+                            Icon(Icons.AutoMirrored.Rounded.HelpOutline, contentDescription = null, modifier = Modifier.size(16.dp))
+                            Spacer(Modifier.width(4.dp))
+                            Text("Wiki & Assistant", maxLines = 1)
+                        }
+                        OutlinedButton(
+                            onClick = onOpenAbout,
+                            modifier = Modifier
+                                .weight(1f)
+                                .testTag("open_about_studio_btn"),
+                        ) {
+                            Icon(Icons.Rounded.Info, contentDescription = null, modifier = Modifier.size(16.dp))
+                            Spacer(Modifier.width(4.dp))
+                            Text("À propos ($errorLogsCount log)", maxLines = 1)
+                        }
+                    }
+                }
+            }
+        }
+
         item { Spacer(Modifier.height(16.dp)) }
     }
 
@@ -806,6 +1060,7 @@ private fun AddCustomProviderDialog(
     var apiKey by remember(existingProvider) { mutableStateOf("") }
     var timeoutSec by remember(existingProvider) { mutableIntStateOf(existingProvider?.timeoutSec ?: 30) }
     var temperature by remember(existingProvider) { mutableFloatStateOf(existingProvider?.temperature ?: 0.7f) }
+    var maxTokens by remember(existingProvider) { mutableIntStateOf(existingProvider?.maxTokens ?: 1024) }
     var priority by remember(existingProvider) { mutableIntStateOf(existingProvider?.priority ?: 1) }
     var isFallback by remember(existingProvider) { mutableStateOf(existingProvider?.isFallback ?: false) }
 
@@ -860,8 +1115,24 @@ private fun AddCustomProviderDialog(
                         OutlinedButton(onClick = { if (priority < 5) priority++ }) { Text("+") }
                     }
                 }
-                Text("Timeout: ${timeoutSec}s • Temp: ${"%.1f".format(temperature)}", style = MaterialTheme.typography.labelSmall)
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Text("Timeout: ${timeoutSec}s", style = MaterialTheme.typography.labelSmall)
+                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        OutlinedButton(onClick = { if (timeoutSec > 10) timeoutSec -= 5 }) { Text("-5s") }
+                        OutlinedButton(onClick = { if (timeoutSec < 90) timeoutSec += 5 }) { Text("+5s") }
+                    }
+                }
+                Text("Température: ${"%.1f".format(temperature)} • Longueur max: $maxTokens tokens", style = MaterialTheme.typography.labelSmall)
                 Slider(value = temperature, onValueChange = { temperature = it }, valueRange = 0f..1.5f)
+                Slider(
+                    value = maxTokens.toFloat(),
+                    onValueChange = { maxTokens = (it.toInt() / 64) * 64 },
+                    valueRange = 128f..4096f,
+                )
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.SpaceBetween,
@@ -885,7 +1156,7 @@ private fun AddCustomProviderDialog(
                             modelId = modelId.trim(),
                             timeoutSec = timeoutSec,
                             temperature = temperature,
-                            maxTokens = base?.maxTokens ?: 1024,
+                            maxTokens = maxTokens.coerceIn(128, 8192),
                             enabled = base?.enabled ?: true,
                             priority = priority,
                             isFallback = isFallback,

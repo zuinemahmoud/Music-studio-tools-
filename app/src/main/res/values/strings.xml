@@ -1,3 +1,9 @@
 <resources>
     <string name="app_name">Melody Lab Studio</string>
+    <string name="shortcut_ai_short">Compositeur IA</string>
+    <string name="shortcut_ai_long">Ouvrir le compositeur IA</string>
+    <string name="shortcut_studio_short">Studio DSP</string>
+    <string name="shortcut_studio_long">Ouvrir le studio et séquenceur</string>
+    <string name="shortcut_wiki_short">Wiki &amp; IA</string>
+    <string name="shortcut_wiki_long">Ouvrir l’assistant et le Wiki</string>
 </resources>

@@ -83,6 +83,8 @@ fun HomeScreen(
     onOpenSmartPopup: () -> Unit = {},
     onOpenThemePicker: () -> Unit = {},
     onOpenHelp: () -> Unit = {},
+    onOpenWiki: () -> Unit = {},
+    quickActionsOrder: List<String> = emptyList(),
     onQuickAction: (String, String) -> Unit = { _, _ -> },
     modifier: Modifier = Modifier,
 ) {
@@ -191,24 +193,29 @@ fun HomeScreen(
                 )
                 FilterChip(
                     selected = false,
-                    onClick = { onQuickAction("BALANCE_MIX", "Équilibrer Mix") },
-                    label = { Text("Équilibrer") },
+                    onClick = onOpenWiki,
+                    leadingIcon = { Icon(Icons.Rounded.AutoAwesome, contentDescription = null, modifier = Modifier.size(16.dp)) },
+                    label = { Text("Wiki & Chat IA") },
+                    modifier = Modifier.testTag("home_open_wiki"),
                 )
-                FilterChip(
-                    selected = false,
-                    onClick = { onQuickAction("MASTER_CLUB", "Master Club") },
-                    label = { Text("Master Club") },
+                val catalogLabels = mapOf(
+                    "BALANCE_MIX" to "Équilibrer",
+                    "MASTER_CLUB" to "Master Club",
+                    "INCREASE_ENERGY" to "+ Énergie",
+                    "ADAPT_DURATION_120" to "Durée 2m",
+                    "MORE_MELODIC" to "+ Mélodique",
+                    "MORE_RHYTHMIC" to "+ Rythmique",
                 )
-                FilterChip(
-                    selected = false,
-                    onClick = { onQuickAction("INCREASE_ENERGY", "+ Énergie") },
-                    label = { Text("+ Énergie") },
-                )
-                FilterChip(
-                    selected = false,
-                    onClick = { onQuickAction("ADAPT_DURATION_120", "Durée 2m") },
-                    label = { Text("Durée 2m") },
-                )
+                val orderedKeys = quickActionsOrder.filter { it in catalogLabels }
+                    .ifEmpty { listOf("BALANCE_MIX", "MASTER_CLUB", "INCREASE_ENERGY", "ADAPT_DURATION_120") }
+                orderedKeys.forEach { key ->
+                    val label = catalogLabels[key] ?: key
+                    FilterChip(
+                        selected = false,
+                        onClick = { onQuickAction(key, label) },
+                        label = { Text(label) },
+                    )
+                }
                 FilterChip(
                     selected = false,
                     onClick = onOpenHelp,

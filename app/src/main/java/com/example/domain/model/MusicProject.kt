@@ -248,6 +248,7 @@ data class TrackModel(
     val eqLowDb: Float = 0f,
     val eqMidDb: Float = 0f,
     val eqHighDb: Float = 0f,
+    val cutoffAutomation: List<Float> = emptyList(),
 )
 
 @JsonClass(generateAdapter = true)

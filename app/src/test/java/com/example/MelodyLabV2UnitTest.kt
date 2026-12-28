@@ -575,10 +575,10 @@ class MelodyLabV2UnitTest {
     }
 
     @Test
-    fun `synth preset library ships 28 distinct presets and sequencer has 18 groove presets`() {
+    fun `synth preset library ships 40 distinct presets and sequencer has 18 groove presets`() {
         val presets = com.example.domain.music.SynthPresetLibrary.allPresets
-        assertEquals(28, presets.size)
-        assertEquals(28, presets.map { it.id }.toSet().size)
+        assertEquals(40, presets.size)
+        assertEquals(40, presets.map { it.id }.toSet().size)
         assertEquals(18, SequencerEngine.groovePresetNames.size)
         SequencerEngine.groovePresetNames.forEach { name ->
             val bank = SequencerEngine.buildPresetBank(name, PatternSlot.A, 16)

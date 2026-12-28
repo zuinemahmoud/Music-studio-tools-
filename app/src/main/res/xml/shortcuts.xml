@@ -1,0 +1,42 @@
+<?xml version="1.0" encoding="utf-8"?>
+<shortcuts xmlns:android="http://schemas.android.com/apk/res/android">
+    <shortcut
+        android:shortcutId="shortcut_ai_composer"
+        android:enabled="true"
+        android:icon="@mipmap/ic_launcher"
+        android:shortcutShortLabel="@string/shortcut_ai_short"
+        android:shortcutLongLabel="@string/shortcut_ai_long">
+        <intent
+            android:action="android.intent.action.VIEW"
+            android:targetPackage="com.aistudio.melodylab.krqmtx"
+            android:targetClass="com.example.MainActivity">
+            <extra android:name="shortcut_route" android:value="director" />
+        </intent>
+    </shortcut>
+    <shortcut
+        android:shortcutId="shortcut_studio_workspace"
+        android:enabled="true"
+        android:icon="@mipmap/ic_launcher"
+        android:shortcutShortLabel="@string/shortcut_studio_short"
+        android:shortcutLongLabel="@string/shortcut_studio_long">
+        <intent
+            android:action="android.intent.action.VIEW"
+            android:targetPackage="com.aistudio.melodylab.krqmtx"
+            android:targetClass="com.example.MainActivity">
+            <extra android:name="shortcut_route" android:value="workspace" />
+        </intent>
+    </shortcut>
+    <shortcut
+        android:shortcutId="shortcut_wiki_assistant"
+        android:enabled="true"
+        android:icon="@mipmap/ic_launcher"
+        android:shortcutShortLabel="@string/shortcut_wiki_short"
+        android:shortcutLongLabel="@string/shortcut_wiki_long">
+        <intent
+            android:action="android.intent.action.VIEW"
+            android:targetPackage="com.aistudio.melodylab.krqmtx"
+            android:targetClass="com.example.MainActivity">
+            <extra android:name="shortcut_route" android:value="wiki" />
+        </intent>
+    </shortcut>
+</shortcuts>

@@ -131,6 +131,46 @@ val TealOnPrimaryLight = Color(0xFFFFFFFF)
 val TealContainerLight = Color(0xFFBFF0EA)
 val TealOnContainerLight = Color(0xFF00211E)
 
+// Crimson Studio Red (MFTH Signature)
+val CrimsonPrimaryDark = Color(0xFFFF5252)
+val CrimsonOnPrimaryDark = Color(0xFF360005)
+val CrimsonContainerDark = Color(0xFF5C0A12)
+val CrimsonOnContainerDark = Color(0xFFFFDAD9)
+val CrimsonPrimaryLight = Color(0xFFB71C1C)
+val CrimsonOnPrimaryLight = Color(0xFFFFFFFF)
+val CrimsonContainerLight = Color(0xFFFFDAD9)
+val CrimsonOnContainerLight = Color(0xFF360005)
+
+// Mint Arctic Ice
+val MintPrimaryDark = Color(0xFF69F0AE)
+val MintOnPrimaryDark = Color(0xFF002916)
+val MintContainerDark = Color(0xFF004728)
+val MintOnContainerDark = Color(0xFFB9F6CA)
+val MintPrimaryLight = Color(0xFF006D3B)
+val MintOnPrimaryLight = Color(0xFFFFFFFF)
+val MintContainerLight = Color(0xFFC8F7DC)
+val MintOnContainerLight = Color(0xFF00210F)
+
+// Copper Vintage Brass
+val CopperPrimaryDark = Color(0xFFE59866)
+val CopperOnPrimaryDark = Color(0xFF331800)
+val CopperContainerDark = Color(0xFF5A2E14)
+val CopperOnContainerDark = Color(0xFFFFDCC2)
+val CopperPrimaryLight = Color(0xFF8F4C1E)
+val CopperOnPrimaryLight = Color(0xFFFFFFFF)
+val CopperContainerLight = Color(0xFFFFDCC2)
+val CopperOnContainerLight = Color(0xFF331800)
+
+// Orchid Midnight Synth
+val OrchidPrimaryDark = Color(0xFFE07BE0)
+val OrchidOnPrimaryDark = Color(0xFF36003A)
+val OrchidContainerDark = Color(0xFF57175B)
+val OrchidOnContainerDark = Color(0xFFFFD6FC)
+val OrchidPrimaryLight = Color(0xFF892B8D)
+val OrchidOnPrimaryLight = Color(0xFFFFFFFF)
+val OrchidContainerLight = Color(0xFFFFD6FC)
+val OrchidOnContainerLight = Color(0xFF36003A)
+
 // Semantic status tokens
 val StatusSuccessDark = Color(0xFF00E676)
 val StatusWarningDark = Color(0xFFFFB300)

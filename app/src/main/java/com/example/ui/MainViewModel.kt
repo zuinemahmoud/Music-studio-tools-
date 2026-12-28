@@ -5,21 +5,28 @@ import android.content.Intent
 import android.net.Uri
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
+import com.example.BuildConfig
 import com.example.data.db.MelodyLabDatabase
 import com.example.data.db.StudioRepository
 import com.example.data.preferences.PreferredAiProvider
 import com.example.data.preferences.StudioPreferences
 import com.example.data.preferences.StudioPrefsState
+import com.example.domain.ai.AiChatMessage
 import com.example.domain.ai.AiCriteriaSpec
 import com.example.domain.ai.AiMusicDirector
+import com.example.domain.ai.AiTextQuickAction
 import com.example.domain.ai.BriefParser
 import com.example.domain.ai.CustomApiProviderService
+import com.example.domain.ai.DiscoveredLocalServer
 import com.example.domain.ai.GeminiDirectClient
 import com.example.domain.ai.LocalModelManager
+import com.example.domain.ai.LocalServerScanner
 import com.example.domain.ai.MusicDirectorCommand
+import com.example.domain.ai.UnifiedAiService
 import com.example.domain.audio.AudioAnalysisReport
 import com.example.domain.audio.AudioAndMidiExporter
 import com.example.domain.audio.AudioFileDecoder
+import com.example.domain.audio.AudioFocusBridge
 import com.example.domain.audio.AudioToMidiAnalyzer
 import com.example.domain.audio.DspAudioEngine
 import com.example.domain.audio.ExportArtifact
@@ -35,6 +42,7 @@ import com.example.domain.model.AiRole
 import com.example.domain.model.AiRoutingMode
 import com.example.domain.model.AudioSampleItem
 import com.example.domain.model.AutopilotStep
+import com.example.domain.model.ArrangementSection
 import com.example.domain.model.AutopilotStepStatus
 import com.example.domain.model.CopilotSuggestion
 import com.example.domain.model.CoverDesign
@@ -57,16 +65,22 @@ import com.example.domain.model.PatternSlot
 import com.example.domain.model.PlanValidationReport
 import com.example.domain.model.ProjectSnapshot
 import com.example.domain.model.RandomCreativeConfig
+import com.example.domain.model.SectionType
 import com.example.domain.model.SynthPreset
 import com.example.domain.model.TrackType
 import com.example.domain.model.TranscribedMidiNote
+import com.example.domain.diagnostics.StudioErrorEntry
+import com.example.domain.diagnostics.StudioErrorLogger
 import com.example.domain.music.AlgorithmicMusicEngine
 import com.example.domain.music.CompositionProposal
 import com.example.domain.music.CompositionVariantGenerator
 import com.example.domain.music.MusicTheory
 import com.example.domain.music.SequencerEngine
 import com.example.domain.music.SynthPresetLibrary
+import com.example.domain.music.UserPresetStore
+import com.example.domain.profile.PortableProfileManager
 import com.example.domain.security.KeystoreSecretVault
+import com.example.domain.wiki.StudioWikiRepository
 import com.example.ui.theme.AccentPalette
 import com.example.ui.theme.ThemeMode
 import kotlinx.coroutines.CancellationException
@@ -78,6 +92,7 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.flatMapLatest
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.update
@@ -160,6 +175,14 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     val modelManager = LocalModelManager(context)
     val audioEngine = DspAudioEngine()
     val secretVault = KeystoreSecretVault(context)
+    val userPresetStore = UserPresetStore(context)
+    private val localServerScanner = LocalServerScanner()
+    val unifiedAiService = UnifiedAiService(customApiService, geminiDirectClient)
+    private val audioFocusBridge = AudioFocusBridge(
+        context = context,
+        onPauseRequested = { audioEngine.stop() },
+        onDuckChange = { ducked -> audioEngine.focusDuckGain = if (ducked) 0.28f else 1.0f },
+    )
     private var patternClipboardBank: DrumPatternBank? = null
 
     private companion object {
@@ -258,11 +281,37 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     val sidechainGainReduction: StateFlow<Float> = audioEngine.sidechainGainReduction
     val sidechainGainReductionDb: StateFlow<Float> = audioEngine.sidechainGainReductionDb
 
+    val userPresets: StateFlow<List<SynthPreset>> = userPresetStore.userPresets
+    val favoritePresetIds: StateFlow<Set<String>> = userPresetStore.favoriteIds
+    val chatHistory: StateFlow<List<AiChatMessage>> = unifiedAiService.history
+    val aiStreamingDraft: StateFlow<String> = unifiedAiService.streamingDraft
+    val aiChatBusy: StateFlow<Boolean> = unifiedAiService.isBusy
+    val errorLogs: StateFlow<List<StudioErrorEntry>> = StudioErrorLogger.entries
+
+    private val _discoveredLocalServers = MutableStateFlow<List<DiscoveredLocalServer>>(emptyList())
+    val discoveredLocalServers: StateFlow<List<DiscoveredLocalServer>> = _discoveredLocalServers.asStateFlow()
+
+    private val _localScanInProgress = MutableStateFlow(false)
+    val localScanInProgress: StateFlow<Boolean> = _localScanInProgress.asStateFlow()
+
     private var autopilotJob: Job? = null
+    private var aiChatJob: Job? = null
 
     init {
         viewModelScope.launch {
-            val initialProject = _uiState.value.currentProject
+            val bootPrefs = runCatching { prefs.prefsFlow.first() }.getOrDefault(StudioPrefsState())
+            val savedById = bootPrefs.lastProjectId?.takeIf { it.isNotBlank() }?.let { id ->
+                runCatching { repository.getProjectById(id) }.getOrNull()
+            }
+            val latestStored = savedById ?: runCatching { repository.projectsFlow.first().firstOrNull() }.getOrNull()
+            val restoredFromDb = latestStored != null
+            val initialProject = latestStored ?: _uiState.value.currentProject
+
+            if (restoredFromDb) {
+                audioEngine.updateProject(initialProject)
+                _activeProjectId.value = initialProject.id
+            }
+
             val plan = BriefParser.parseToPlan(initialProject.promptBrief)
             val report = director.validator.validatePlanObject(plan, "Initial Studio Boot")
             val cmds = report.sanitizedPlan?.let { MusicDirectorCommand.compileFromValidatedPlan(it) }.orEmpty()
@@ -280,14 +329,21 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             )
             _uiState.update {
                 it.copy(
+                    currentProject = initialProject,
+                    promptBrief = initialProject.promptBrief.ifBlank { it.promptBrief },
                     copilotSuggestions = director.generateCopilotSuggestions(initialProject, samples.value),
                     lastValidationReport = report,
                     compiledCommands = cmds,
                     rawPlanJsonEditor = report.rawJsonPreview,
                     activeLyrics = seedLyrics,
                     scriptBundle = MusicScriptGenerator.buildBundle(initialProject),
+                    activeCover = it.activeCover.copy(
+                        projectId = initialProject.id,
+                        title = initialProject.title,
+                        subtitle = "${initialProject.genre} • ${initialProject.bpm} BPM • ${initialProject.rootKey.displayName} ${initialProject.scale.displayName}",
+                    ),
                     harmonicReport = MusicTheory.validateHarmonicCoherence(initialProject),
-                    compositionProposals = CompositionVariantGenerator.generateBatch(initialProject, 101L),
+                    compositionProposals = CompositionVariantGenerator.generateBatch(initialProject, initialProject.randomSeed),
                     geminiDirectKeyConfigured = secretVault.hasSecret(GEMINI_DIRECT_KEY_ALIAS),
                     freesoundKeyConfigured = secretVault.hasSecret(FREESOUND_KEY_ALIAS),
                     sampleCacheSizeBytes = freesoundClient.getCacheSizeBytes(context),
@@ -295,19 +351,22 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     aiSuggestedActions = report.sanitizedPlan?.suggestedQuickActions ?: plan.suggestedQuickActions,
                 )
             }
-            repository.saveProject(initialProject)
-            repository.saveSnapshot(initialProject, "v2.3 Baseline", "Initial Melody Lab V2.3 Session", "Offline Engine")
+            if (!restoredFromDb) {
+                repository.saveProject(initialProject)
+                prefs.setLastProjectId(initialProject.id)
+                repository.saveSnapshot(initialProject, "v2.3 Baseline", "Initial Melody Lab V2.3 Session", "Offline Engine")
+            }
             repository.logActivity(
                 AiActivityEntry(
                     id = "boot_${UUID.randomUUID().toString().take(6)}",
                     timestampMs = System.currentTimeMillis(),
                     role = AiRole.DECISION_ENGINE,
-                    title = "AI Music Director V2 ready (Offline-First)",
+                    title = if (restoredFromDb) "Session restaurée : ${initialProject.title}" else "AI Music Director V2 ready (Offline-First)",
                     detail = "13-voice 16/32/64-step sequencer • Schema validator • Creative Studio armed",
                     sourceLabel = "System",
                 )
             )
-            if (memories.value.isEmpty()) {
+            if (repository.memoriesFlow.first().isEmpty()) {
                 repository.upsertMemory(AiMemoryPreference("mem_style", "Style", "Preferred Genre", "Deep House"))
                 repository.upsertMemory(AiMemoryPreference("mem_bpm", "Tempo", "Target BPM", "124 BPM"))
                 repository.upsertMemory(AiMemoryPreference("mem_key", "Harmony", "Favorite Key", "F# Minor"))
@@ -315,9 +374,15 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         }
         viewModelScope.launch {
             prefs.prefsFlow.collect { p ->
+                audioEngine.economyMode = p.economyMode
                 modelManager.refreshCatalogState(p.activeLocalModelId)
                 val effectiveStatus = computeAiStatus(p)
                 _uiState.update { it.copy(aiStatus = effectiveStatus, intelligenceMode = p.intelligenceMode) }
+            }
+        }
+        viewModelScope.launch {
+            audioEngine.isPlaying.collect { playing ->
+                if (!playing) audioFocusBridge.abandonFocusAndUnregister()
             }
         }
     }
@@ -398,8 +463,14 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     // --- Transport & DSP Audio ---
     fun togglePlayback() {
-        if (audioEngine.isPlaying.value) audioEngine.stop()
-        else audioEngine.start(_uiState.value.currentProject)
+        if (audioEngine.isPlaying.value) {
+            audioEngine.stop()
+            audioFocusBridge.abandonFocusAndUnregister()
+        } else {
+            audioEngine.economyMode = prefsState.value.economyMode
+            audioFocusBridge.requestFocusAndRegister()
+            audioEngine.start(_uiState.value.currentProject)
+        }
     }
 
     fun auditionNote(midiNote: Int, waveform: OscillatorWaveform) {
@@ -754,6 +825,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     )
                 }
             }.onFailure { err ->
+                StudioErrorLogger.warn("AudioToMidi", "Échec décodage audio", err)
                 _uiState.update {
                     it.copy(
                         isTranscribingAudio = false,
@@ -954,6 +1026,96 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
+    fun updateTrackCutoffAutomationStep(trackType: TrackType, stepIndex: Int, multiplier: Float) {
+        val safeIdx = stepIndex.coerceIn(0, 15)
+        val safeVal = multiplier.coerceIn(0.25f, 2.0f)
+        mutateProject(saveSnapshot = false, recordUndo = false) { p ->
+            p.copy(
+                tracks = p.tracks.map { trk ->
+                    if (trk.type == trackType) {
+                        val base = if (trk.cutoffAutomation.size == 16) trk.cutoffAutomation.toMutableList()
+                        else MutableList(16) { 1.0f }
+                        base[safeIdx] = safeVal
+                        trk.copy(cutoffAutomation = base)
+                    } else trk
+                }
+            )
+        }
+    }
+
+    fun applyCutoffAutomationPreset(trackType: TrackType, presetKey: String) {
+        val curve = when (presetKey) {
+            "RISE" -> List(16) { i -> (0.35f + (i / 15f) * 1.45f) }
+            "FALL" -> List(16) { i -> (1.80f - (i / 15f) * 1.45f) }
+            "PULSE" -> List(16) { i -> if (i % 4 == 0) 1.75f else if (i % 2 == 0) 1.15f else 0.45f }
+            "WAVE" -> List(16) { i -> (1.0f + 0.65f * sin(i * PI / 4.0).toFloat()).coerceIn(0.3f, 1.85f) }
+            "RANDOM" -> {
+                val rng = java.util.Random(System.currentTimeMillis() xor trackType.ordinal.toLong())
+                List(16) { (0.35f + rng.nextFloat() * 1.45f) }
+            }
+            else -> emptyList()
+        }
+        mutateProject(saveSnapshot = false) { p ->
+            p.copy(
+                tracks = p.tracks.map { trk ->
+                    if (trk.type == trackType) trk.copy(cutoffAutomation = curve) else trk
+                }
+            )
+        }
+        val label = if (curve.isEmpty()) "Automation filtre réinitialisée" else "Courbe filtre '$presetKey' appliquée sur ${trackType.displayName}"
+        showBanner(label)
+    }
+
+    fun toggleSectionFilterSweep(sectionId: String) {
+        mutateProject(saveSnapshot = false) { p ->
+            p.copy(
+                arrangement = p.arrangement.map { sec ->
+                    if (sec.id == sectionId) sec.copy(filterSweep = !sec.filterSweep) else sec
+                }
+            )
+        }
+    }
+
+    fun applyArrangementPreset(presetKey: String) {
+        val sections = when (presetKey) {
+            "RADIO_2M" -> listOf(
+                ArrangementSection("sec_intro", SectionType.INTRO, "Intro", 4, 0.35f, listOf(TrackType.DRUMS, TrackType.ATMOSPHERIC_PADS), filterSweep = true),
+                ArrangementSection("sec_main", SectionType.MAIN, "Couplet / Groove", 8, 0.72f, listOf(TrackType.DRUMS, TrackType.SUB_BASS, TrackType.MAIN_BASS, TrackType.CHORDS)),
+                ArrangementSection("sec_drop", SectionType.DROP, "Refrain / Drop", 8, 1.0f, TrackType.entries.toList()),
+                ArrangementSection("sec_break", SectionType.BREAKDOWN, "Break", 4, 0.42f, listOf(TrackType.CHORDS, TrackType.ATMOSPHERIC_PADS, TrackType.MAIN_MELODY), filterSweep = true),
+                ArrangementSection("sec_drop2", SectionType.SECOND_DROP, "Final Drop", 8, 0.96f, TrackType.entries.toList()),
+                ArrangementSection("sec_outro", SectionType.OUTRO, "Outro", 4, 0.28f, listOf(TrackType.DRUMS, TrackType.ATMOSPHERIC_PADS)),
+            )
+            "CLUB_EXT" -> listOf(
+                ArrangementSection("sec_intro", SectionType.INTRO, "DJ Intro", 8, 0.35f, listOf(TrackType.DRUMS, TrackType.PERCUSSIONS)),
+                ArrangementSection("sec_gintro", SectionType.GROOVE_INTRO, "Groove Build", 8, 0.55f, listOf(TrackType.DRUMS, TrackType.PERCUSSIONS, TrackType.SUB_BASS, TrackType.MAIN_BASS)),
+                ArrangementSection("sec_build", SectionType.BUILD_UP, "Build-up", 8, 0.85f, listOf(TrackType.DRUMS, TrackType.CHORDS, TrackType.ARPEGGIATOR, TrackType.FX), filterSweep = true),
+                ArrangementSection("sec_drop", SectionType.DROP, "Peak Drop", 16, 1.0f, TrackType.entries.toList()),
+                ArrangementSection("sec_break", SectionType.BREAKDOWN, "Breakdown", 8, 0.38f, listOf(TrackType.CHORDS, TrackType.ATMOSPHERIC_PADS, TrackType.MAIN_MELODY), filterSweep = true),
+                ArrangementSection("sec_drop2", SectionType.SECOND_DROP, "Second Drop", 16, 0.98f, TrackType.entries.toList()),
+                ArrangementSection("sec_outro", SectionType.OUTRO, "DJ Outro", 8, 0.25f, listOf(TrackType.DRUMS, TrackType.PERCUSSIONS)),
+            )
+            "QUICK_DROP" -> listOf(
+                ArrangementSection("sec_intro", SectionType.BUILD_UP, "Teaser Sweep", 4, 0.65f, listOf(TrackType.CHORDS, TrackType.ATMOSPHERIC_PADS, TrackType.FX), filterSweep = true),
+                ArrangementSection("sec_drop", SectionType.DROP, "Impact Drop", 12, 1.0f, TrackType.entries.toList()),
+                ArrangementSection("sec_outro", SectionType.OUTRO, "Tag Outro", 4, 0.32f, listOf(TrackType.DRUMS, TrackType.MAIN_BASS, TrackType.ATMOSPHERIC_PADS)),
+            )
+            else -> listOf(
+                ArrangementSection("sec_intro", SectionType.INTRO, "Ouverture", 8, 0.28f, listOf(TrackType.ATMOSPHERIC_PADS, TrackType.CHORDS), filterSweep = true),
+                ArrangementSection("sec_main", SectionType.MAIN, "Évolution", 12, 0.58f, listOf(TrackType.ATMOSPHERIC_PADS, TrackType.CHORDS, TrackType.ARPEGGIATOR, TrackType.MAIN_MELODY)),
+                ArrangementSection("sec_break", SectionType.BREAKDOWN, "Suspension", 8, 0.36f, listOf(TrackType.ATMOSPHERIC_PADS, TrackType.MAIN_MELODY), filterSweep = true),
+                ArrangementSection("sec_outro", SectionType.OUTRO, "Fondu", 8, 0.20f, listOf(TrackType.ATMOSPHERIC_PADS, TrackType.CHORDS)),
+            )
+        }
+        mutateProject(saveSnapshot = true) { p ->
+            p.copy(
+                arrangement = sections,
+                arrangementPlaybackEnabled = true,
+            )
+        }
+        showBanner("Structure '$presetKey' appliquée (${sections.sumOf { it.bars }} mesures).")
+    }
+
     // --- V2.3.0 Composition Proposals & Harmonic Coherence ---
     fun generateCompositionVariants() {
         val p = _uiState.value.currentProject
@@ -1027,6 +1189,81 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     fun updateMixDistortion(value: Float) {
         mutateProject(saveSnapshot = false, recordUndo = false) { p -> p.copy(mix = p.mix.copy(distortionDrive = value.coerceIn(0f, 1f))) }
+    }
+
+    fun updateMixStereoWidth(value: Float) {
+        mutateProject(saveSnapshot = false, recordUndo = false) { p -> p.copy(mix = p.mix.copy(stereoWidth = value.coerceIn(0f, 1.2f))) }
+    }
+
+    fun transformTrackNotes(trackType: TrackType, action: String) {
+        var feedback: String? = null
+        mutateProject(saveSnapshot = false, recordUndo = true) { p ->
+            val updatedTracks = p.tracks.map { track ->
+                if (track.type != trackType) {
+                    track
+                } else {
+                    val notes = track.notes
+                    val nextNotes = when (action) {
+                        "TRANSPOSE_DOWN_12" -> {
+                            feedback = "${trackType.displayName} : -1 octave"
+                            notes.map { it.copy(midiNote = (it.midiNote - 12).coerceIn(24, 96)) }
+                        }
+                        "TRANSPOSE_DOWN_1" -> {
+                            feedback = "${trackType.displayName} : -1 demi-ton"
+                            notes.map { it.copy(midiNote = (it.midiNote - 1).coerceIn(24, 96)) }
+                        }
+                        "TRANSPOSE_UP_1" -> {
+                            feedback = "${trackType.displayName} : +1 demi-ton"
+                            notes.map { it.copy(midiNote = (it.midiNote + 1).coerceIn(24, 96)) }
+                        }
+                        "TRANSPOSE_UP_12" -> {
+                            feedback = "${trackType.displayName} : +1 octave"
+                            notes.map { it.copy(midiNote = (it.midiNote + 12).coerceIn(24, 96)) }
+                        }
+                        "QUANTIZE_SCALE" -> {
+                            val allowed = (2..6).flatMap { oct -> MusicTheory.scaleNotes(p.rootKey, p.scale, oct) }.distinct()
+                            feedback = "${trackType.displayName} : quantifié sur ${p.rootKey.displayName} ${p.scale.displayName}"
+                            if (allowed.isEmpty()) notes else notes.map { n ->
+                                val closest = allowed.minByOrNull { kotlin.math.abs(it - n.midiNote) } ?: n.midiNote
+                                n.copy(midiNote = closest)
+                            }
+                        }
+                        "HUMANIZE_VEL" -> {
+                            val rng = java.util.Random(p.id.hashCode().toLong() xor (System.currentTimeMillis() / 250L))
+                            feedback = "${trackType.displayName} : vélocité humanisée"
+                            notes.map { n ->
+                                val delta = (rng.nextFloat() * 0.24f) - 0.12f
+                                n.copy(velocity = (n.velocity + delta).coerceIn(0.32f, 1.0f))
+                            }
+                        }
+                        "DUP_BAR1" -> {
+                            val bar1 = notes.filter { it.startStep in 0..15 }
+                            if (p.sequencerStepCount >= 32) {
+                                val mirrored = bar1.map { it.copy(startStep = it.startStep + 16) }
+                                val tail = notes.filter { it.startStep >= 32 }
+                                feedback = "${trackType.displayName} : mesure 1 dupliquée vers mesure 2"
+                                (bar1 + mirrored + tail).distinctBy { Triple(it.midiNote, it.startStep, it.durationSteps) }
+                            } else {
+                                val half = notes.filter { it.startStep in 0..7 }
+                                val mirrored = half.map { it.copy(startStep = it.startStep + 8) }
+                                feedback = "${trackType.displayName} : motif 8 pas répété sur la mesure"
+                                (half + mirrored).distinctBy { Triple(it.midiNote, it.startStep, it.durationSteps) }
+                            }
+                        }
+                        "CLEAR" -> {
+                            feedback = "${trackType.displayName} : notes effacées"
+                            emptyList()
+                        }
+                        else -> notes
+                    }
+                    track.copy(notes = nextNotes)
+                }
+            }
+            p.copy(tracks = updatedTracks)
+        }
+        feedback?.let { msg ->
+            _uiState.update { it.copy(bannerMessage = msg, isErrorBanner = false) }
+        }
     }
 
     fun updateMasteringTargetLufs(value: Float) {
@@ -1223,6 +1460,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     )
                 }
             }.onFailure { err ->
+                StudioErrorLogger.error("CoverExport", "Échec export PNG", err)
                 showBanner("PNG export error: ${err.localizedMessage}", isError = true)
             }
         }
@@ -1591,6 +1829,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     randomnessPercent = _uiState.value.randomConfig.randomnessPercent,
                     existingProject = previous,
                     lockedElements = _uiState.value.randomConfig.lockedElements,
+                    autoFallbackLocalToCloud = currentPrefs.autoFallbackLocalToCloud,
                     onActivity = { entry -> viewModelScope.launch { repository.logActivity(entry) } },
                 )
 
@@ -1670,6 +1909,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 _uiState.update { it.copy(autopilotRunning = false, autopilotPaused = false) }
                 throw e
             } catch (e: Exception) {
+                StudioErrorLogger.error("Autopilot", "Erreur pipeline Autopilot", e)
                 _uiState.update {
                     it.copy(
                         autopilotRunning = false,
@@ -2031,6 +2271,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     )
                 }
             }.onFailure { err ->
+                StudioErrorLogger.error("SampleImport", "Échec import sample SAF", err)
                 _uiState.update {
                     it.copy(bannerMessage = "Sample import failed: ${err.message}", isErrorBanner = true)
                 }
@@ -2086,6 +2327,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     )
                 }
             }.onFailure { err ->
+                StudioErrorLogger.error("ExportWav", "Échec rendu WAV", err)
                 _uiState.update { it.copy(bannerMessage = "WAV render failed: ${err.message}", isErrorBanner = true) }
             }
         }
@@ -2112,6 +2354,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     )
                 }
             }.onFailure { err ->
+                StudioErrorLogger.error("ExportArrangement", "Échec export arrangement WAV", err)
                 _uiState.update { it.copy(bannerMessage = "Arrangement export failed: ${err.message}", isErrorBanner = true) }
             }
         }
@@ -2139,7 +2382,35 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     )
                 }
             }.onFailure { err ->
+                StudioErrorLogger.error("ExportStems", "Échec export stems", err)
                 _uiState.update { it.copy(bannerMessage = "Stems export failed: ${err.message}", isErrorBanner = true) }
+            }
+        }
+    }
+
+    fun exportStemsZip(bitsPerSample: Int = _uiState.value.exportBitDepth) {
+        val validBits = if (bitsPerSample == 24) 24 else 16
+        viewModelScope.launch {
+            runCatching {
+                withContext(Dispatchers.IO) {
+                    AudioAndMidiExporter.exportStemsZip(
+                        context = context,
+                        project = _uiState.value.currentProject,
+                        engine = audioEngine,
+                        bitsPerSample = validBits,
+                    )
+                }
+            }.onSuccess { artifact ->
+                _uiState.update {
+                    it.copy(
+                        lastExport = artifact,
+                        bannerMessage = "Pack ZIP exporté : ${artifact.fileName} (${artifact.sizeBytes / 1024} Ko, ${validBits}-bit).",
+                        isErrorBanner = false,
+                    )
+                }
+            }.onFailure { err ->
+                StudioErrorLogger.error("ExportStemsZip", "Échec export pack ZIP", err)
+                _uiState.update { it.copy(bannerMessage = "Échec export ZIP : ${err.message}", isErrorBanner = true) }
             }
         }
     }
@@ -2165,6 +2436,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     )
                 }
             }.onFailure { err ->
+                StudioErrorLogger.error("ExportFlac", "Échec export FLAC", err)
                 _uiState.update { it.copy(bannerMessage = "FLAC export failed: ${err.message}", isErrorBanner = true) }
             }
         }
@@ -2189,6 +2461,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     )
                 }
             }.onFailure { err ->
+                StudioErrorLogger.error("ExportAudio", "Échec export compressé", err)
                 _uiState.update { it.copy(bannerMessage = "Compressed export failed: ${err.message}", isErrorBanner = true) }
             }
         }
@@ -2275,12 +2548,209 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         viewModelScope.launch { prefs.setActiveLocalModelId(null) }
     }
 
-    // --- Theme & Preferences ---
+    // --- Phase 3: Unified AI Chat, Quick Actions, Prompt Templates & Local Server Scanner ---
+    fun sendAiChatMessage(prompt: String, useWikiContext: Boolean = false) {
+        val clean = prompt.trim()
+        if (clean.isEmpty()) return
+        aiChatJob?.cancel()
+        aiChatJob = viewModelScope.launch {
+            val p = prefsState.value
+            val activeLocal = modelManager.models.value.firstOrNull { it.spec.id == p.activeLocalModelId }?.spec?.name
+            val wikiCtx = if (useWikiContext) StudioWikiRepository.buildContextSummaryForQuestion(clean) else ""
+            val outcome = unifiedAiService.askAssistant(
+                userMessage = clean,
+                project = _uiState.value.currentProject,
+                customSystemPrompt = p.aiSystemPrompt,
+                routingMode = p.routingMode,
+                preferredProvider = p.preferredProvider,
+                autoFallbackBidirectional = p.autoFallbackLocalToCloud,
+                customProviders = customProviders.value,
+                keyLookup = { id -> secretVault.readSecret(id) },
+                geminiApiKey = secretVault.readSecret(GEMINI_DIRECT_KEY_ALIAS),
+                geminiModelId = _uiState.value.geminiDirectModelId,
+                activeLocalModelName = activeLocal,
+                nativeLocalRuntimeActive = modelManager.isNativeRuntimeBundled && activeLocal != null,
+                historyLimit = p.aiHistoryLimit,
+                wikiContext = wikiCtx,
+                recordInHistory = true,
+            )
+            if (!outcome.ok && !outcome.errorMessage.isNullOrBlank()) {
+                StudioErrorLogger.warn("UnifiedAI", outcome.errorMessage)
+                showBanner(outcome.errorMessage, isError = true)
+            }
+        }
+    }
+
+    fun runAiQuickTextAction(action: AiTextQuickAction, rawInput: String) {
+        val sourceText = rawInput.trim().ifBlank {
+            _uiState.value.promptBrief.ifBlank { _uiState.value.currentProject.title }
+        }
+        sendAiChatMessage("${action.instruction}\n\n$sourceText", useWikiContext = action == AiTextQuickAction.EXPLAIN)
+    }
+
+    fun cancelAiChat() {
+        aiChatJob?.cancel()
+        aiChatJob = null
+    }
+
+    fun clearAiChatHistory() {
+        unifiedAiService.clearHistory()
+    }
+
+    fun setAiSystemPrompt(prompt: String) = viewModelScope.launch { prefs.setAiSystemPrompt(prompt) }
+    fun setAiHistoryLimit(limit: Int) = viewModelScope.launch { prefs.setAiHistoryLimit(limit) }
+    fun setAutoFallbackLocalToCloud(enabled: Boolean) = viewModelScope.launch { prefs.setAutoFallbackLocalToCloud(enabled) }
+
+    fun scanLocalAiServers(customLanHost: String? = null) {
+        viewModelScope.launch {
+            _localScanInProgress.value = true
+            _uiState.update { it.copy(providerTestStatus = "Scan Mode B (Ollama, LM Studio, llama.cpp)...") }
+            val found = runCatching { localServerScanner.scanLocalServers(customLanHost) }
+                .onFailure { StudioErrorLogger.warn("LocalScanner", "Erreur scan serveurs locaux", it) }
+                .getOrDefault(emptyList())
+            _discoveredLocalServers.value = found
+            _localScanInProgress.value = false
+            val msg = if (found.isEmpty()) {
+                "Aucun serveur local détecté sur 127.0.0.1 / 10.0.2.2 (ports 11434, 1234, 8080, 5000)."
+            } else {
+                "${found.size} serveur(s) local(aux) détecté(s) (meilleur: ${found.first().label} en ${found.first().latencyMs}ms)."
+            }
+            _uiState.update { it.copy(providerTestStatus = msg, bannerMessage = msg, isErrorBanner = found.isEmpty()) }
+        }
+    }
+
+    fun connectDiscoveredLocalServer(server: DiscoveredLocalServer) {
+        val nextPriority = (customProviders.value.maxOfOrNull { it.priority } ?: 0) + 1
+        val provider = CustomAiProvider(
+            id = server.id,
+            name = server.label,
+            baseUrl = server.baseUrl,
+            endpoint = server.endpoint,
+            modelId = server.defaultModel,
+            timeoutSec = 45,
+            temperature = 0.7f,
+            maxTokens = 1024,
+            enabled = true,
+            priority = nextPriority,
+            isFallback = false,
+            hasApiKeyStored = false,
+            lastTestStatus = "Détecté (${server.latencyMs}ms)",
+            lastLatencyMs = server.latencyMs,
+            discoveredModels = server.models,
+            freeModels = server.models,
+        )
+        saveCustomProvider(provider, null)
+        showBanner("Serveur local '${server.label}' ajouté avec modèle ${server.defaultModel}.")
+    }
+
+    // --- Phase 5: User Synth Presets & Favorites ---
+    fun saveOrDuplicateUserPreset(
+        basePreset: SynthPreset,
+        customName: String,
+        overwriteId: String? = null,
+        applyToTrack: TrackType? = null,
+    ) {
+        val saved = userPresetStore.saveOrDuplicatePreset(basePreset, customName, overwriteId)
+        if (applyToTrack != null) {
+            applySynthPreset(applyToTrack, saved)
+        } else {
+            showBanner("Preset '${saved.name}' sauvegardé localement.")
+        }
+    }
+
+    fun deleteUserPreset(presetId: String) {
+        if (userPresetStore.deleteUserPreset(presetId)) {
+            showBanner("Preset personnel supprimé.")
+        }
+    }
+
+    fun togglePresetFavorite(presetId: String) {
+        val added = userPresetStore.toggleFavorite(presetId)
+        showBanner(if (added) "Preset ajouté aux favoris." else "Preset retiré des favoris.")
+    }
+
+    fun exportUserPresetsJson(): String = userPresetStore.exportJson()
+
+    fun importUserPresetsJson(rawJson: String) {
+        userPresetStore.importJson(rawJson).onSuccess { count ->
+            showBanner("$count nouveau(x) preset(s) synthé importé(s).")
+        }.onFailure { err ->
+            StudioErrorLogger.warn("PresetImport", "Échec import presets JSON", err)
+            showBanner("Import presets échoué : ${err.localizedMessage}", isError = true)
+        }
+    }
+
+    // --- Phase 6: Theme, Text Scale, Economy Mode, Onboarding, Quick Order, Portable Profile & Diagnostics ---
     fun setThemeMode(mode: ThemeMode) = viewModelScope.launch { prefs.setThemeMode(mode) }
     fun setAccentPalette(accent: AccentPalette) = viewModelScope.launch { prefs.setAccentPalette(accent) }
     fun setPreferredProvider(provider: PreferredAiProvider) = viewModelScope.launch { prefs.setPreferredProvider(provider) }
     fun setLowRamMode(enabled: Boolean) = viewModelScope.launch { prefs.setLowRamMode(enabled) }
     fun setAiMemoryEnabled(enabled: Boolean) = viewModelScope.launch { prefs.setAiMemoryEnabled(enabled) }
+    fun setTextScale(scale: Float) = viewModelScope.launch { prefs.setTextScale(scale) }
+    fun setEconomyMode(enabled: Boolean) = viewModelScope.launch {
+        audioEngine.economyMode = enabled
+        prefs.setEconomyMode(enabled)
+        showBanner(if (enabled) "Mode Économie batterie/RAM activé." else "Mode Studio Pleine Cadence activé.")
+    }
+    fun completeOnboarding() = viewModelScope.launch { prefs.setHasCompletedOnboarding(true) }
+    fun reopenOnboarding() = viewModelScope.launch { prefs.setHasCompletedOnboarding(false) }
+    fun updateQuickActionsOrder(order: List<String>) = viewModelScope.launch { prefs.setQuickActionsOrder(order) }
+
+    fun exportPortableProfileJson(): String {
+        return PortableProfileManager.exportJson(
+            prefs = prefsState.value,
+            customProviders = customProviders.value,
+            userPresets = userPresets.value,
+            favoritePresetIds = favoritePresetIds.value,
+            memories = memories.value,
+        )
+    }
+
+    fun importPortableProfileJson(rawJson: String) {
+        PortableProfileManager.validateAndParse(rawJson).onSuccess { dto ->
+            viewModelScope.launch {
+                val p = dto.preferences
+                prefs.applyPortableSettings(
+                    themeMode = PortableProfileManager.parseThemeMode(p.themeMode),
+                    accentPalette = PortableProfileManager.parseAccentPalette(p.accentPalette),
+                    textScale = p.textScale,
+                    economyMode = p.economyMode,
+                    lowRamMode = p.lowRamMode,
+                    aiMemoryEnabled = p.aiMemoryEnabled,
+                    routingMode = PortableProfileManager.parseRoutingMode(p.routingMode),
+                    intelligenceMode = PortableProfileManager.parseIntelligenceMode(p.intelligenceMode),
+                    autoFallbackLocalToCloud = p.autoFallbackLocalToCloud,
+                    aiSystemPrompt = p.aiSystemPrompt,
+                    aiHistoryLimit = p.aiHistoryLimit,
+                    quickActionsOrder = p.quickActionsOrder,
+                )
+                val existingProvIds = customProviders.value.map { it.id }.toSet()
+                var addedProviders = 0
+                dto.customProviders.forEach { prov ->
+                    if (prov.id !in existingProvIds) {
+                        repository.saveProvider(prov.copy(hasApiKeyStored = false))
+                        addedProviders++
+                    }
+                }
+                val addedPresets = userPresetStore.applyImported(dto.userPresets, dto.favoritePresetIds)
+                val existingMemIds = memories.value.map { it.id }.toSet()
+                dto.memories.forEach { mem ->
+                    if (mem.id !in existingMemIds) repository.upsertMemory(mem)
+                }
+                showBanner("Profil MFTH importé : $addedPresets presets, $addedProviders API(s) (sans clés privées).")
+            }
+        }.onFailure { err ->
+            StudioErrorLogger.warn("PortableProfile", "Import profil JSON refusé", err)
+            showBanner("Profil invalide : ${err.localizedMessage}", isError = true)
+        }
+    }
+
+    fun getErrorLogReport(): String = StudioErrorLogger.formatExportReport(BuildConfig.VERSION_NAME)
+
+    fun clearErrorLogs() {
+        StudioErrorLogger.clear()
+        showBanner("Journal de diagnostic vidé.")
+    }
 
     fun resetToDefaultProject() {
         viewModelScope.launch {
@@ -2291,6 +2761,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             audioEngine.updateProject(fresh)
             _activeProjectId.value = fresh.id
             repository.saveProject(fresh)
+            prefs.setLastProjectId(fresh.id)
             _uiState.update {
                 it.copy(
                     currentProject = fresh,
@@ -2353,6 +2824,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         }
         viewModelScope.launch {
             repository.saveProject(next)
+            prefs.setLastProjectId(next.id)
             if (saveSnapshot) {
                 repository.saveSnapshot(next, "Edit v${next.versionNumber}", "User edit", "Studio")
             }
@@ -2363,6 +2835,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     override fun onCleared() {
         super.onCleared()
+        aiChatJob?.cancel()
+        autopilotJob?.cancel()
+        audioFocusBridge.abandonFocusAndUnregister()
         audioEngine.release()
     }
 }

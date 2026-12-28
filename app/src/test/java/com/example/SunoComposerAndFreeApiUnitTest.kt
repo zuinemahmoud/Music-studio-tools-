@@ -261,8 +261,8 @@ class SunoComposerAndFreeApiUnitTest {
     }
 
     @Test
-    fun `studio themes include 10 accent palettes and AMOLED mode and compact mode labels`() {
-        assertEquals(10, com.example.ui.theme.AccentPalette.entries.size)
+    fun `studio themes include 14 accent palettes and AMOLED mode and compact mode labels`() {
+        assertEquals(14, com.example.ui.theme.AccentPalette.entries.size)
         assertTrue(com.example.ui.theme.ThemeMode.entries.contains(com.example.ui.theme.ThemeMode.AMOLED))
         assertEquals(4, com.example.ui.theme.ThemeMode.entries.size)
         IntelligenceMode.entries.forEach { mode ->
@@ -336,7 +336,8 @@ class SunoComposerAndFreeApiUnitTest {
     @Test
     fun `all curated genre brief templates validate cleanly through zero-trust schema validator`() {
         val templates = com.example.ui.components.curatedGenreBriefs
-        assertTrue(templates.size >= 8)
+        assertEquals(10, templates.size)
+        assertEquals(10, templates.map { it.label }.toSet().size)
         templates.forEach { tpl ->
             val plan = BriefParser.parseToPlan(tpl.brief)
             val json = validator.serializePlan(plan)

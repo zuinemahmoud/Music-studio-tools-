@@ -21,9 +21,9 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.rounded.Input
 import androidx.compose.material.icons.rounded.FolderOpen
 import androidx.compose.material.icons.rounded.GraphicEq
-import androidx.compose.material.icons.rounded.Input
 import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.FilterChip
@@ -71,6 +71,7 @@ fun PianoRollV2Section(
     onRunSelfTestPhrase: () -> Unit,
     onSendTranscribedToMelody: () -> Unit,
     onExportTranscribedMidi: () -> Unit = {},
+    onTransformNotes: (TrackType, String) -> Unit = { _, _ -> },
 ) {
     val melodyTrack = project.tracks.firstOrNull { it.type == selectedSynthTrack }
         ?: project.tracks.first { !it.type.isPercussive }
@@ -178,6 +179,28 @@ fun PianoRollV2Section(
                         )
                     }
                 }
+                Row(
+                    modifier = Modifier.horizontalScroll(rememberScrollState()),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    listOf(
+                        "TRANSPOSE_DOWN_12" to "-12",
+                        "TRANSPOSE_DOWN_1" to "-1",
+                        "TRANSPOSE_UP_1" to "+1",
+                        "TRANSPOSE_UP_12" to "+12",
+                        "QUANTIZE_SCALE" to "Quantifier",
+                        "HUMANIZE_VEL" to "Humaniser",
+                        "DUP_BAR1" to "Dupl. Mesure",
+                        "CLEAR" to "Effacer",
+                    ).forEach { (action, label) ->
+                        FilterChip(
+                            selected = false,
+                            onClick = { onTransformNotes(melodyTrack.type, action) },
+                            label = { Text(label, maxLines = 1) },
+                            modifier = Modifier.testTag("piano_tool_${action.lowercase()}"),
+                        )
+                    }
+                }
             }
         }
 
@@ -220,7 +243,7 @@ fun PianoRollV2Section(
                                     .background(
                                         when {
                                             active && isHead -> MaterialTheme.colorScheme.secondary
-                                            active -> MaterialTheme.colorScheme.primary.copy(alpha = (0.45f + (hit?.velocity ?: 0.8f) * 0.55f).coerceIn(0.45f, 1f))
+                                            active -> MaterialTheme.colorScheme.primary.copy(alpha = (0.45f + hit.velocity * 0.55f).coerceIn(0.45f, 1f))
                                             step % 4 == 0 && inLoop -> MaterialTheme.colorScheme.surfaceContainerHigh
                                             inLoop -> MaterialTheme.colorScheme.surfaceContainerLowest
                                             else -> MaterialTheme.colorScheme.surfaceContainerLowest.copy(alpha = 0.45f)
@@ -363,7 +386,7 @@ fun PianoRollV2Section(
                             onClick = onSendTranscribedToMelody,
                             modifier = Modifier.testTag("audio_to_midi_import_btn"),
                         ) {
-                            Icon(Icons.Rounded.Input, contentDescription = null, modifier = Modifier.size(16.dp))
+                            Icon(Icons.AutoMirrored.Rounded.Input, contentDescription = null, modifier = Modifier.size(16.dp))
                             Spacer(Modifier.width(4.dp))
                             Text("Send ${transcribedNotes.size} Notes")
                         }

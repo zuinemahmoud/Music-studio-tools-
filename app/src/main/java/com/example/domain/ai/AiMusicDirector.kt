@@ -128,6 +128,7 @@ class AiMusicDirector(
         randomnessPercent: Int,
         existingProject: MusicProject?,
         lockedElements: Set<String>,
+        autoFallbackLocalToCloud: Boolean = true,
         onActivity: (AiActivityEntry) -> Unit,
     ): PlanningOutcome {
         val memorySummary = memories.take(6).joinToString("; ") { "${it.key}=${it.value}" }
@@ -286,8 +287,8 @@ class AiMusicDirector(
             routingMode == AiRoutingMode.OFFLINE ||
                 routingMode == AiRoutingMode.LOCAL_FIRST ||
                 preferredProvider == PreferredAiProvider.ALGORITHMIC_ONLY -> {
-                if (routingMode == AiRoutingMode.LOCAL_FIRST && !nativeLocalRuntimeActive && (bestLatencyCustom.isNotEmpty() || hasGeminiDirect)) {
-                    // Local native LLM runtime isn't bundled in this APK — fallback cleanly if cloud is ready
+                if (routingMode == AiRoutingMode.LOCAL_FIRST && !nativeLocalRuntimeActive && autoFallbackLocalToCloud && (bestLatencyCustom.isNotEmpty() || hasGeminiDirect)) {
+                    // Local native LLM runtime isn't bundled in this APK — fallback cleanly if cloud is ready & bidirectional fallback enabled
                     val custom = tryCustomApis(bestLatencyCustom)
                     if (custom != null && custom.ok) custom.content
                     else {

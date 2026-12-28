@@ -113,8 +113,8 @@ object SmartContextAdvisor {
                 }
                 recs += SmartRecommendation(
                     id = "open_ai_templates",
-                    title = "Explorer les 8 templates de styles",
-                    reason = "Lancez rapidement Deep House, Techno, Afro, Synthwave, Lo-Fi, DnB, Reggaeton ou Ambient.",
+                    title = "Explorer les ${com.example.ui.components.curatedGenreBriefs.size} templates de styles",
+                    reason = "Lancez Deep House, Techno, Afro, Synthwave, Lo-Fi, DnB, Reggaeton, Ambient, Amapiano ou UK Garage.",
                     severity = SmartSeverity.TIP,
                     actionLabel = "Templates",
                     action = SmartAction.OpenTemplates,
@@ -207,7 +207,7 @@ object SmartContextAdvisor {
                 recs += SmartRecommendation(
                     id = "themes_tip",
                     title = "Personnaliser le thème Studio",
-                    reason = "Testez le mode AMOLED true-black et les 10 palettes de console.",
+                    reason = "Testez le mode AMOLED true-black et les ${com.example.ui.theme.AccentPalette.entries.size} palettes de console.",
                     severity = SmartSeverity.TIP,
                     actionLabel = "Thèmes",
                     action = SmartAction.OpenThemes,

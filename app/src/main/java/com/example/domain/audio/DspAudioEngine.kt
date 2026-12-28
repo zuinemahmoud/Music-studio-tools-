@@ -4,6 +4,7 @@ import android.media.AudioAttributes
 import android.media.AudioFormat
 import android.media.AudioTrack
 import android.util.Log
+import com.example.domain.diagnostics.StudioErrorLogger
 import com.example.domain.model.ArrangementSection
 import com.example.domain.model.DrumStepDetail
 import com.example.domain.model.DrumVoice
@@ -16,12 +17,14 @@ import com.example.domain.music.MusicTheory
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import java.util.concurrent.atomic.AtomicLong
 import kotlin.math.PI
 import kotlin.math.abs
@@ -205,9 +208,16 @@ class DspAudioEngine {
     private var scratchTrackRight = FloatArray(4096)
     private var scratchSidechain = FloatArray(4096)
     private var scratchDrumMono = FloatArray(4096)
+    private val scratchWaveform = FloatArray(64)
 
     // Reusable single-slot audition tracking to prevent overlapping AudioTrack crackles
     private var activeAuditionJob: Job? = null
+
+    @Volatile
+    var economyMode: Boolean = false
+
+    @Volatile
+    var focusDuckGain: Float = 1.0f
 
     @Volatile
     private var activeProject: MusicProject? = null
@@ -258,14 +268,17 @@ class DspAudioEngine {
                     .build()
             }.onFailure {
                 Log.w(TAG, "Stereo AudioTrack unavailable on host; running silent clock", it)
+                StudioErrorLogger.warn("DSP Audio", "AudioTrack stéréo indisponible (clock silencieux)", it)
             }.getOrNull()
 
             runCatching { audioTrack?.play() }
+                .onFailure { StudioErrorLogger.warn("DSP Audio", "Erreur au démarrage AudioTrack", it) }
 
             var step = project.loopStartStep.coerceIn(0, (project.sequencerStepCount - 1).coerceAtLeast(0))
             var chainIndex = 0
             var patternRepeatCounter = 0
             var globalBar = 0
+            var writeErrorCount = 0
 
             try {
                 while (isActive && _isPlaying.value) {
@@ -299,20 +312,28 @@ class DspAudioEngine {
                         sectionOverride = sectionForStep,
                     )
 
-                    val wave = FloatArray(64)
-                    val stride = ((samplesInStep) / 64).coerceAtLeast(1)
-                    for (i in 0 until 64) {
-                        val frame = (i * stride).coerceAtMost(samplesInStep - 1)
-                        val l = stereoPcm[frame * 2] / 32767f
-                        val r = stereoPcm[frame * 2 + 1] / 32767f
-                        wave[i] = (l + r) * 0.5f
+                    if (!economyMode || step % 2 == 0) {
+                        val stride = (samplesInStep / 64).coerceAtLeast(1)
+                        for (i in 0 until 64) {
+                            val frame = (i * stride).coerceAtMost(samplesInStep - 1)
+                            val l = stereoPcm[frame * 2] / 32767f
+                            val r = stereoPcm[frame * 2 + 1] / 32767f
+                            scratchWaveform[i] = (l + r) * 0.5f
+                        }
+                        _waveform.value = scratchWaveform.copyOf()
                     }
-                    _waveform.value = wave
 
                     if (audioTrack != null) {
                         val written = runCatching { audioTrack.write(stereoPcm, 0, stereoPcm.size) }.getOrDefault(-1)
                         if (written < 0) {
+                            writeErrorCount++
                             Log.w(TAG, "AudioTrack write error code=$written")
+                            if (writeErrorCount == 1 || writeErrorCount % 8 == 0) {
+                                StudioErrorLogger.warn("DSP Audio", "Erreur d'écriture AudioTrack code=$written")
+                            }
+                            kotlinx.coroutines.delay((stepDurationSec * 1000).toLong().coerceAtLeast(10L))
+                        } else {
+                            writeErrorCount = 0
                         }
                     } else {
                         kotlinx.coroutines.delay((stepDurationSec * 1000).toLong())
@@ -390,6 +411,7 @@ class DspAudioEngine {
     fun stop() {
         sessionEpoch.incrementAndGet()
         _isPlaying.value = false
+        focusDuckGain = 1.0f
         playbackJob?.cancel()
         playbackJob = null
         _currentStep.value = 0
@@ -452,37 +474,54 @@ class DspAudioEngine {
     }
 
     private suspend fun playOneShotStereo(stereoPcm: ShortArray, durationMs: Int) {
-        val frames = stereoPcm.size / 2
+        val frames = (stereoPcm.size / 2).coerceAtLeast(1)
         val wave = FloatArray(64) { idx ->
             val f = (idx * frames / 64).coerceAtMost(frames - 1)
             (stereoPcm[f * 2] + stereoPcm[f * 2 + 1]) / 65534f
         }
         _waveform.value = wave
-        runCatching {
-            val track = AudioTrack.Builder()
-                .setAudioAttributes(
-                    AudioAttributes.Builder()
-                        .setUsage(AudioAttributes.USAGE_MEDIA)
-                        .setContentType(AudioAttributes.CONTENT_TYPE_MUSIC)
-                        .build()
-                )
-                .setAudioFormat(
-                    AudioFormat.Builder()
-                        .setEncoding(AudioFormat.ENCODING_PCM_16BIT)
-                        .setSampleRate(SAMPLE_RATE)
-                        .setChannelMask(AudioFormat.CHANNEL_OUT_STEREO)
-                        .build()
-                )
-                .setBufferSizeInBytes(stereoPcm.size * 2)
-                .setTransferMode(AudioTrack.MODE_STATIC)
-                .build()
-            track.write(stereoPcm, 0, stereoPcm.size)
-            track.play()
-            kotlinx.coroutines.delay(durationMs.toLong() + 40L)
-            track.stop()
-            track.release()
-        }.onFailure {
-            Log.w(TAG, "Stereo one-shot skipped on headless device", it)
+        var track: AudioTrack? = null
+        try {
+            track = runCatching {
+                AudioTrack.Builder()
+                    .setAudioAttributes(
+                        AudioAttributes.Builder()
+                            .setUsage(AudioAttributes.USAGE_MEDIA)
+                            .setContentType(AudioAttributes.CONTENT_TYPE_MUSIC)
+                            .build()
+                    )
+                    .setAudioFormat(
+                        AudioFormat.Builder()
+                            .setEncoding(AudioFormat.ENCODING_PCM_16BIT)
+                            .setSampleRate(SAMPLE_RATE)
+                            .setChannelMask(AudioFormat.CHANNEL_OUT_STEREO)
+                            .build()
+                    )
+                    .setBufferSizeInBytes(stereoPcm.size * 2)
+                    .setTransferMode(AudioTrack.MODE_STATIC)
+                    .build()
+            }.onFailure {
+                Log.w(TAG, "Stereo one-shot skipped on headless device", it)
+            }.getOrNull()
+
+            if (track != null) {
+                runCatching {
+                    track.write(stereoPcm, 0, stereoPcm.size)
+                    track.play()
+                }.onFailure {
+                    StudioErrorLogger.warn("DSP OneShot", "Erreur lecture note/drum", it)
+                }
+                kotlinx.coroutines.delay(durationMs.toLong() + 40L)
+            }
+        } finally {
+            if (track != null) {
+                withContext(NonCancellable) {
+                    runCatching { track.pause() }
+                    runCatching { track.flush() }
+                    runCatching { track.stop() }
+                    runCatching { track.release() }
+                }
+            }
         }
     }
 
@@ -651,7 +690,17 @@ class DspAudioEngine {
                         TrackType.ATMOSPHERIC_PADS -> 0.42f
                         else -> 0.58f
                     }
-                    val cutoffHz = track.preset.filterCutoffHz.coerceIn(80f, (SAMPLE_RATE * 0.42f)).toDouble()
+                    val autoMult = track.cutoffAutomation.takeIf { it.isNotEmpty() }?.let { auto ->
+                        auto[melodicStep % auto.size].coerceIn(0.2f, 2.2f)
+                    } ?: 1.0f
+                    val sectionSweepMult = if (sectionOverride?.filterSweep == true) {
+                        val progress = (melodicStep % 16) / 15.0
+                        (0.45 + progress * 1.15).toFloat()
+                    } else {
+                        1.0f
+                    }
+                    val cutoffHz = (track.preset.filterCutoffHz * autoMult * sectionSweepMult)
+                        .coerceIn(80f, (SAMPLE_RATE * 0.42f)).toDouble()
                     // 2x oversampled SVF coefficient (warm & unconditionally stable across full cutoff range)
                     val svfF = (2.0 * sin(PI * cutoffHz / (SAMPLE_RATE * 2.0))).coerceIn(0.008, 0.85).toFloat()
                     val resQ = (1.0f - track.preset.resonance.coerceIn(0f, 0.86f) * 0.84f).coerceIn(0.16f, 1.0f)
@@ -785,6 +834,9 @@ class DspAudioEngine {
         val chorusDepth = project.mix.chorusDepth.coerceIn(0f, 1f)
         val out = FloatArray(sampleCount * 2)
         val masterGain = project.masterGain.coerceIn(0f, 1.5f)
+        val lufsTrimDb = (project.mastering.targetLufs - (-11.5f)).coerceIn(-4.0f, 4.0f)
+        val lufsGain = 10.0.pow(lufsTrimDb / 20.0).toFloat()
+        val widthFactor = (project.mix.stereoWidth.coerceIn(0f, 1.2f) / 0.65f).coerceIn(0f, 1.85f)
         val drive = 1.0f + project.mastering.warmSaturation + project.mix.distortionDrive
         var maxAbs = 0f
         for (i in 0 until sampleCount) {
@@ -833,8 +885,15 @@ class DspAudioEngine {
                 mixedR = dryR
             }
 
-            val preL = mixedL * drive * masterGain
-            val preR = mixedR * drive * masterGain
+            // Mid/Side Stereo Width imaging (0 = mono, 0.65 = natural, 1.0 = wide)
+            val mid = (mixedL + mixedR) * 0.5f
+            val side = (mixedL - mixedR) * 0.5f * widthFactor
+            val wideL = mid + side
+            val wideR = mid - side
+
+            val duckMul = focusDuckGain.coerceIn(0.15f, 1.0f)
+            val preL = wideL * drive * masterGain * lufsGain * duckMul
+            val preR = wideR * drive * masterGain * lufsGain * duckMul
             val p = max(abs(preL), abs(preR))
             if (p > maxAbs) maxAbs = p
             val limL = tanh(preL.toDouble()).toFloat() * 0.89f

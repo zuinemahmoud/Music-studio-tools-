@@ -6,12 +6,16 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.ColorScheme
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Shapes
+import androidx.compose.material3.Typography
 import androidx.compose.material3.darkColorScheme
 import androidx.compose.material3.lightColorScheme
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.SideEffect
+import androidx.compose.runtime.remember
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalView
+import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.unit.TextUnit
 import androidx.compose.ui.unit.dp
 import androidx.core.view.WindowCompat
 
@@ -33,6 +37,10 @@ enum class AccentPalette(val label: String, val previewColor: Color, val tagline
     LIME("Lime", LimePrimaryDark, "Acid 303"),
     GOLD("Gold", GoldPrimaryDark, "Luxury Analog"),
     TEAL("Teal", TealPrimaryDark, "Nordic Minimal"),
+    CRIMSON("Crimson", CrimsonPrimaryDark, "MFTH Red"),
+    MINT("Mint", MintPrimaryDark, "Arctic Ice"),
+    COPPER("Copper", CopperPrimaryDark, "Vintage Brass"),
+    ORCHID("Orchid", OrchidPrimaryDark, "Midnight Synth"),
 }
 
 val StudioShapes = Shapes(
@@ -107,6 +115,26 @@ private fun darkAccentTokens(accent: AccentPalette): AccentTokens = when (accent
         GoldPrimaryDark, GoldOnPrimaryDark, GoldContainerDark, GoldOnContainerDark,
         CobaltPrimaryDark, CobaltOnPrimaryDark,
     )
+    AccentPalette.CRIMSON -> AccentTokens(
+        CrimsonPrimaryDark, CrimsonOnPrimaryDark, CrimsonContainerDark, CrimsonOnContainerDark,
+        AmberPrimaryDark, AmberOnPrimaryDark, AmberContainerDark, AmberOnContainerDark,
+        CyanPrimaryDark, CyanOnPrimaryDark,
+    )
+    AccentPalette.MINT -> AccentTokens(
+        MintPrimaryDark, MintOnPrimaryDark, MintContainerDark, MintOnContainerDark,
+        CobaltPrimaryDark, CobaltOnPrimaryDark, CobaltContainerDark, CobaltOnContainerDark,
+        TealPrimaryDark, TealOnPrimaryDark,
+    )
+    AccentPalette.COPPER -> AccentTokens(
+        CopperPrimaryDark, CopperOnPrimaryDark, CopperContainerDark, CopperOnContainerDark,
+        TealPrimaryDark, TealOnPrimaryDark, TealContainerDark, TealOnContainerDark,
+        GoldPrimaryDark, GoldOnPrimaryDark,
+    )
+    AccentPalette.ORCHID -> AccentTokens(
+        OrchidPrimaryDark, OrchidOnPrimaryDark, OrchidContainerDark, OrchidOnContainerDark,
+        CyanPrimaryDark, CyanOnPrimaryDark, CyanContainerDark, CyanOnContainerDark,
+        MintPrimaryDark, MintOnPrimaryDark,
+    )
 }
 
 private fun lightAccentTokens(accent: AccentPalette): AccentTokens = when (accent) {
@@ -159,6 +187,26 @@ private fun lightAccentTokens(accent: AccentPalette): AccentTokens = when (accen
         TealPrimaryLight, TealOnPrimaryLight, TealContainerLight, TealOnContainerLight,
         GoldPrimaryLight, GoldOnPrimaryLight, GoldContainerLight, GoldOnContainerLight,
         CobaltPrimaryLight, CobaltOnPrimaryLight,
+    )
+    AccentPalette.CRIMSON -> AccentTokens(
+        CrimsonPrimaryLight, CrimsonOnPrimaryLight, CrimsonContainerLight, CrimsonOnContainerLight,
+        AmberPrimaryLight, AmberOnPrimaryLight, AmberContainerLight, AmberOnContainerLight,
+        CyanPrimaryLight, CyanOnPrimaryLight,
+    )
+    AccentPalette.MINT -> AccentTokens(
+        MintPrimaryLight, MintOnPrimaryLight, MintContainerLight, MintOnContainerLight,
+        CobaltPrimaryLight, CobaltOnPrimaryLight, CobaltContainerLight, CobaltOnContainerLight,
+        TealPrimaryLight, TealOnPrimaryLight,
+    )
+    AccentPalette.COPPER -> AccentTokens(
+        CopperPrimaryLight, CopperOnPrimaryLight, CopperContainerLight, CopperOnContainerLight,
+        TealPrimaryLight, TealOnPrimaryLight, TealContainerLight, TealOnContainerLight,
+        GoldPrimaryLight, GoldOnPrimaryLight,
+    )
+    AccentPalette.ORCHID -> AccentTokens(
+        OrchidPrimaryLight, OrchidOnPrimaryLight, OrchidContainerLight, OrchidOnContainerLight,
+        CyanPrimaryLight, CyanOnPrimaryLight, CyanContainerLight, CyanOnContainerLight,
+        MintPrimaryLight, MintOnPrimaryLight,
     )
 }
 
@@ -230,10 +278,36 @@ private fun buildLightColorScheme(accent: AccentPalette): ColorScheme {
     )
 }
 
+private fun TextStyle.scaled(factor: Float): TextStyle {
+    val nextSize = if (fontSize != TextUnit.Unspecified) fontSize * factor else fontSize
+    val nextLine = if (lineHeight != TextUnit.Unspecified) lineHeight * factor else lineHeight
+    return copy(fontSize = nextSize, lineHeight = nextLine)
+}
+
+fun scaledTypography(textScale: Float): Typography {
+    val factor = textScale.coerceIn(0.85f, 1.35f)
+    if (factor == 1.0f) return MelodyLabTypography
+    return Typography(
+        displaySmall = MelodyLabTypography.displaySmall.scaled(factor),
+        headlineMedium = MelodyLabTypography.headlineMedium.scaled(factor),
+        headlineSmall = MelodyLabTypography.headlineSmall.scaled(factor),
+        titleLarge = MelodyLabTypography.titleLarge.scaled(factor),
+        titleMedium = MelodyLabTypography.titleMedium.scaled(factor),
+        titleSmall = MelodyLabTypography.titleSmall.scaled(factor),
+        bodyLarge = MelodyLabTypography.bodyLarge.scaled(factor),
+        bodyMedium = MelodyLabTypography.bodyMedium.scaled(factor),
+        bodySmall = MelodyLabTypography.bodySmall.scaled(factor),
+        labelLarge = MelodyLabTypography.labelLarge.scaled(factor),
+        labelMedium = MelodyLabTypography.labelMedium.scaled(factor),
+        labelSmall = MelodyLabTypography.labelSmall.scaled(factor),
+    )
+}
+
 @Composable
 fun MelodyLabTheme(
     themeMode: ThemeMode = ThemeMode.DARK,
     accentPalette: AccentPalette = AccentPalette.CYAN,
+    textScale: Float = 1.0f,
     content: @Composable () -> Unit,
 ) {
     val isDark = when (themeMode) {
@@ -246,6 +320,7 @@ fun MelodyLabTheme(
     } else {
         buildLightColorScheme(accentPalette)
     }
+    val typography = remember(textScale) { scaledTypography(textScale) }
 
     val view = LocalView.current
     if (!view.isInEditMode) {
@@ -262,7 +337,7 @@ fun MelodyLabTheme(
 
     MaterialTheme(
         colorScheme = colorScheme,
-        typography = MelodyLabTypography,
+        typography = typography,
         shapes = StudioShapes,
         content = content,
     )

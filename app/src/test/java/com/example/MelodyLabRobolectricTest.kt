@@ -282,4 +282,44 @@ class MelodyLabRobolectricTest {
             assertTrue(compressed.fileName.endsWith(".m4a"))
         }
     }
+
+    @Test
+    fun `exportStemsZip bundles stereo wav stems midi and manifest into valid zip archive`() {
+        val project = AlgorithmicMusicEngine.buildDefaultProject()
+        val engine = DspAudioEngine()
+        val artifact = AudioAndMidiExporter.exportStemsZip(context, project, engine, bitsPerSample = 16)
+        assertTrue(artifact.fileName.endsWith(".zip"))
+        assertTrue(artifact.sizeBytes > 10_000L)
+        assertEquals(64, artifact.sha256.length)
+
+        val zipFile = java.util.zip.ZipFile(java.io.File(artifact.absolutePath))
+        zipFile.use { zf ->
+            val names = zf.entries().asSequence().map { it.name }.toList()
+            assertTrue("ZIP must contain README_bundle.txt: $names", "README_bundle.txt" in names)
+            assertTrue("ZIP must contain at least one stems/*.wav entry: $names", names.any { it.startsWith("stems/") && it.endsWith(".wav") })
+            assertTrue("ZIP must contain a .mid entry: $names", names.any { it.endsWith(".mid") })
+        }
+    }
+
+    @Test
+    fun `audio focus bridge ducks smoothly on transient notification and pauses on full loss`() {
+        var pauseCount = 0
+        val duckEvents = mutableListOf<Boolean>()
+        val bridge = com.example.domain.audio.AudioFocusBridge(
+            context = context,
+            onPauseRequested = { pauseCount += 1 },
+            onDuckChange = { ducked -> duckEvents += ducked },
+        )
+        bridge.handleFocusChangeForTest(android.media.AudioManager.AUDIOFOCUS_LOSS_TRANSIENT_CAN_DUCK)
+        assertEquals(0, pauseCount)
+        assertEquals(listOf(true), duckEvents)
+
+        bridge.handleFocusChangeForTest(android.media.AudioManager.AUDIOFOCUS_GAIN)
+        assertEquals(0, pauseCount)
+        assertEquals(listOf(true, false), duckEvents)
+
+        bridge.handleFocusChangeForTest(android.media.AudioManager.AUDIOFOCUS_LOSS_TRANSIENT)
+        assertEquals(1, pauseCount)
+        bridge.abandonFocusAndUnregister()
+    }
 }

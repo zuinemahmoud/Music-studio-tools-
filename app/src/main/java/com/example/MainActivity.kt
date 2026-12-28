@@ -2,6 +2,7 @@ package com.example
 
 import android.content.ActivityNotFoundException
 import android.content.Intent
+import android.os.Build
 import android.os.Bundle
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
@@ -45,6 +46,7 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -67,12 +69,16 @@ import com.example.domain.ai.configureAppCheck
 import com.example.domain.model.IntelligenceMode
 import com.example.domain.model.LocalModelDownloadStatus
 import com.example.ui.MainViewModel
+import com.example.ui.components.AboutStudioDialog
 import com.example.ui.components.AiQuickActionsDialog
+import com.example.ui.components.FirstLaunchOnboardingDialog
+import com.example.ui.components.MfthSplashOverlay
 import com.example.ui.components.QuickThemePickerDialog
 import com.example.ui.components.ScriptPreviewDialog
 import com.example.ui.components.SmartContextPopupDialog
 import com.example.ui.components.StudioHelpDialog
 import com.example.ui.components.StudioQuickHubDialog
+import com.example.ui.components.WikiAssistantDialog
 import com.example.ui.screens.AiDirectorScreen
 import com.example.ui.screens.CreativeStudioScreen
 import com.example.ui.screens.HomeScreen
@@ -94,11 +100,14 @@ private enum class StudioDestination(
 }
 
 class MainActivity : ComponentActivity() {
+    private var pendingShortcutRoute by mutableStateOf<String?>(null)
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
 
         // STEP 1: Initialize Firebase App Check with launch intent before Compose/ViewModels
         configureAppCheck(this, intent)
+        pendingShortcutRoute = intent?.getStringExtra("shortcut_route")
 
         // STEP 2: Full-bleed edge-to-edge UI
         enableEdgeToEdge()
@@ -110,20 +119,38 @@ class MainActivity : ComponentActivity() {
             MelodyLabTheme(
                 themeMode = prefs.themeMode,
                 accentPalette = prefs.accentPalette,
+                textScale = prefs.textScale,
             ) {
                 Surface(
                     modifier = Modifier.fillMaxSize(),
                     color = MaterialTheme.colorScheme.background,
                 ) {
-                    MelodyLabRootApp(vm = vm)
+                    MelodyLabRootApp(
+                        vm = vm,
+                        shortcutRoute = pendingShortcutRoute,
+                        onConsumeShortcut = { pendingShortcutRoute = null },
+                    )
                 }
             }
+        }
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        val route = intent.getStringExtra("shortcut_route")
+        if (!route.isNullOrBlank()) {
+            pendingShortcutRoute = route
         }
     }
 }
 
 @Composable
-private fun MelodyLabRootApp(vm: MainViewModel) {
+private fun MelodyLabRootApp(
+    vm: MainViewModel,
+    shortcutRoute: String? = null,
+    onConsumeShortcut: () -> Unit = {},
+) {
     val navController = rememberNavController()
     val backStack by navController.currentBackStackEntryAsState()
     val currentRoute = backStack?.destination?.route ?: StudioDestination.HOME.route
@@ -149,15 +176,28 @@ private fun MelodyLabRootApp(vm: MainViewModel) {
     val sidechainGainReductionDb by vm.sidechainGainReductionDb.collectAsStateWithLifecycle()
     val samples by vm.samples.collectAsStateWithLifecycle()
     val waveform by vm.waveform.collectAsStateWithLifecycle()
+    val userPresets by vm.userPresets.collectAsStateWithLifecycle()
+    val favoritePresetIds by vm.favoritePresetIds.collectAsStateWithLifecycle()
+    val chatHistory by vm.chatHistory.collectAsStateWithLifecycle()
+    val aiStreamingDraft by vm.aiStreamingDraft.collectAsStateWithLifecycle()
+    val aiChatBusy by vm.aiChatBusy.collectAsStateWithLifecycle()
+    val errorLogs by vm.errorLogs.collectAsStateWithLifecycle()
+    val discoveredLocalServers by vm.discoveredLocalServers.collectAsStateWithLifecycle()
+    val localScanInProgress by vm.localScanInProgress.collectAsStateWithLifecycle()
 
     val context = LocalContext.current
     val snackbarHostState = remember { SnackbarHostState() }
+    val isRobolectric = remember { Build.FINGERPRINT.equals("robolectric", ignoreCase = true) }
+    var showSplash by remember { mutableStateOf(!isRobolectric) }
     var showSmartPopup by remember { mutableStateOf(false) }
     var showQuickHub by remember { mutableStateOf(false) }
     var showThemePicker by remember { mutableStateOf(false) }
     var showHelpDialog by remember { mutableStateOf(false) }
     var showGlobalTemplates by remember { mutableStateOf(false) }
     var showGlobalScriptPreview by remember { mutableStateOf(false) }
+    var showWikiDialog by remember { mutableStateOf(false) }
+    var wikiInitialTab by remember { mutableIntStateOf(0) }
+    var showAboutDialog by remember { mutableStateOf(false) }
 
     val hasConfiguredApi = remember(customProviders, uiState.geminiDirectKeyConfigured) {
         uiState.geminiDirectKeyConfigured || customProviders.any { it.enabled }
@@ -198,19 +238,35 @@ private fun MelodyLabRootApp(vm: MainViewModel) {
         }
     }
 
-    LaunchedEffect(uiState.bannerMessage) {
-        val msg = uiState.bannerMessage
-        if (!msg.isNullOrBlank()) {
-            snackbarHostState.showSnackbar(msg)
-            vm.dismissBanner()
-        }
-    }
-
     fun navigateTo(dest: StudioDestination) {
         navController.navigate(dest.route) {
             popUpTo(navController.graph.findStartDestination().id) { saveState = true }
             launchSingleTop = true
             restoreState = true
+        }
+    }
+
+    LaunchedEffect(shortcutRoute) {
+        val route = shortcutRoute
+        if (!route.isNullOrBlank()) {
+            when (route) {
+                "wiki" -> {
+                    wikiInitialTab = 1
+                    showWikiDialog = true
+                }
+                else -> {
+                    StudioDestination.entries.firstOrNull { it.route == route }?.let(::navigateTo)
+                }
+            }
+            onConsumeShortcut()
+        }
+    }
+
+    LaunchedEffect(uiState.bannerMessage) {
+        val msg = uiState.bannerMessage
+        if (!msg.isNullOrBlank()) {
+            snackbarHostState.showSnackbar(msg)
+            vm.dismissBanner()
         }
     }
 
@@ -251,7 +307,11 @@ private fun MelodyLabRootApp(vm: MainViewModel) {
             onExecuteAction = ::handleSmartAction,
             onBpmChange = vm::updateBpm,
             onSelectMode = vm::setIntelligenceMode,
-            onOpenHelp = { showSmartPopup = false; showHelpDialog = true },
+            onOpenHelp = {
+                showSmartPopup = false
+                wikiInitialTab = 1
+                showWikiDialog = true
+            },
         )
     }
 
@@ -315,6 +375,13 @@ private fun MelodyLabRootApp(vm: MainViewModel) {
             onAccentChange = vm::setAccentPalette,
             onOpenHelp = { showQuickHub = false; showHelpDialog = true },
             onResetProject = vm::resetToDefaultProject,
+            quickActionsOrder = prefs.quickActionsOrder,
+            onUpdateQuickActionsOrder = vm::updateQuickActionsOrder,
+            onOpenWiki = {
+                wikiInitialTab = 0
+                showWikiDialog = true
+            },
+            onOpenAbout = { showAboutDialog = true },
         )
     }
 
@@ -332,332 +399,426 @@ private fun MelodyLabRootApp(vm: MainViewModel) {
         StudioHelpDialog(
             onDismiss = { showHelpDialog = false },
             onOpenSettings = { navigateTo(StudioDestination.SETTINGS) },
+            onOpenWiki = {
+                wikiInitialTab = 1
+                showWikiDialog = true
+            },
         )
     }
 
-    BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
-        val useRail = maxWidth >= 600.dp
+    if (showWikiDialog) {
+        WikiAssistantDialog(
+            prefs = prefs,
+            chatHistory = chatHistory,
+            streamingDraft = aiStreamingDraft,
+            isBusy = aiChatBusy,
+            initialTabIndex = wikiInitialTab,
+            onSendChat = vm::sendAiChatMessage,
+            onRunQuickAction = vm::runAiQuickTextAction,
+            onCancelChat = vm::cancelAiChat,
+            onClearHistory = vm::clearAiChatHistory,
+            onSystemPromptChange = vm::setAiSystemPrompt,
+            onHistoryLimitChange = vm::setAiHistoryLimit,
+            onToggleBidirectionalFallback = vm::setAutoFallbackLocalToCloud,
+            onNavigateRoute = { route ->
+                StudioDestination.entries.firstOrNull { it.route == route }?.let(::navigateTo)
+            },
+            onOpenSettings = { navigateTo(StudioDestination.SETTINGS) },
+            onDismiss = { showWikiDialog = false },
+        )
+    }
 
-        Scaffold(
-            contentWindowInsets = WindowInsets.safeDrawing,
-            floatingActionButton = {
-                FloatingActionButton(
-                    onClick = { showSmartPopup = true },
-                    containerColor = if (smartSnapshot.alertCount > 0) MaterialTheme.colorScheme.errorContainer else MaterialTheme.colorScheme.primaryContainer,
-                    contentColor = if (smartSnapshot.alertCount > 0) MaterialTheme.colorScheme.onErrorContainer else MaterialTheme.colorScheme.onPrimaryContainer,
-                    modifier = Modifier.testTag("global_quick_hub_fab"),
-                ) {
-                    BadgedBox(
-                        badge = {
-                            if (smartSnapshot.alertCount > 0) {
-                                Badge(
-                                    containerColor = MaterialTheme.colorScheme.error,
-                                    contentColor = MaterialTheme.colorScheme.onError,
-                                ) {
-                                    Text("${smartSnapshot.alertCount}")
-                                }
-                            }
-                        },
+    if (showAboutDialog) {
+        AboutStudioDialog(
+            versionName = BuildConfig.VERSION_NAME,
+            versionCode = BuildConfig.VERSION_CODE,
+            errorLogs = errorLogs,
+            logReportText = vm.getErrorLogReport(),
+            onRelaunchTutorial = {
+                showAboutDialog = false
+                vm.reopenOnboarding()
+            },
+            onClearErrorLogs = vm::clearErrorLogs,
+            onNotify = { msg -> vm.showBanner(msg) },
+            onDismiss = { showAboutDialog = false },
+        )
+    }
+
+    if (!showSplash && !prefs.hasCompletedOnboarding && !isRobolectric) {
+        FirstLaunchOnboardingDialog(
+            onComplete = vm::completeOnboarding,
+            onOpenSettings = { navigateTo(StudioDestination.SETTINGS) },
+            onOpenWiki = {
+                wikiInitialTab = 1
+                showWikiDialog = true
+            },
+        )
+    }
+
+    Box(modifier = Modifier.fillMaxSize()) {
+        BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
+            val useRail = maxWidth >= 600.dp
+
+            Scaffold(
+                contentWindowInsets = WindowInsets.safeDrawing,
+                floatingActionButton = {
+                    FloatingActionButton(
+                        onClick = { showSmartPopup = true },
+                        containerColor = if (smartSnapshot.alertCount > 0) MaterialTheme.colorScheme.errorContainer else MaterialTheme.colorScheme.primaryContainer,
+                        contentColor = if (smartSnapshot.alertCount > 0) MaterialTheme.colorScheme.onErrorContainer else MaterialTheme.colorScheme.onPrimaryContainer,
+                        modifier = Modifier.testTag("global_quick_hub_fab"),
                     ) {
-                        Icon(
-                            imageVector = Icons.Rounded.AutoAwesome,
-                            contentDescription = "Popup Intelligent & Actions Rapides",
+                        BadgedBox(
+                            badge = {
+                                if (smartSnapshot.alertCount > 0) {
+                                    Badge(
+                                        containerColor = MaterialTheme.colorScheme.error,
+                                        contentColor = MaterialTheme.colorScheme.onError,
+                                    ) {
+                                        Text("${smartSnapshot.alertCount}")
+                                    }
+                                }
+                            },
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.AutoAwesome,
+                                contentDescription = "Popup Intelligent & Actions Rapides",
+                            )
+                        }
+                    }
+                },
+                snackbarHost = {
+                    SnackbarHost(snackbarHostState) { data ->
+                        Snackbar(
+                            snackbarData = data,
+                            containerColor = if (uiState.isErrorBanner) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.surfaceContainerHigh,
+                            contentColor = if (uiState.isErrorBanner) MaterialTheme.colorScheme.onError else MaterialTheme.colorScheme.onSurface,
                         )
                     }
-                }
-            },
-            snackbarHost = {
-                SnackbarHost(snackbarHostState) { data ->
-                    Snackbar(
-                        snackbarData = data,
-                        containerColor = if (uiState.isErrorBanner) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.surfaceContainerHigh,
-                        contentColor = if (uiState.isErrorBanner) MaterialTheme.colorScheme.onError else MaterialTheme.colorScheme.onSurface,
-                    )
-                }
-            },
-            bottomBar = {
-                if (!useRail) {
-                    NavigationBar(windowInsets = WindowInsets.navigationBars) {
-                        StudioDestination.entries.forEach { dest ->
-                            val selected = currentRoute == dest.route
-                            NavigationBarItem(
-                                selected = selected,
-                                onClick = { navigateTo(dest) },
-                                icon = {
-                                    Icon(
-                                        imageVector = if (selected) dest.selectedIcon else dest.unselectedIcon,
-                                        contentDescription = dest.label,
-                                    )
-                                },
-                                label = { Text(dest.label) },
-                                modifier = Modifier.testTag("nav_${dest.route}"),
-                            )
+                },
+                bottomBar = {
+                    if (!useRail) {
+                        NavigationBar(windowInsets = WindowInsets.navigationBars) {
+                            StudioDestination.entries.forEach { dest ->
+                                val selected = currentRoute == dest.route
+                                NavigationBarItem(
+                                    selected = selected,
+                                    onClick = { navigateTo(dest) },
+                                    icon = {
+                                        Icon(
+                                            imageVector = if (selected) dest.selectedIcon else dest.unselectedIcon,
+                                            contentDescription = dest.label,
+                                        )
+                                    },
+                                    label = { Text(dest.label) },
+                                    modifier = Modifier.testTag("nav_${dest.route}"),
+                                )
+                            }
                         }
                     }
-                }
-            },
-        ) { innerPadding ->
-            Row(
-                modifier = Modifier
-                    .fillMaxSize()
-                    .padding(innerPadding),
-            ) {
-                if (useRail) {
-                    NavigationRail {
-                        StudioDestination.entries.forEach { dest ->
-                            val selected = currentRoute == dest.route
-                            NavigationRailItem(
-                                selected = selected,
-                                onClick = { navigateTo(dest) },
-                                icon = {
-                                    Icon(
-                                        imageVector = if (selected) dest.selectedIcon else dest.unselectedIcon,
-                                        contentDescription = dest.label,
-                                    )
-                                },
-                                label = { Text(dest.label) },
-                                modifier = Modifier.testTag("rail_${dest.route}"),
-                            )
-                        }
-                    }
-                }
-
-                Box(
-                    modifier = Modifier.weight(1f),
-                    contentAlignment = Alignment.TopCenter,
+                },
+            ) { innerPadding ->
+                Row(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .padding(innerPadding),
                 ) {
-                    NavHost(
-                        navController = navController,
-                        startDestination = StudioDestination.HOME.route,
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .widthIn(max = 900.dp),
+                    if (useRail) {
+                        NavigationRail {
+                            StudioDestination.entries.forEach { dest ->
+                                val selected = currentRoute == dest.route
+                                NavigationRailItem(
+                                    selected = selected,
+                                    onClick = { navigateTo(dest) },
+                                    icon = {
+                                        Icon(
+                                            imageVector = if (selected) dest.selectedIcon else dest.unselectedIcon,
+                                            contentDescription = dest.label,
+                                        )
+                                    },
+                                    label = { Text(dest.label) },
+                                    modifier = Modifier.testTag("rail_${dest.route}"),
+                                )
+                            }
+                        }
+                    }
+
+                    Box(
+                        modifier = Modifier.weight(1f),
+                        contentAlignment = Alignment.TopCenter,
                     ) {
-                        composable(StudioDestination.HOME.route) {
-                            HomeScreen(
-                                uiState = uiState,
-                                projects = projects,
-                                localModels = localModels,
-                                memoryTelemetry = memoryTelemetry,
-                                activities = activities,
-                                isPlaying = isPlaying,
-                                currentStep = currentStep,
-                                waveform = waveform,
-                                onTogglePlay = vm::togglePlayback,
-                                onCreateWithAi = {
-                                    vm.setIntelligenceMode(IntelligenceMode.AUTOPILOT)
-                                    navigateTo(StudioDestination.DIRECTOR)
-                                },
-                                onGenerateRandomly = {
-                                    vm.setIntelligenceMode(IntelligenceMode.RANDOM_CREATIVE)
-                                    navigateTo(StudioDestination.DIRECTOR)
-                                },
-                                onContinueProject = { navigateTo(StudioDestination.WORKSPACE) },
-                                onOpenProject = vm::openProject,
-                                onOpenLocalAiManager = { navigateTo(StudioDestination.SETTINGS) },
-                                onOpenQuickHub = { showQuickHub = true },
-                                onOpenSmartPopup = { showSmartPopup = true },
-                                onOpenThemePicker = { showThemePicker = true },
-                                onOpenHelp = { showHelpDialog = true },
-                                onQuickAction = vm::applyDirective,
-                            )
-                        }
+                        NavHost(
+                            navController = navController,
+                            startDestination = StudioDestination.HOME.route,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .widthIn(max = 900.dp),
+                        ) {
+                            composable(StudioDestination.HOME.route) {
+                                HomeScreen(
+                                    uiState = uiState,
+                                    projects = projects,
+                                    localModels = localModels,
+                                    memoryTelemetry = memoryTelemetry,
+                                    activities = activities,
+                                    isPlaying = isPlaying,
+                                    currentStep = currentStep,
+                                    waveform = waveform,
+                                    onTogglePlay = vm::togglePlayback,
+                                    onCreateWithAi = {
+                                        vm.setIntelligenceMode(IntelligenceMode.AUTOPILOT)
+                                        navigateTo(StudioDestination.DIRECTOR)
+                                    },
+                                    onGenerateRandomly = {
+                                        vm.setIntelligenceMode(IntelligenceMode.RANDOM_CREATIVE)
+                                        navigateTo(StudioDestination.DIRECTOR)
+                                    },
+                                    onContinueProject = { navigateTo(StudioDestination.WORKSPACE) },
+                                    onOpenProject = vm::openProject,
+                                    onOpenLocalAiManager = { navigateTo(StudioDestination.SETTINGS) },
+                                    onOpenQuickHub = { showQuickHub = true },
+                                    onOpenSmartPopup = { showSmartPopup = true },
+                                    onOpenThemePicker = { showThemePicker = true },
+                                    onOpenHelp = { showHelpDialog = true },
+                                    onOpenWiki = {
+                                        wikiInitialTab = 1
+                                        showWikiDialog = true
+                                    },
+                                    quickActionsOrder = prefs.quickActionsOrder,
+                                    onQuickAction = vm::applyDirective,
+                                )
+                            }
 
-                        composable(StudioDestination.DIRECTOR.route) {
-                            AiDirectorScreen(
-                                 uiState = uiState,
-                                 snapshots = snapshots,
-                                 onSelectMode = vm::setIntelligenceMode,
-                                 onPromptChange = vm::updatePromptBrief,
-                                 onLaunchAutopilot = vm::startAutopilotTrackCreation,
-                                 onPauseAutopilot = vm::pauseAutopilot,
-                                 onResumeAutopilot = vm::resumeAutopilot,
-                                 onStopAutopilot = vm::stopAutopilot,
-                                 onApplyDirective = vm::applyDirective,
-                                 onKeepVersion = { vm.keepCurrentVersion() },
-                                 onRestoreSnapshot = vm::restoreSnapshot,
-                                 onRandomnessChange = vm::setRandomnessPercent,
-                                 onSeedChange = vm::setRandomSeed,
-                                 onToggleLock = vm::toggleLockElement,
-                                 onGenerateRandomTrack = vm::generateRandomTrack,
-                                 onRawJsonChange = vm::updateRawJsonEditor,
-                                 onValidateApplyJson = vm::validateAndApplyJsonEditor,
-                                 onGenerateVariants = vm::generateCompositionVariants,
-                                 onApplyProposal = vm::applyProposal,
-                                 onFixKey = vm::fixProjectKey,
-                                 samples = samples,
-                                 onUpdateCriteria = vm::updateCriteriaSpec,
-                                 onLaunchFromCriteria = vm::applyCriteriaToCurrentProject,
-                                 onOpenManualStudio = { navigateTo(StudioDestination.WORKSPACE) },
-                                 onShareScript = ::launchShareScript,
-                                 onOpenThemePicker = { showThemePicker = true },
-                                 onOpenHelp = { showHelpDialog = true },
-                                 onOpenSmartPopup = { showSmartPopup = true },
-                            )
-                        }
+                            composable(StudioDestination.DIRECTOR.route) {
+                                AiDirectorScreen(
+                                    uiState = uiState,
+                                    snapshots = snapshots,
+                                    onSelectMode = vm::setIntelligenceMode,
+                                    onPromptChange = vm::updatePromptBrief,
+                                    onLaunchAutopilot = vm::startAutopilotTrackCreation,
+                                    onPauseAutopilot = vm::pauseAutopilot,
+                                    onResumeAutopilot = vm::resumeAutopilot,
+                                    onStopAutopilot = vm::stopAutopilot,
+                                    onApplyDirective = vm::applyDirective,
+                                    onKeepVersion = { vm.keepCurrentVersion() },
+                                    onRestoreSnapshot = vm::restoreSnapshot,
+                                    onRandomnessChange = vm::setRandomnessPercent,
+                                    onSeedChange = vm::setRandomSeed,
+                                    onToggleLock = vm::toggleLockElement,
+                                    onGenerateRandomTrack = vm::generateRandomTrack,
+                                    onRawJsonChange = vm::updateRawJsonEditor,
+                                    onValidateApplyJson = vm::validateAndApplyJsonEditor,
+                                    onGenerateVariants = vm::generateCompositionVariants,
+                                    onApplyProposal = vm::applyProposal,
+                                    onFixKey = vm::fixProjectKey,
+                                    samples = samples,
+                                    onUpdateCriteria = vm::updateCriteriaSpec,
+                                    onLaunchFromCriteria = vm::applyCriteriaToCurrentProject,
+                                    onOpenManualStudio = { navigateTo(StudioDestination.WORKSPACE) },
+                                    onShareScript = ::launchShareScript,
+                                    onOpenThemePicker = { showThemePicker = true },
+                                    onOpenHelp = { showHelpDialog = true },
+                                    onOpenSmartPopup = { showSmartPopup = true },
+                                )
+                            }
 
-                        composable(StudioDestination.WORKSPACE.route) {
-                            StudioWorkspaceScreen(
-                                uiState = uiState,
-                                isPlaying = isPlaying,
-                                currentStep = currentStep,
-                                activeChainSlot = activeChainSlot,
-                                activeArrangementLabel = activeArrangementLabel,
-                                peakLevel = peakLevel,
-                                isClipping = isClipping,
-                                sidechainGainReduction = sidechainGainReduction,
-                                sidechainGainReductionDb = sidechainGainReductionDb,
-                                samples = samples,
-                                waveform = waveform,
-                                onTogglePlay = vm::togglePlayback,
-                                onUndo = vm::undo,
-                                onRedo = vm::redo,
-                                onDuplicateProject = vm::duplicateCurrentProject,
-                                onToggleFavorite = vm::toggleProjectFavorite,
-                                onBpmChange = vm::updateBpm,
-                                onSetStepCount = vm::setSequencerStepCount,
-                                onSelectPatternSlot = vm::selectPatternSlot,
-                                onApplyGroovePreset = vm::applyGroovePreset,
-                                onToggleDrumStep = vm::toggleDrumStep,
-                                onUpdateStepDetail = vm::updateStepDetail,
-                                onApplyEuclidean = vm::applyEuclidean,
-                                onReverseRow = vm::reverseDrumRow,
-                                onShiftRow = vm::shiftDrumRow,
-                                onDuplicateFirstBar = vm::duplicateFirstBar,
-                                onClearRow = vm::clearDrumRow,
-                                onToggleRowMute = vm::toggleDrumRowMute,
-                                onToggleRowSolo = vm::toggleDrumRowSolo,
-                                onToggleRowLock = vm::toggleDrumRowLock,
-                                onHumanizeBank = vm::humanizeBank,
-                                onApplyFill = vm::applyFillToBank,
-                                onSaveDrumPreset = vm::saveCurrentDrumPreset,
-                                onAuditionDrum = { voice -> vm.auditionDrum(voice) },
-                                onUpdatePatternChain = vm::updatePatternChain,
-                                onSetPatternChainEnabled = vm::setPatternChainEnabled,
-                                onSetPatternChainRepeats = vm::setPatternChainRepeats,
-                                onSetArrangementMode = vm::setArrangementPlaybackEnabled,
-                                onSetMasterGain = vm::setMasterGain,
-                                onCopySlot = vm::copyCurrentPatternSlot,
-                                onPasteSlot = vm::pasteClipboardToCurrentSlot,
-                                onTogglePianoRollNote = vm::togglePianoRollNote,
-                                onUpdateNoteVelocity = vm::updateNoteVelocityAtStep,
-                                onSetLoopRegion = vm::setLoopRegion,
-                                onPickAudioToTranscribe = vm::transcribeAudioUri,
-                                onApplyDetectedTempoAndKey = vm::applyDetectedTempoAndKey,
-                                onRunSelfTestPhrase = vm::runSyntheticAudioToMidiSelfTest,
-                                onSendTranscribedToMelody = vm::sendTranscribedNotesToMelody,
-                                onExportTranscribedMidi = vm::exportTranscribedNotesMidi,
-                                onImportSampleUri = vm::importSampleUri,
-                                onUpdateSample = vm::updateSample,
-                                onDeleteSample = vm::deleteSample,
-                                onShowError = vm::showErrorBanner,
-                                onAuditionNote = vm::auditionNote,
-                                onUpdateWaveform = vm::updateTrackWaveform,
-                                onUpdateCutoff = vm::updateTrackCutoff,
-                                onUpdateTrackVolume = vm::updateTrackVolume,
-                                onUpdateTrackPan = vm::updateTrackPan,
-                                onUpdateTrackEq = vm::updateTrackEq,
-                                onToggleTrackMute = vm::toggleTrackMute,
-                                onToggleTrackSolo = vm::toggleTrackSolo,
-                                onToggleTrackLock = vm::toggleTrackLock,
-                                onUpdateMixSidechain = vm::updateMixSidechain,
-                                onUpdateMixReverb = vm::updateMixReverb,
-                                onUpdateMixChorus = vm::updateMixChorus,
-                                onUpdateMixDistortion = vm::updateMixDistortion,
-                                onUpdateMasteringLufs = vm::updateMasteringTargetLufs,
-                                onExportMidi = vm::exportMidi,
-                                onExportWav = vm::exportWav,
-                                onSetExportBitDepth = vm::setExportBitDepth,
-                                onExportArrangementWav = vm::exportArrangementWav,
-                                onExportTrackStems = vm::exportTrackStems,
-                                onExportFlac = vm::exportFlac,
-                                onExportCompressedAudio = vm::exportCompressedAudio,
-                                onApplySynthPreset = vm::applySynthPreset,
-                                onUpdateFilterType = vm::updateTrackFilterType,
-                                onUpdateResonance = vm::updateTrackResonance,
-                                onUpdateDetune = vm::updateTrackDetune,
-                                onUpdateLfo = vm::updateTrackLfo,
-                                onUpdateAdsr = vm::updateTrackAdsr,
-                                onAssignSampleToVoice = vm::assignSampleToDrumVoice,
-                                onSaveFreesoundKey = vm::saveFreesoundKey,
-                                onSearchFreesound = vm::searchFreesound,
-                                onCacheFreesoundSample = vm::cacheFreesoundSample,
-                                onClearSampleCache = vm::clearSampleCache,
-                                onShareScript = vm::shareScriptIntent,
-                                onOpenSmartPopup = { showSmartPopup = true },
-                                onOpenThemePicker = { showThemePicker = true },
-                                onApplyQuickDirective = vm::applyDirective,
-                            )
-                        }
+                            composable(StudioDestination.WORKSPACE.route) {
+                                StudioWorkspaceScreen(
+                                    uiState = uiState,
+                                    isPlaying = isPlaying,
+                                    currentStep = currentStep,
+                                    activeChainSlot = activeChainSlot,
+                                    activeArrangementLabel = activeArrangementLabel,
+                                    peakLevel = peakLevel,
+                                    isClipping = isClipping,
+                                    sidechainGainReduction = sidechainGainReduction,
+                                    sidechainGainReductionDb = sidechainGainReductionDb,
+                                    samples = samples,
+                                    waveform = waveform,
+                                    onTogglePlay = vm::togglePlayback,
+                                    onUndo = vm::undo,
+                                    onRedo = vm::redo,
+                                    onDuplicateProject = vm::duplicateCurrentProject,
+                                    onToggleFavorite = vm::toggleProjectFavorite,
+                                    onBpmChange = vm::updateBpm,
+                                    onSetStepCount = vm::setSequencerStepCount,
+                                    onSelectPatternSlot = vm::selectPatternSlot,
+                                    onApplyGroovePreset = vm::applyGroovePreset,
+                                    onToggleDrumStep = vm::toggleDrumStep,
+                                    onUpdateStepDetail = vm::updateStepDetail,
+                                    onApplyEuclidean = vm::applyEuclidean,
+                                    onReverseRow = vm::reverseDrumRow,
+                                    onShiftRow = vm::shiftDrumRow,
+                                    onDuplicateFirstBar = vm::duplicateFirstBar,
+                                    onClearRow = vm::clearDrumRow,
+                                    onToggleRowMute = vm::toggleDrumRowMute,
+                                    onToggleRowSolo = vm::toggleDrumRowSolo,
+                                    onToggleRowLock = vm::toggleDrumRowLock,
+                                    onHumanizeBank = vm::humanizeBank,
+                                    onApplyFill = vm::applyFillToBank,
+                                    onSaveDrumPreset = vm::saveCurrentDrumPreset,
+                                    onAuditionDrum = { voice -> vm.auditionDrum(voice) },
+                                    onUpdatePatternChain = vm::updatePatternChain,
+                                    onSetPatternChainEnabled = vm::setPatternChainEnabled,
+                                    onSetPatternChainRepeats = vm::setPatternChainRepeats,
+                                    onSetArrangementMode = vm::setArrangementPlaybackEnabled,
+                                    onSetMasterGain = vm::setMasterGain,
+                                    onCopySlot = vm::copyCurrentPatternSlot,
+                                    onPasteSlot = vm::pasteClipboardToCurrentSlot,
+                                    onTogglePianoRollNote = vm::togglePianoRollNote,
+                                    onUpdateNoteVelocity = vm::updateNoteVelocityAtStep,
+                                    onSetLoopRegion = vm::setLoopRegion,
+                                    onPickAudioToTranscribe = vm::transcribeAudioUri,
+                                    onApplyDetectedTempoAndKey = vm::applyDetectedTempoAndKey,
+                                    onRunSelfTestPhrase = vm::runSyntheticAudioToMidiSelfTest,
+                                    onSendTranscribedToMelody = vm::sendTranscribedNotesToMelody,
+                                    onExportTranscribedMidi = vm::exportTranscribedNotesMidi,
+                                    onImportSampleUri = vm::importSampleUri,
+                                    onUpdateSample = vm::updateSample,
+                                    onDeleteSample = vm::deleteSample,
+                                    onShowError = vm::showErrorBanner,
+                                    onAuditionNote = vm::auditionNote,
+                                    onUpdateWaveform = vm::updateTrackWaveform,
+                                    onUpdateCutoff = vm::updateTrackCutoff,
+                                    onUpdateTrackVolume = vm::updateTrackVolume,
+                                    onUpdateTrackPan = vm::updateTrackPan,
+                                    onUpdateTrackEq = vm::updateTrackEq,
+                                    onToggleTrackMute = vm::toggleTrackMute,
+                                    onToggleTrackSolo = vm::toggleTrackSolo,
+                                    onToggleTrackLock = vm::toggleTrackLock,
+                                    onUpdateMixSidechain = vm::updateMixSidechain,
+                                    onUpdateMixReverb = vm::updateMixReverb,
+                                    onUpdateMixChorus = vm::updateMixChorus,
+                                    onUpdateMixDistortion = vm::updateMixDistortion,
+                                    onUpdateMixStereoWidth = vm::updateMixStereoWidth,
+                                    onUpdateMasteringLufs = vm::updateMasteringTargetLufs,
+                                    onExportMidi = vm::exportMidi,
+                                    onExportWav = vm::exportWav,
+                                    onSetExportBitDepth = vm::setExportBitDepth,
+                                    onExportArrangementWav = vm::exportArrangementWav,
+                                    onExportTrackStems = vm::exportTrackStems,
+                                    onExportStemsZip = vm::exportStemsZip,
+                                    onExportFlac = vm::exportFlac,
+                                    onExportCompressedAudio = vm::exportCompressedAudio,
+                                    onTransformTrackNotes = vm::transformTrackNotes,
+                                    onApplySynthPreset = vm::applySynthPreset,
+                                    onUpdateFilterType = vm::updateTrackFilterType,
+                                    onUpdateResonance = vm::updateTrackResonance,
+                                    onUpdateDetune = vm::updateTrackDetune,
+                                    onUpdateLfo = vm::updateTrackLfo,
+                                    onUpdateAdsr = vm::updateTrackAdsr,
+                                    onAssignSampleToVoice = vm::assignSampleToDrumVoice,
+                                    onSaveFreesoundKey = vm::saveFreesoundKey,
+                                    onSearchFreesound = vm::searchFreesound,
+                                    onCacheFreesoundSample = vm::cacheFreesoundSample,
+                                    onClearSampleCache = vm::clearSampleCache,
+                                    onShareScript = vm::shareScriptIntent,
+                                    onOpenSmartPopup = { showSmartPopup = true },
+                                    onOpenThemePicker = { showThemePicker = true },
+                                    onApplyQuickDirective = vm::applyDirective,
+                                    userPresets = userPresets,
+                                    favoritePresetIds = favoritePresetIds,
+                                    onSaveOrDuplicatePreset = vm::saveOrDuplicateUserPreset,
+                                    onDeleteUserPreset = vm::deleteUserPreset,
+                                    onTogglePresetFavorite = vm::togglePresetFavorite,
+                                    onUpdateCutoffAutomationStep = vm::updateTrackCutoffAutomationStep,
+                                    onApplyCutoffAutomationPreset = vm::applyCutoffAutomationPreset,
+                                    onToggleSectionFilterSweep = vm::toggleSectionFilterSweep,
+                                    onApplyArrangementPreset = vm::applyArrangementPreset,
+                                )
+                            }
 
-                        composable(StudioDestination.CREATE.route) {
-                            CreativeStudioScreen(
-                                project = uiState.currentProject,
-                                activeLyrics = uiState.activeLyrics,
-                                savedLyrics = savedLyrics,
-                                activeCover = uiState.activeCover,
-                                savedCovers = savedCovers,
-                                scriptBundle = uiState.scriptBundle,
-                                isGeneratingCreativeAi = uiState.isGeneratingCreativeAi,
-                                onGenerateLyrics = vm::generateLyrics,
-                                onRegenerateLyricsSection = vm::regenerateLyricsSection,
-                                onUpdateLyricsLine = vm::updateLyricsLine,
-                                onSaveLyrics = vm::saveActiveLyrics,
-                                onSelectSavedLyrics = vm::selectSavedLyrics,
-                                onRebuildScript = vm::rebuildScriptBundle,
-                                onUpdateCover = vm::updateCover,
-                                onToggleCoverFavorite = vm::toggleCoverFavorite,
-                                onExportCoverSvg = vm::exportCoverSvg,
-                                onExportCoverPng = vm::exportCoverPng,
-                                onNotify = { msg -> vm.showBanner(msg) },
-                            )
-                        }
+                            composable(StudioDestination.CREATE.route) {
+                                CreativeStudioScreen(
+                                    project = uiState.currentProject,
+                                    activeLyrics = uiState.activeLyrics,
+                                    savedLyrics = savedLyrics,
+                                    activeCover = uiState.activeCover,
+                                    savedCovers = savedCovers,
+                                    scriptBundle = uiState.scriptBundle,
+                                    isGeneratingCreativeAi = uiState.isGeneratingCreativeAi,
+                                    onGenerateLyrics = vm::generateLyrics,
+                                    onRegenerateLyricsSection = vm::regenerateLyricsSection,
+                                    onUpdateLyricsLine = vm::updateLyricsLine,
+                                    onSaveLyrics = vm::saveActiveLyrics,
+                                    onSelectSavedLyrics = vm::selectSavedLyrics,
+                                    onRebuildScript = vm::rebuildScriptBundle,
+                                    onUpdateCover = vm::updateCover,
+                                    onToggleCoverFavorite = vm::toggleCoverFavorite,
+                                    onExportCoverSvg = vm::exportCoverSvg,
+                                    onExportCoverPng = vm::exportCoverPng,
+                                    onNotify = { msg -> vm.showBanner(msg) },
+                                )
+                            }
 
-                        composable(StudioDestination.SETTINGS.route) {
-                            LocalAiSettingsScreen(
-                                prefs = prefs,
-                                models = localModels,
-                                memoryTelemetry = memoryTelemetry,
-                                memories = memories,
-                                customProviders = customProviders,
-                                providerTestStatus = uiState.providerTestStatus,
-                                onThemeModeChange = vm::setThemeMode,
-                                onAccentChange = vm::setAccentPalette,
-                                onRoutingModeChange = vm::setRoutingMode,
-                                onProviderChange = vm::setPreferredProvider,
-                                onLowRamChange = vm::setLowRamMode,
-                                onAiMemoryToggle = vm::setAiMemoryEnabled,
-                                onSaveCustomProvider = vm::saveCustomProvider,
-                                onDeleteCustomProvider = vm::deleteCustomProvider,
-                                onToggleProviderEnabled = vm::toggleProviderEnabled,
-                                onTestCustomProvider = vm::testCustomProvider,
-                                onRunFailoverTest = vm::runFailoverTest,
-                                onDownloadOrResume = vm.modelManager::startOrResumeDownload,
-                                onPauseDownload = vm.modelManager::pauseDownload,
-                                onCancelDownload = vm.modelManager::cancelDownload,
-                                onVerifyModel = vm.modelManager::verifyInstalledModel,
-                                onActivateModel = vm::activateLocalModel,
-                                onDeactivateModel = vm::deactivateLocalModel,
-                                onDeleteModel = vm.modelManager::deleteModel,
-                                onAddMemory = vm::addMemory,
-                                onDeleteMemory = vm::deleteMemory,
-                                onClearMemories = vm::clearAllMemories,
-                                geminiDirectKeyConfigured = uiState.geminiDirectKeyConfigured,
-                                geminiDirectModelId = uiState.geminiDirectModelId,
-                                geminiDiscoveredModels = uiState.geminiDiscoveredModels,
-                                geminiFreeModels = uiState.geminiFreeModels,
-                                geminiTestStatus = uiState.geminiTestStatus,
-                                onSaveGeminiDirectKey = vm::saveGeminiDirectKey,
-                                onSelectGeminiModel = vm::setGeminiDirectModel,
-                                onDiscoverGeminiModels = vm::discoverGeminiModels,
-                                onDiscoverProviderModels = vm::discoverModelsForProvider,
-                                onSelectBestFreeModel = vm::selectBestFreeModel,
-                                onAddProviderFromTemplate = vm::addProviderFromTemplate,
-                            )
+                            composable(StudioDestination.SETTINGS.route) {
+                                LocalAiSettingsScreen(
+                                    prefs = prefs,
+                                    models = localModels,
+                                    memoryTelemetry = memoryTelemetry,
+                                    memories = memories,
+                                    customProviders = customProviders,
+                                    providerTestStatus = uiState.providerTestStatus,
+                                    onThemeModeChange = vm::setThemeMode,
+                                    onAccentChange = vm::setAccentPalette,
+                                    onRoutingModeChange = vm::setRoutingMode,
+                                    onProviderChange = vm::setPreferredProvider,
+                                    onLowRamChange = vm::setLowRamMode,
+                                    onAiMemoryToggle = vm::setAiMemoryEnabled,
+                                    onSaveCustomProvider = vm::saveCustomProvider,
+                                    onDeleteCustomProvider = vm::deleteCustomProvider,
+                                    onToggleProviderEnabled = vm::toggleProviderEnabled,
+                                    onTestCustomProvider = vm::testCustomProvider,
+                                    onRunFailoverTest = vm::runFailoverTest,
+                                    onDownloadOrResume = vm.modelManager::startOrResumeDownload,
+                                    onPauseDownload = vm.modelManager::pauseDownload,
+                                    onCancelDownload = vm.modelManager::cancelDownload,
+                                    onVerifyModel = vm.modelManager::verifyInstalledModel,
+                                    onActivateModel = vm::activateLocalModel,
+                                    onDeactivateModel = vm::deactivateLocalModel,
+                                    onDeleteModel = vm.modelManager::deleteModel,
+                                    onAddMemory = vm::addMemory,
+                                    onDeleteMemory = vm::deleteMemory,
+                                    onClearMemories = vm::clearAllMemories,
+                                    geminiDirectKeyConfigured = uiState.geminiDirectKeyConfigured,
+                                    geminiDirectModelId = uiState.geminiDirectModelId,
+                                    geminiDiscoveredModels = uiState.geminiDiscoveredModels,
+                                    geminiFreeModels = uiState.geminiFreeModels,
+                                    geminiTestStatus = uiState.geminiTestStatus,
+                                    onSaveGeminiDirectKey = vm::saveGeminiDirectKey,
+                                    onSelectGeminiModel = vm::setGeminiDirectModel,
+                                    onDiscoverGeminiModels = vm::discoverGeminiModels,
+                                    onDiscoverProviderModels = vm::discoverModelsForProvider,
+                                    onSelectBestFreeModel = vm::selectBestFreeModel,
+                                    onAddProviderFromTemplate = vm::addProviderFromTemplate,
+                                    discoveredLocalServers = discoveredLocalServers,
+                                    localScanInProgress = localScanInProgress,
+                                    onScanLocalServers = vm::scanLocalAiServers,
+                                    onConnectLocalServer = vm::connectDiscoveredLocalServer,
+                                    onToggleBidirectionalFallback = vm::setAutoFallbackLocalToCloud,
+                                    onTextScaleChange = vm::setTextScale,
+                                    onEconomyModeChange = vm::setEconomyMode,
+                                    onExportPortableProfileJson = vm::exportPortableProfileJson,
+                                    onImportPortableProfileJson = vm::importPortableProfileJson,
+                                    errorLogsCount = errorLogs.size,
+                                    onOpenAbout = { showAboutDialog = true },
+                                    onOpenWiki = {
+                                        wikiInitialTab = 0
+                                        showWikiDialog = true
+                                    },
+                                    onNotify = { msg -> vm.showBanner(msg) },
+                                )
+                            }
                         }
                     }
                 }
             }
         }
+
+        MfthSplashOverlay(
+            visible = showSplash,
+            versionName = BuildConfig.VERSION_NAME,
+            onDismiss = { showSplash = false },
+        )
     }
 }

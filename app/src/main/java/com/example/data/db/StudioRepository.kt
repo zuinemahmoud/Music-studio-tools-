@@ -93,6 +93,13 @@ class StudioRepository(
             }
         }
 
+    suspend fun getProjectById(id: String): MusicProject? {
+        val row = dao.getProjectById(id) ?: return null
+        return runCatching { projectAdapter.fromJson(row.payloadJson) }
+            .onFailure { Log.w("StudioRepository", "Skipping unreadable project ${row.id}", it) }
+            .getOrNull()
+    }
+
     suspend fun saveProject(project: MusicProject) {
         dao.upsertProject(
             ProjectEntity(

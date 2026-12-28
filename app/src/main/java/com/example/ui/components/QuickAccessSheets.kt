@@ -79,6 +79,7 @@ import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import kotlinx.coroutines.launch
 import com.example.domain.model.MusicProject
+import com.example.domain.music.SynthPresetLibrary
 import com.example.ui.theme.AccentPalette
 import com.example.ui.theme.ThemeMode
 
@@ -174,6 +175,26 @@ val curatedGenreBriefs: List<QuickGenreBrief> = listOf(
         durationSec = 240,
         brief = "Voyage Ambient cinématique à 76 BPM en C lydian, 4 min, shimmer pad, chœurs éthérés, piano doux, mastering Wide Cinema.",
     ),
+    QuickGenreBrief(
+        label = "Amapiano 112",
+        genre = "Amapiano",
+        mood = "Organic",
+        bpm = 112,
+        key = "F",
+        scale = "MINOR",
+        durationSec = 180,
+        brief = "Amapiano groovy et chaleureux à 112 BPM en F minor, 3 min, log drum profond, piano Rhodes jazz, shakers swing et mastering Club Transparent.",
+    ),
+    QuickGenreBrief(
+        label = "UK Garage 132",
+        genre = "UK Garage",
+        mood = "Euphoric",
+        bpm = 132,
+        key = "C",
+        scale = "MINOR",
+        durationSec = 150,
+        brief = "UK Garage 2-step nerveux à 132 BPM en C minor, 2m30, basse organ percutante, charleys syncopés, accords dub stabs et mastering Peak Punch.",
+    ),
 )
 
 @Composable
@@ -199,7 +220,12 @@ fun StudioQuickHubDialog(
     onAccentChange: (AccentPalette) -> Unit,
     onOpenHelp: () -> Unit,
     onResetProject: () -> Unit,
+    quickActionsOrder: List<String> = emptyList(),
+    onUpdateQuickActionsOrder: (List<String>) -> Unit = {},
+    onOpenWiki: () -> Unit = {},
+    onOpenAbout: () -> Unit = {},
 ) {
+    var showCustomizeQuickOrder by remember { mutableStateOf(false) }
     Dialog(
         onDismissRequest = onDismiss,
         properties = DialogProperties(usePlatformDefaultWidth = false),
@@ -417,6 +443,54 @@ fun StudioQuickHubDialog(
                         onThemeModeChange = onThemeModeChange,
                         onAccentChange = onAccentChange,
                     )
+
+                    // Quick Action Order Customization
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        TextButton(onClick = { showCustomizeQuickOrder = !showCustomizeQuickOrder }) {
+                            Text(if (showCustomizeQuickOrder) "Masquer ordre Accueil" else "Personnaliser barre Accueil")
+                        }
+                        Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                            TextButton(onClick = { onDismiss(); onOpenWiki() }) {
+                                Text("Wiki IA")
+                            }
+                            TextButton(onClick = { onDismiss(); onOpenAbout() }) {
+                                Text("À propos")
+                            }
+                        }
+                    }
+                    if (showCustomizeQuickOrder && quickActionsOrder.isNotEmpty()) {
+                        val labels = mapOf(
+                            "BALANCE_MIX" to "Équilibrer",
+                            "MASTER_CLUB" to "Master Club",
+                            "INCREASE_ENERGY" to "+ Énergie",
+                            "ADAPT_DURATION_120" to "Durée 2m",
+                            "MORE_MELODIC" to "+ Mélodique",
+                            "MORE_RHYTHMIC" to "+ Rythmique",
+                        )
+                        Row(
+                            modifier = Modifier.horizontalScroll(rememberScrollState()),
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        ) {
+                            quickActionsOrder.forEachIndexed { idx, key ->
+                                FilterChip(
+                                    selected = idx == 0,
+                                    onClick = {
+                                        if (idx > 0) {
+                                            val next = listOf(key) + quickActionsOrder.filterNot { it == key }
+                                            onUpdateQuickActionsOrder(next)
+                                        }
+                                    },
+                                    label = {
+                                        Text("${idx + 1}. ${labels[key] ?: key}${if (idx > 0) " ↑" else ""}")
+                                    },
+                                )
+                            }
+                        }
+                    }
 
                     Row(
                         modifier = Modifier.fillMaxWidth(),
@@ -706,6 +780,7 @@ fun AiQuickActionsDialog(
 fun StudioHelpDialog(
     onDismiss: () -> Unit,
     onOpenSettings: () -> Unit = {},
+    onOpenWiki: () -> Unit = {},
 ) {
     Dialog(onDismissRequest = onDismiss) {
         Surface(
@@ -739,19 +814,19 @@ fun StudioHelpDialog(
                 ) {
                     HelpSection(
                         title = "1. Compositeur IA (Métriques, Partition & Script)",
-                        body = "Comme un studio intelligent : l'IA ne génère pas un MP3 opaque. Elle conçoit les métriques (BPM, durée, tonalité, LUFS), les grilles d'accords/notes, assigne les 28 presets synthé DSP + vos samples, puis produit un script structuré et validé avant exécution.",
+                        body = "Comme un studio intelligent : l'IA ne génère pas un MP3 opaque. Elle conçoit les métriques (BPM, durée, tonalité, LUFS), les grilles d'accords/notes, assigne les ${SynthPresetLibrary.allPresets.size} presets synthé DSP + vos samples, puis produit un script structuré et validé avant exécution.",
                     )
                     HelpSection(
                         title = "2. Les 4 Modes de Contrôle",
                         body = "• Manuel : contrôle total solo dans le Studio.\n• Assisté : l'IA propose des idées & actions rapides validées par vous.\n• Auto : pipeline complet 17 étapes avec backup.\n• Surprise : génération aléatoire reproductible par seed.",
                     )
                     HelpSection(
-                        title = "3. API Gratuites & Chaîne de Fallback",
-                        body = "Dans Settings, utilisez les templates en 1 clic (OpenRouter :free, Groq, Mistral, HuggingFace, Ollama LAN 0€). Activez le filtre « Gratuits uniquement » après découverte automatique des modèles et définissez P1/P2/Fallback.",
+                        title = "3. API Gratuites, Mode B Local & Fallback",
+                        body = "Dans Settings, utilisez les templates en 1 clic (OpenRouter :free, Groq, Mistral, HuggingFace) ou scannez Ollama / LM Studio en local. La bascule auto Mode A ↔ Mode B protège chaque requête.",
                     )
                     HelpSection(
                         title = "4. Popup Intelligent, Verrouillage & Exports",
-                        body = "Le bouton IA (★) ouvre le Popup Intelligent qui analyse votre écran actif, l'accord harmonique et l'écrêtage en direct. Verrouillez (🔒) vos pistes préférées avant toute régénération. Personnalisez parmi 10 palettes (dont AMOLED) et exportez en MIDI, WAV, FLAC, stems ou Script.",
+                        body = "Le bouton IA (★) ouvre le Popup Intelligent qui analyse votre écran actif, l'accord harmonique et l'écrêtage en direct. Verrouillez (🔒) vos pistes préférées avant toute régénération. Personnalisez parmi ${AccentPalette.entries.size} palettes (dont AMOLED) et exportez en MIDI, WAV, FLAC, stems ou Profil Portable JSON.",
                     )
                 }
                 Row(
@@ -761,17 +836,26 @@ fun StudioHelpDialog(
                     OutlinedButton(
                         onClick = {
                             onDismiss()
+                            onOpenWiki()
+                        },
+                        modifier = Modifier.weight(1f),
+                    ) {
+                        Text("Wiki & IA")
+                    }
+                    OutlinedButton(
+                        onClick = {
+                            onDismiss()
                             onOpenSettings()
                         },
                         modifier = Modifier.weight(1f),
                     ) {
-                        Text("Configurer API")
+                        Text("Réglages")
                     }
                     Button(
                         onClick = onDismiss,
                         modifier = Modifier.weight(1f),
                     ) {
-                        Text("Compris")
+                        Text("OK")
                     }
                 }
             }
