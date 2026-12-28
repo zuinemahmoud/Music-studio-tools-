@@ -2,9 +2,9 @@ name: Build Melody Lab Studio APK
 
 on:
   push:
-    branches: [ main ]
+    branches: [ main, master ]
   pull_request:
-    branches: [ main ]
+    branches: [ main, master ]
   workflow_dispatch:
 
 permissions:
@@ -13,7 +13,7 @@ permissions:
 jobs:
   build_and_test:
     runs-on: ubuntu-latest
-    timeout-minutes: 30
+    timeout-minutes: 35
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
@@ -28,18 +28,21 @@ jobs:
         run: java -version
 
       - name: Set up Android SDK & accept licenses
-        uses: android-actions/setup-android@v3
+        uses: android-actions/setup-android@v4
         with:
           packages: 'platform-tools'
 
       - name: Ensure Android SDK licenses & required platforms are ready
         run: |
           SDK_DIR="${ANDROID_SDK_ROOT:-$ANDROID_HOME}"
+          echo "ANDROID_HOME=$SDK_DIR" >> "$GITHUB_ENV"
+          echo "ANDROID_SDK_ROOT=$SDK_DIR" >> "$GITHUB_ENV"
           mkdir -p "$SDK_DIR/licenses"
           yes | sdkmanager --licenses >/dev/null 2>&1 || true
-          sdkmanager --update >/dev/null 2>&1 || true
           sdkmanager "platforms;android-36" "build-tools;36.0.0" || true
-          sdkmanager "platforms;android-37" || sdkmanager --install "platforms;android-37.0" || echo "::warning::platforms;android-37 not yet listed; Gradle auto-download will run if available."
+          sdkmanager "platforms;android-37.0" "build-tools;37.0.0" \
+            || sdkmanager "platforms;android-37" "build-tools;37.0.0" \
+            || echo "::warning::platforms;android-37(.0) or build-tools;37.0.0 not listed in sdkmanager; Gradle auto-download will run if available."
           ls -la "$SDK_DIR/platforms" "$SDK_DIR/build-tools" || true
 
       - name: Read app version from Gradle
@@ -53,12 +56,24 @@ jobs:
           echo "version_code=${CODE}" >> "$GITHUB_OUTPUT"
           echo "Detected versionName=${VER}, versionCode=${CODE}"
 
+      - name: Setup Gradle cache
+        uses: gradle/actions/setup-gradle@v4
+
       - name: Verify Gradle Wrapper integrity
         run: |
-          test -f gradlew
-          test -f gradlew.bat
-          test -f gradle/wrapper/gradle-wrapper.jar
-          test -f gradle/wrapper/gradle-wrapper.properties
+          if [ ! -f gradlew ]; then
+            echo "::error::Missing gradlew in repository root."
+            exit 1
+          fi
+          if [ ! -f gradle/wrapper/gradle-wrapper.jar ]; then
+            echo "::error::Missing gradle/wrapper/gradle-wrapper.jar in repository (check .gitignore or export)."
+            exit 1
+          fi
+          if [ ! -f gradle/wrapper/gradle-wrapper.properties ]; then
+            echo "::error::Missing gradle/wrapper/gradle-wrapper.properties in repository."
+            exit 1
+          fi
+          sed -i 's/\r$//' gradlew
           chmod +x gradlew
           ./gradlew --version --no-daemon
 
@@ -68,10 +83,17 @@ jobs:
           DEBUG_KEYSTORE_BASE64: ${{ secrets.DEBUG_KEYSTORE_BASE64 }}
         run: |
           if [ -n "$DEBUG_KEYSTORE_BASE64" ]; then
-            echo "$DEBUG_KEYSTORE_BASE64" | base64 -d > debug.keystore
+            printf '%s' "$DEBUG_KEYSTORE_BASE64" | tr -d '[:space:]' | base64 -d > debug.keystore
+            keytool -list -keystore debug.keystore -storepass android >/dev/null
             echo "mode=secret" >> "$GITHUB_OUTPUT"
             echo "Loaded reproducible debug.keystore from GitHub Actions Secret."
-          elif [ ! -f debug.keystore ]; then
+          elif [ -f debug.keystore ]; then
+            echo "mode=existing" >> "$GITHUB_OUTPUT"
+          elif [ -f debug.keystore.base64 ] && printf '%s' "$(cat debug.keystore.base64)" | tr -d '[:space:]' | base64 -d > debug.keystore 2>/dev/null && keytool -list -keystore debug.keystore -storepass android >/dev/null 2>&1; then
+            echo "mode=repo_base64" >> "$GITHUB_OUTPUT"
+            echo "Decoded debug.keystore from repository debug.keystore.base64."
+          else
+            rm -f debug.keystore
             keytool -genkeypair -v \
               -keystore debug.keystore \
               -storepass android \
@@ -82,9 +104,7 @@ jobs:
               -validity 10000 \
               -dname "CN=Android Debug,O=MelodyLabStudioCI,C=US"
             echo "mode=ephemeral" >> "$GITHUB_OUTPUT"
-            echo "::warning::Generated ephemeral CI debug.keystore (no DEBUG_KEYSTORE_BASE64 secret set). APKs signed with different keys may not update an existing installation without uninstalling first."
-          else
-            echo "mode=existing" >> "$GITHUB_OUTPUT"
+            echo "::warning::Generated ephemeral CI debug.keystore (no valid secret or base64 file found). APKs signed with different keys may not update an existing installation without uninstalling first."
           fi
 
       - name: Check optional Firebase configuration
@@ -93,7 +113,7 @@ jobs:
           GOOGLE_SERVICES_JSON_BASE64: ${{ secrets.GOOGLE_SERVICES_JSON_BASE64 }}
         run: |
           if [ -n "$GOOGLE_SERVICES_JSON_BASE64" ]; then
-            echo "$GOOGLE_SERVICES_JSON_BASE64" | base64 -d > app/google-services.json
+            printf '%s' "$GOOGLE_SERVICES_JSON_BASE64" | tr -d '[:space:]' | base64 -d > app/google-services.json
             echo "status=configured_from_secret" >> "$GITHUB_OUTPUT"
           elif [ -f app/google-services.json ]; then
             echo "status=present" >> "$GITHUB_OUTPUT"
@@ -102,15 +122,12 @@ jobs:
             echo "::warning::app/google-services.json not found. Build proceeds cleanly; Firebase Cloud AI will report unavailability at runtime while offline DSP and custom APIs remain fully functional."
           fi
 
-      - name: Setup Gradle cache
-        uses: gradle/actions/setup-gradle@v4
-
       - name: Assemble Debug APK (isolated from test status)
         id: build_apk
         env:
-          GRADLE_OPTS: "-Xmx3g -XX:MaxMetaspaceSize=768m -Dfile.encoding=UTF-8"
+          GRADLE_OPTS: "-Xmx4g -XX:MaxMetaspaceSize=1g -Dfile.encoding=UTF-8"
         run: |
-          ./gradlew :app:assembleDebug --no-daemon --max-workers=2 --stacktrace -Dorg.gradle.jvmargs="-Xmx3g -XX:MaxMetaspaceSize=768m -Dfile.encoding=UTF-8"
+          ./gradlew :app:assembleDebug --no-daemon --no-configuration-cache --max-workers=2 --stacktrace -Dorg.gradle.jvmargs="-Xmx4g -XX:MaxMetaspaceSize=1g -Dfile.encoding=UTF-8"
           APK="app/build/outputs/apk/debug/app-debug.apk"
           if [ ! -f "$APK" ]; then
             echo "::error::Expected APK was not produced at $APK"
@@ -141,8 +158,8 @@ jobs:
         id: tests
         continue-on-error: true
         env:
-          GRADLE_OPTS: "-Xmx3g -XX:MaxMetaspaceSize=768m -Dfile.encoding=UTF-8"
-        run: ./gradlew :app:testDebugUnitTest --no-daemon --max-workers=2 --stacktrace -Dorg.gradle.jvmargs="-Xmx3g -XX:MaxMetaspaceSize=768m -Dfile.encoding=UTF-8"
+          GRADLE_OPTS: "-Xmx4g -XX:MaxMetaspaceSize=1g -Dfile.encoding=UTF-8"
+        run: ./gradlew :app:testDebugUnitTest --no-daemon --no-configuration-cache --max-workers=2 --stacktrace -Dorg.gradle.jvmargs="-Xmx4g -XX:MaxMetaspaceSize=1g -Dfile.encoding=UTF-8"
 
       - name: Upload Debug APK Artifact
         if: steps.build_apk.outcome == 'success'
