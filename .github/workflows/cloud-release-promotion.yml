@@ -1,0 +1,39 @@
+name: Cloud Release Promotion
+on:
+  workflow_dispatch:
+    inputs:
+      run_id:
+        required: true
+        type: string
+      source_sha:
+        required: true
+        type: string
+      tag:
+        required: true
+        type: string
+permissions:
+  actions: read
+  contents: write
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Download existing artifact on GitHub
+        uses: actions/download-artifact@v4
+        with:
+          run-id: ${{ inputs.run_id }}
+          github-token: ${{ github.token }}
+          path: release-assets
+      - name: Verify
+        run: |
+          find release-assets -type f -print
+          test -n "$(find release-assets -type f -print -quit)"
+      - name: Publish
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ inputs.tag }}
+          target_commitish: ${{ inputs.source_sha }}
+          name: ${{ github.event.repository.name }} ${{ inputs.tag }}
+          generate_release_notes: true
+          files: release-assets/**/*
+          fail_on_unmatched_files: true
