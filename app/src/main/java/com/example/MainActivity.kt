@@ -79,6 +79,9 @@ import com.example.ui.components.SmartContextPopupDialog
 import com.example.ui.components.StudioHelpDialog
 import com.example.ui.components.StudioQuickHubDialog
 import com.example.ui.components.WikiAssistantDialog
+import androidx.compose.runtime.CompositionLocalProvider
+import com.example.ui.i18n.LocalAppLanguage
+import com.example.ui.i18n.StudioStrings
 import com.example.ui.screens.AiDirectorScreen
 import com.example.ui.screens.CreativeStudioScreen
 import com.example.ui.screens.HomeScreen
@@ -121,15 +124,17 @@ class MainActivity : ComponentActivity() {
                 accentPalette = prefs.accentPalette,
                 textScale = prefs.textScale,
             ) {
-                Surface(
-                    modifier = Modifier.fillMaxSize(),
-                    color = MaterialTheme.colorScheme.background,
-                ) {
-                    MelodyLabRootApp(
-                        vm = vm,
-                        shortcutRoute = pendingShortcutRoute,
-                        onConsumeShortcut = { pendingShortcutRoute = null },
-                    )
+                CompositionLocalProvider(LocalAppLanguage provides prefs.appLanguage) {
+                    Surface(
+                        modifier = Modifier.fillMaxSize(),
+                        color = MaterialTheme.colorScheme.background,
+                    ) {
+                        MelodyLabRootApp(
+                            vm = vm,
+                            shortcutRoute = pendingShortcutRoute,
+                            onConsumeShortcut = { pendingShortcutRoute = null },
+                        )
+                    }
                 }
             }
         }
@@ -174,6 +179,7 @@ private fun MelodyLabRootApp(
     val isClipping by vm.isClipping.collectAsStateWithLifecycle()
     val sidechainGainReduction by vm.sidechainGainReduction.collectAsStateWithLifecycle()
     val sidechainGainReductionDb by vm.sidechainGainReductionDb.collectAsStateWithLifecycle()
+    val trackPeakLevels by vm.trackPeakLevels.collectAsStateWithLifecycle()
     val samples by vm.samples.collectAsStateWithLifecycle()
     val waveform by vm.waveform.collectAsStateWithLifecycle()
     val userPresets by vm.userPresets.collectAsStateWithLifecycle()
@@ -501,16 +507,23 @@ private fun MelodyLabRootApp(
                         NavigationBar(windowInsets = WindowInsets.navigationBars) {
                             StudioDestination.entries.forEach { dest ->
                                 val selected = currentRoute == dest.route
+                                val localizedLabel = when (dest) {
+                                    StudioDestination.HOME -> if (prefs.appLanguage == com.example.data.preferences.AppLanguage.FR) "Accueil" else "Home"
+                                    StudioDestination.DIRECTOR -> StudioStrings.navDirector(prefs.appLanguage)
+                                    StudioDestination.WORKSPACE -> StudioStrings.navStudio(prefs.appLanguage)
+                                    StudioDestination.CREATE -> if (prefs.appLanguage == com.example.data.preferences.AppLanguage.FR) "Créer" else "Create"
+                                    StudioDestination.SETTINGS -> StudioStrings.navSettings(prefs.appLanguage)
+                                }
                                 NavigationBarItem(
                                     selected = selected,
                                     onClick = { navigateTo(dest) },
                                     icon = {
                                         Icon(
                                             imageVector = if (selected) dest.selectedIcon else dest.unselectedIcon,
-                                            contentDescription = dest.label,
+                                            contentDescription = localizedLabel,
                                         )
                                     },
-                                    label = { Text(dest.label) },
+                                    label = { Text(localizedLabel, maxLines = 1) },
                                     modifier = Modifier.testTag("nav_${dest.route}"),
                                 )
                             }
@@ -527,16 +540,23 @@ private fun MelodyLabRootApp(
                         NavigationRail {
                             StudioDestination.entries.forEach { dest ->
                                 val selected = currentRoute == dest.route
+                                val localizedLabel = when (dest) {
+                                    StudioDestination.HOME -> if (prefs.appLanguage == com.example.data.preferences.AppLanguage.FR) "Accueil" else "Home"
+                                    StudioDestination.DIRECTOR -> StudioStrings.navDirector(prefs.appLanguage)
+                                    StudioDestination.WORKSPACE -> StudioStrings.navStudio(prefs.appLanguage)
+                                    StudioDestination.CREATE -> if (prefs.appLanguage == com.example.data.preferences.AppLanguage.FR) "Créer" else "Create"
+                                    StudioDestination.SETTINGS -> StudioStrings.navSettings(prefs.appLanguage)
+                                }
                                 NavigationRailItem(
                                     selected = selected,
                                     onClick = { navigateTo(dest) },
                                     icon = {
                                         Icon(
                                             imageVector = if (selected) dest.selectedIcon else dest.unselectedIcon,
-                                            contentDescription = dest.label,
+                                            contentDescription = localizedLabel,
                                         )
                                     },
-                                    label = { Text(dest.label) },
+                                    label = { Text(localizedLabel, maxLines = 1) },
                                     modifier = Modifier.testTag("rail_${dest.route}"),
                                 )
                             }
@@ -633,6 +653,7 @@ private fun MelodyLabRootApp(
                                     isClipping = isClipping,
                                     sidechainGainReduction = sidechainGainReduction,
                                     sidechainGainReductionDb = sidechainGainReductionDb,
+                                    trackPeakLevels = trackPeakLevels,
                                     samples = samples,
                                     waveform = waveform,
                                     onTogglePlay = vm::togglePlayback,
@@ -678,6 +699,9 @@ private fun MelodyLabRootApp(
                                     onDeleteSample = vm::deleteSample,
                                     onShowError = vm::showErrorBanner,
                                     onAuditionNote = vm::auditionNote,
+                                    onAuditionChord = vm::auditionChord,
+                                    onStampChordAtStep = vm::stampChordAtStep,
+                                    onApplyChordProgression = vm::applyChordProgression,
                                     onUpdateWaveform = vm::updateTrackWaveform,
                                     onUpdateCutoff = vm::updateTrackCutoff,
                                     onUpdateTrackVolume = vm::updateTrackVolume,
@@ -691,6 +715,8 @@ private fun MelodyLabRootApp(
                                     onUpdateMixChorus = vm::updateMixChorus,
                                     onUpdateMixDistortion = vm::updateMixDistortion,
                                     onUpdateMixStereoWidth = vm::updateMixStereoWidth,
+                                    onUpdateMixDelay = vm::updateMixDelay,
+                                    onUpdateMasterEq = vm::updateMasterEq,
                                     onUpdateMasteringLufs = vm::updateMasteringTargetLufs,
                                     onExportMidi = vm::exportMidi,
                                     onExportWav = vm::exportWav,
@@ -761,6 +787,7 @@ private fun MelodyLabRootApp(
                                     providerTestStatus = uiState.providerTestStatus,
                                     onThemeModeChange = vm::setThemeMode,
                                     onAccentChange = vm::setAccentPalette,
+                                    onAppLanguageChange = vm::setAppLanguage,
                                     onRoutingModeChange = vm::setRoutingMode,
                                     onProviderChange = vm::setPreferredProvider,
                                     onLowRamChange = vm::setLowRamMode,

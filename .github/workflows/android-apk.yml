@@ -30,12 +30,12 @@ jobs:
       - name: Configure CI Gradle memory and performance limits
         run: |
           mkdir -p "$HOME/.gradle"
-          cat << 'EOF' > "$HOME/.gradle/gradle.properties"
-          org.gradle.jvmargs=-Xmx3g -XX:MaxMetaspaceSize=768m -XX:ReservedCodeCacheSize=256m -Dfile.encoding=UTF-8
-          org.gradle.parallel=false
-          org.gradle.workers.max=2
-          kotlin.daemon.jvmargs=-Xmx1g -XX:MaxMetaspaceSize=384m
-          EOF
+          printf '%s\n' \
+            "org.gradle.jvmargs=-Xmx3g -XX:MaxMetaspaceSize=768m -XX:ReservedCodeCacheSize=256m -Dfile.encoding=UTF-8" \
+            "org.gradle.parallel=false" \
+            "org.gradle.workers.max=2" \
+            "kotlin.compiler.execution.strategy=in-process" \
+            > "$HOME/.gradle/gradle.properties"
 
       - name: Set up JDK 21 (required for AGP 9 / Kotlin 2 / Robolectric 4.16.1)
         uses: actions/setup-java@v4
@@ -59,18 +59,19 @@ jobs:
 
           # Write canonical license hashes directly so Gradle auto-download never fails on unaccepted licenses
           mkdir -p "$SDK_DIR/licenses"
-          echo -e "\n24333f8a63b6825ea9c5514f83c2829b004d1fee\nd56f5187479451eabf01fb78af6dfcb131a6481e" > "$SDK_DIR/licenses/android-sdk-license"
-          echo -e "\n84831b9409646a918e30573bab4c9c91346d8abd" > "$SDK_DIR/licenses/android-sdk-preview-license"
-          echo -e "\n601085b94cd77f0b54ff86406957099ebe79c4d6" > "$SDK_DIR/licenses/android-googletv-license"
-          echo -e "\n33b6a2b64607f11b759f320ef9dff4ae5c47d97a" > "$SDK_DIR/licenses/google-gdk-license"
-          echo -e "\ne9acab5b5fbb560a72cfaecce8946896ff6aab9d" > "$SDK_DIR/licenses/mips-android-sysimage-license"
+          printf '\n%s\n%s\n' "24333f8a63b6825ea9c5514f83c2829b004d1fee" "d56f5187479451eabf01fb78af6dfcb131a6481e" > "$SDK_DIR/licenses/android-sdk-license"
+          printf '\n%s\n' "84831b9409646a918e30573bab4c9c91346d8abd" > "$SDK_DIR/licenses/android-sdk-preview-license"
+          printf '\n%s\n' "601085b94cd77f0b54ff86406957099ebe79c4d6" > "$SDK_DIR/licenses/android-googletv-license"
+          printf '\n%s\n' "33b6a2b64607f11b759f320ef9dff4ae5c47d97a" > "$SDK_DIR/licenses/google-gdk-license"
+          printf '\n%s\n' "e9acab5b5fbb560a72cfaecce8946896ff6aab9d" > "$SDK_DIR/licenses/mips-android-sysimage-license"
 
-          # Locate sdkmanager executable directly (finds cmdline-tools automatically)
-          SDKM=$(find "$SDK_DIR" -name sdkmanager -type f 2>/dev/null | sort -V | tail -n1 || which sdkmanager || true)
+          SDKM=$(find "$SDK_DIR" -name sdkmanager -type f 2>/dev/null | sort -V | tail -n1 || command -v sdkmanager || true)
           if [ -n "$SDKM" ] && [ -x "$SDKM" ]; then
             echo "Using sdkmanager at: $SDKM"
             yes | "$SDKM" --licenses >/dev/null 2>&1 || true
-            "$SDKM" "platforms;android-37.0" "build-tools;37.0.0" || true
+            "$SDKM" "platforms;android-37.0" "build-tools;37.0.0" \
+              || "$SDKM" "platforms;android-37" "build-tools;37.0.0" \
+              || echo "::warning::platforms;android-37(.0) or build-tools;37.0.0 unavailable in sdkmanager; Gradle auto-download will run if available."
             "$SDKM" "platforms;android-36" "build-tools;36.0.0" || true
           fi
           ls -la "$SDK_DIR/platforms" "$SDK_DIR/build-tools" || true
@@ -92,31 +93,42 @@ jobs:
       - name: Verify Gradle Wrapper & bootstrap if missing
         run: |
           mkdir -p gradle/wrapper
-          if [ ! -f gradle/wrapper/gradle-wrapper.jar ]; then
-            echo "::warning::gradle-wrapper.jar missing; bootstrapping via gradle or curl..."
-            gradle wrapper --gradle-version 9.3.1 || curl -sLo gradle/wrapper/gradle-wrapper.jar https://raw.githubusercontent.com/gradle/gradle/v9.3.1/gradle/wrapper/gradle-wrapper.jar || true
-          fi
           if [ ! -f gradle/wrapper/gradle-wrapper.properties ]; then
-            cat << 'EOF' > gradle/wrapper/gradle-wrapper.properties
-            distributionBase=GRADLE_USER_HOME
-            distributionPath=wrapper/dists
-            distributionUrl=https\://services.gradle.org/distributions/gradle-9.3.1-bin.zip
-            networkTimeout=60000
-            validateDistributionUrl=true
-            zipStoreBase=GRADLE_USER_HOME
-            zipStorePath=wrapper/dists
-            EOF
+            printf '%s\n' \
+              "distributionBase=GRADLE_USER_HOME" \
+              "distributionPath=wrapper/dists" \
+              "distributionUrl=https\://services.gradle.org/distributions/gradle-9.3.1-bin.zip" \
+              "networkTimeout=60000" \
+              "validateDistributionUrl=true" \
+              "zipStoreBase=GRADLE_USER_HOME" \
+              "zipStorePath=wrapper/dists" \
+              > gradle/wrapper/gradle-wrapper.properties
+          fi
+          if [ ! -f gradle/wrapper/gradle-wrapper.jar ]; then
+            echo "::warning::gradle-wrapper.jar missing; downloading Gradle 9.3.1 wrapper jar..."
+            if ! curl -fsSL -o gradle/wrapper/gradle-wrapper.jar "https://raw.githubusercontent.com/gradle/gradle/v9.3.1/gradle/wrapper/gradle-wrapper.jar"; then
+              rm -f gradle/wrapper/gradle-wrapper.jar
+              if command -v gradle >/dev/null 2>&1; then
+                gradle wrapper --gradle-version 9.3.1
+              else
+                echo "::error::gradle-wrapper.jar is missing and could not be downloaded."
+                exit 1
+              fi
+            fi
+          fi
+          if ! unzip -tq gradle/wrapper/gradle-wrapper.jar >/dev/null 2>&1; then
+            echo "::error::gradle/wrapper/gradle-wrapper.jar is corrupted or not a valid JAR archive."
+            exit 1
           fi
           sed -i 's/\r$//' gradlew
           chmod +x gradlew
           ./gradlew --version --no-daemon
 
-      - name: Prepare Keystores for CI signing
+      - name: Prepare Debug Keystore for CI signing
         id: keystore
         env:
           DEBUG_KEYSTORE_BASE64: ${{ secrets.DEBUG_KEYSTORE_BASE64 }}
         run: |
-          # 1. debug.keystore
           if [ -n "$DEBUG_KEYSTORE_BASE64" ]; then
             printf '%s' "$DEBUG_KEYSTORE_BASE64" | tr -d '[:space:]' | base64 -d > debug.keystore
             keytool -list -keystore debug.keystore -storepass android >/dev/null
@@ -139,21 +151,7 @@ jobs:
               -validity 10000 \
               -dname "CN=Android Debug,O=MelodyLabStudioCI,C=US"
             echo "mode=ephemeral" >> "$GITHUB_OUTPUT"
-            echo "::warning::Generated ephemeral CI debug.keystore."
-          fi
-
-          # 2. my-upload-key.jks (referenced by release signingConfig in build.gradle.kts)
-          if [ ! -f my-upload-key.jks ]; then
-            keytool -genkeypair -v \
-              -keystore my-upload-key.jks \
-              -storepass android \
-              -alias upload \
-              -keypass android \
-              -keyalg RSA \
-              -keysize 2048 \
-              -validity 10000 \
-              -dname "CN=MelodyLabUpload,O=MelodyLab,C=US"
-            echo "Generated fallback my-upload-key.jks for release signingConfig validation."
+            echo "::warning::Generated ephemeral CI debug.keystore (no secret or valid base64 file found)."
           fi
 
       - name: Check optional Firebase configuration
@@ -210,6 +208,7 @@ jobs:
         if: failure()
         run: |
           for f in "$HOME"/.gradle/daemon/*/daemon*.out.log; do
+            [ -f "$f" ] || continue
             echo "=== $f ==="
             tail -n 100 "$f"
           done

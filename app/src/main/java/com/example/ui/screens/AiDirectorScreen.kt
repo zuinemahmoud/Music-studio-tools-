@@ -90,6 +90,9 @@ import com.example.ui.components.AiQuickActionsDialog
 import com.example.ui.components.AiStatusChip
 import com.example.ui.components.SchemaAuditCard
 import com.example.ui.components.ScriptPreviewDialog
+import com.example.data.preferences.AppLanguage
+import com.example.ui.i18n.LocalAppLanguage
+import com.example.ui.i18n.StudioStrings
 import com.example.ui.components.curatedGenreBriefs
 
 @Composable
@@ -236,6 +239,52 @@ fun AiDirectorScreen(
                         label = { Text("Aide IA") },
                         modifier = Modifier.testTag("ai_open_help_dialog"),
                     )
+                }
+
+                // Role-based Quick Prompt Templates
+                val appLang = LocalAppLanguage.current
+                val rolePrompts = remember(appLang, uiState.currentProject.bpm, uiState.currentProject.rootKey, uiState.currentProject.scale) {
+                    val keyLabel = "${uiState.currentProject.rootKey.displayName} ${uiState.currentProject.scale.displayName}"
+                    val bpm = uiState.currentProject.bpm
+                    if (appLang == AppLanguage.FR) {
+                        listOf(
+                            "Beatmaker" to "En tant que beatmaker : propose un groove batterie punchy à $bpm BPM avec ghost notes, syncopes et variation de fin de mesure.",
+                            "Bassiste" to "En tant que bassiste : écris une ligne de basse groovy et hypnotique en $keyLabel qui respire avec le kick (sidechain naturel).",
+                            "Mélodiste" to "En tant que mélodiste : crée un motif accrocheur et mémorable en $keyLabel avec espace, appel-réponse et évolution sur 8 mesures.",
+                            "Sound Designer" to "En tant que sound designer : façonne des timbres analogiques chaleureux avec filtres évolutifs, unison subtil et textures organiques.",
+                            "Mix / Master" to "En tant qu'ingénieur mix/master : équilibre les niveaux, nettoie les graves, élargis la stéréo Mid/Side et vise -10.5 LUFS sans saturation.",
+                            "Directeur Artistique" to "En tant que directeur artistique : structure un arc narratif complet (intro, montée, break émotionnel, drop, outro) à $bpm BPM.",
+                        )
+                    } else {
+                        listOf(
+                            "Beatmaker" to "As a beatmaker: craft a punchy drum groove at $bpm BPM with ghost notes, syncopation, and an end-of-bar fill variation.",
+                            "Bassist" to "As a bassist: write a deep, hypnotic bassline in $keyLabel locked to the kick pocket with natural sidechain breathing.",
+                            "Melodist" to "As a melodist: compose a memorable hook in $keyLabel using space, call-and-response phrasing, and an 8-bar evolution.",
+                            "Sound Designer" to "As a sound designer: shape warm analog timbres with evolving filters, subtle unison detune, and organic stereo textures.",
+                            "Mix / Master" to "As a mix/master engineer: balance levels, carve muddy lows, widen Mid/Side stereo image, and target -10.5 LUFS cleanly.",
+                            "Creative Director" to "As a creative director: structure a compelling full arc (intro, build, emotional break, drop, outro) at $bpm BPM.",
+                        )
+                    }
+                }
+                Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                    Text(
+                        StudioStrings.rolePromptsTitle(appLang),
+                        style = MaterialTheme.typography.labelMedium,
+                        color = MaterialTheme.colorScheme.primary,
+                    )
+                    Row(
+                        modifier = Modifier.horizontalScroll(rememberScrollState()),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        rolePrompts.forEach { (role, templatePrompt) ->
+                            FilterChip(
+                                selected = false,
+                                onClick = { onPromptChange(templatePrompt) },
+                                label = { Text(role) },
+                                modifier = Modifier.testTag("ai_role_prompt_${role.lowercase().replace(" ", "_").replace("/", "_")}"),
+                            )
+                        }
+                    }
                 }
 
                 SingleChoiceSegmentedButtonRow(modifier = Modifier.fillMaxWidth()) {

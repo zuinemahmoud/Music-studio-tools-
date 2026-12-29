@@ -77,8 +77,11 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import com.example.data.preferences.AppLanguage
 import com.example.data.preferences.PreferredAiProvider
 import com.example.data.preferences.StudioPrefsState
+import com.example.ui.i18n.LocalAppLanguage
+import com.example.ui.i18n.StudioStrings
 import com.example.domain.ai.CustomApiProviderService
 import com.example.domain.ai.DiscoveredLocalServer
 import com.example.domain.model.AiMemoryPreference
@@ -103,6 +106,7 @@ fun LocalAiSettingsScreen(
     providerTestStatus: String?,
     onThemeModeChange: (ThemeMode) -> Unit,
     onAccentChange: (AccentPalette) -> Unit,
+    onAppLanguageChange: (AppLanguage) -> Unit = {},
     onRoutingModeChange: (AiRoutingMode) -> Unit,
     onProviderChange: (PreferredAiProvider) -> Unit,
     onLowRamChange: (Boolean) -> Unit,
@@ -203,6 +207,37 @@ fun LocalAiSettingsScreen(
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
+            }
+        }
+
+        // Interface Language Selector (FR / EN)
+        item {
+            val currentLang = LocalAppLanguage.current
+            Surface(
+                shape = RoundedCornerShape(18.dp),
+                color = MaterialTheme.colorScheme.surfaceContainer,
+                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+            ) {
+                Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Text(StudioStrings.languageTitle(currentLang), style = MaterialTheme.typography.titleMedium)
+                    Text(
+                        StudioStrings.languageSubtitle(currentLang),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                    SingleChoiceSegmentedButtonRow(modifier = Modifier.fillMaxWidth()) {
+                        AppLanguage.entries.forEachIndexed { idx, lang ->
+                            SegmentedButton(
+                                shape = SegmentedButtonDefaults.itemShape(idx, AppLanguage.entries.size),
+                                onClick = { onAppLanguageChange(lang) },
+                                selected = prefs.appLanguage == lang,
+                                modifier = Modifier.testTag("lang_select_${lang.code}"),
+                            ) {
+                                Text(lang.label, maxLines = 1)
+                            }
+                        }
+                    }
+                }
             }
         }
 

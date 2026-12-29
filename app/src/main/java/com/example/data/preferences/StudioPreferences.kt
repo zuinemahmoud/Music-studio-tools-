@@ -26,9 +26,15 @@ enum class PreferredAiProvider(val label: String) {
     ALGORITHMIC_ONLY("Offline Engine Only"),
 }
 
+enum class AppLanguage(val code: String, val label: String) {
+    FR("fr", "Français"),
+    EN("en", "English"),
+}
+
 data class StudioPrefsState(
     val themeMode: ThemeMode = ThemeMode.DARK,
     val accentPalette: AccentPalette = AccentPalette.CYAN,
+    val appLanguage: AppLanguage = AppLanguage.FR,
     val preferredProvider: PreferredAiProvider = PreferredAiProvider.AUTO,
     val activeLocalModelId: String? = null,
     val lowRamMode: Boolean = true,
@@ -75,6 +81,7 @@ class StudioPreferences(private val context: Context) {
         val AI_SYSTEM_PROMPT = stringPreferencesKey("ai_system_prompt")
         val AI_HISTORY_LIMIT = intPreferencesKey("ai_history_limit")
         val QUICK_ACTIONS_ORDER = stringPreferencesKey("quick_actions_order")
+        val APP_LANGUAGE = stringPreferencesKey("app_language")
     }
 
     val prefsFlow: Flow<StudioPrefsState> = context.studioDataStore.data
@@ -94,6 +101,8 @@ class StudioPreferences(private val context: Context) {
                     ?: ThemeMode.DARK,
                 accentPalette = p[Keys.ACCENT_PALETTE]?.let { runCatching { AccentPalette.valueOf(it) }.getOrNull() }
                     ?: AccentPalette.CYAN,
+                appLanguage = p[Keys.APP_LANGUAGE]?.let { runCatching { AppLanguage.valueOf(it) }.getOrNull() }
+                    ?: AppLanguage.FR,
                 preferredProvider = p[Keys.PREFERRED_PROVIDER]?.let {
                     runCatching { PreferredAiProvider.valueOf(it) }.getOrNull()
                 } ?: PreferredAiProvider.AUTO,
@@ -123,6 +132,10 @@ class StudioPreferences(private val context: Context) {
 
     suspend fun setAccentPalette(accent: AccentPalette) {
         context.studioDataStore.edit { it[Keys.ACCENT_PALETTE] = accent.name }
+    }
+
+    suspend fun setAppLanguage(language: AppLanguage) {
+        context.studioDataStore.edit { it[Keys.APP_LANGUAGE] = language.name }
     }
 
     suspend fun setPreferredProvider(provider: PreferredAiProvider) {

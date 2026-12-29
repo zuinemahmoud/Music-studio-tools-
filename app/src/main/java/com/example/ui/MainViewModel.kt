@@ -8,6 +8,7 @@ import androidx.lifecycle.viewModelScope
 import com.example.BuildConfig
 import com.example.data.db.MelodyLabDatabase
 import com.example.data.db.StudioRepository
+import com.example.data.preferences.AppLanguage
 import com.example.data.preferences.PreferredAiProvider
 import com.example.data.preferences.StudioPreferences
 import com.example.data.preferences.StudioPrefsState
@@ -44,6 +45,7 @@ import com.example.domain.model.AudioSampleItem
 import com.example.domain.model.AutopilotStep
 import com.example.domain.model.ArrangementSection
 import com.example.domain.model.AutopilotStepStatus
+import com.example.domain.model.ChordEvent
 import com.example.domain.model.CopilotSuggestion
 import com.example.domain.model.CoverDesign
 import com.example.domain.model.CustomAiProvider
@@ -280,6 +282,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     val isClipping: StateFlow<Boolean> = audioEngine.isClipping
     val sidechainGainReduction: StateFlow<Float> = audioEngine.sidechainGainReduction
     val sidechainGainReductionDb: StateFlow<Float> = audioEngine.sidechainGainReductionDb
+    val trackPeakLevels: StateFlow<Map<String, Float>> = audioEngine.trackPeakLevels
 
     val userPresets: StateFlow<List<SynthPreset>> = userPresetStore.userPresets
     val favoritePresetIds: StateFlow<Set<String>> = userPresetStore.favoriteIds
@@ -475,6 +478,10 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     fun auditionNote(midiNote: Int, waveform: OscillatorWaveform) {
         audioEngine.auditionNote(midiNote, waveform)
+    }
+
+    fun auditionChord(midiNotes: List<Int>, waveform: OscillatorWaveform = OscillatorWaveform.SAW) {
+        audioEngine.auditionChord(midiNotes, waveform)
     }
 
     fun auditionDrum(voice: DrumVoice, gain: Float = 0.85f, pan: Float = 0f) {
@@ -1193,6 +1200,99 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     fun updateMixStereoWidth(value: Float) {
         mutateProject(saveSnapshot = false, recordUndo = false) { p -> p.copy(mix = p.mix.copy(stereoWidth = value.coerceIn(0f, 1.2f))) }
+    }
+
+    fun updateMixDelay(mix: Float, feedback: Float, division: String) {
+        val safeDiv = when (division.uppercase()) {
+            "1/4", "1/8", "1/8D", "1/16" -> division.uppercase()
+            else -> "1/8D"
+        }
+        mutateProject(saveSnapshot = false, recordUndo = false) { p ->
+            p.copy(
+                mix = p.mix.copy(
+                    delayMix = mix.coerceIn(0f, 0.75f),
+                    delayFeedback = feedback.coerceIn(0f, 0.80f),
+                    delayDivision = safeDiv,
+                )
+            )
+        }
+    }
+
+    fun updateMasterEq(lowDb: Float, midDb: Float, highDb: Float) {
+        mutateProject(saveSnapshot = false, recordUndo = false) { p ->
+            p.copy(
+                mix = p.mix.copy(
+                    masterEqLowDb = lowDb.coerceIn(-12f, 12f),
+                    masterEqMidDb = midDb.coerceIn(-12f, 12f),
+                    masterEqHighDb = highDb.coerceIn(-12f, 12f),
+                )
+            )
+        }
+    }
+
+    fun applyChordProgression(chords: List<ChordEvent>, label: String) {
+        if (chords.isEmpty()) return
+        mutateProject(saveSnapshot = true, recordUndo = true) { p ->
+            val stepCount = p.sequencerStepCount.coerceIn(16, 64)
+            val chordLen = (stepCount / chords.size.coerceAtLeast(1)).coerceAtLeast(2)
+            val generatedNotes = chords.flatMapIndexed { idx, chord ->
+                val startStep = (idx * chordLen).coerceAtMost(stepCount - 1)
+                val dur = chordLen.coerceAtMost(stepCount - startStep).coerceAtLeast(1)
+                chord.midiNotes.take(4).map { midi ->
+                    NoteEvent(
+                        midiNote = midi.coerceIn(36, 84),
+                        startStep = startStep,
+                        durationSteps = dur,
+                        velocity = 0.72f,
+                    )
+                }
+            }
+            val updatedTracks = p.tracks.map { track ->
+                if (track.type == TrackType.CHORDS && !track.locked) {
+                    track.copy(notes = generatedNotes)
+                } else {
+                    track
+                }
+            }
+            val updated = p.copy(chords = chords, tracks = updatedTracks)
+            updated.copy(script = AlgorithmicMusicEngine.generateMusicScript(updated))
+        }
+        val lang = prefsState.value.appLanguage
+        val msg = if (lang == AppLanguage.FR) {
+            "Progression « $label » appliquée sur la piste Chords."
+        } else {
+            "Progression \"$label\" applied to Chords track."
+        }
+        showBanner(msg)
+    }
+
+    fun stampChordAtStep(midiNotes: List<Int>, step: Int, label: String) {
+        if (midiNotes.isEmpty()) return
+        mutateProject(saveSnapshot = false, recordUndo = true) { p ->
+            val stepCount = p.sequencerStepCount.coerceIn(16, 64)
+            val start = ((step % stepCount) / 4) * 4
+            val dur = 4.coerceAtMost(stepCount - start).coerceAtLeast(1)
+            val updatedTracks = p.tracks.map { track ->
+                if (track.type == TrackType.CHORDS && !track.locked) {
+                    val kept = track.notes.filterNot { it.startStep in start until (start + dur) }
+                    val added = midiNotes.take(4).map { midi ->
+                        NoteEvent(
+                            midiNote = midi.coerceIn(36, 84),
+                            startStep = start,
+                            durationSteps = dur,
+                            velocity = 0.74f,
+                        )
+                    }
+                    track.copy(notes = kept + added)
+                } else track
+            }
+            p.copy(tracks = updatedTracks)
+        }
+        val lang = prefsState.value.appLanguage
+        showBanner(
+            if (lang == AppLanguage.FR) "Accord $label posé au pas ${((step % 64) / 4) * 4 + 1}."
+            else "Chord $label stamped at step ${((step % 64) / 4) * 4 + 1}."
+        )
     }
 
     fun transformTrackNotes(trackType: TrackType, action: String) {
@@ -2683,6 +2783,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     // --- Phase 6: Theme, Text Scale, Economy Mode, Onboarding, Quick Order, Portable Profile & Diagnostics ---
     fun setThemeMode(mode: ThemeMode) = viewModelScope.launch { prefs.setThemeMode(mode) }
     fun setAccentPalette(accent: AccentPalette) = viewModelScope.launch { prefs.setAccentPalette(accent) }
+    fun setAppLanguage(language: AppLanguage) = viewModelScope.launch { prefs.setAppLanguage(language) }
     fun setPreferredProvider(provider: PreferredAiProvider) = viewModelScope.launch { prefs.setPreferredProvider(provider) }
     fun setLowRamMode(enabled: Boolean) = viewModelScope.launch { prefs.setLowRamMode(enabled) }
     fun setAiMemoryEnabled(enabled: Boolean) = viewModelScope.launch { prefs.setAiMemoryEnabled(enabled) }

@@ -87,6 +87,13 @@ import com.example.domain.music.SynthPresetLibrary
 import com.example.ui.StudioUiState
 import com.example.ui.components.CompactTransportBar
 import com.example.ui.screens.workspace.DrumSequencerV2Section
+import com.example.domain.model.ChordEvent
+import com.example.ui.i18n.LocalAppLanguage
+import com.example.ui.i18n.StudioStrings
+import com.example.ui.screens.workspace.BpmStereoDelayCard
+import com.example.ui.screens.workspace.LiveKeyboardAndChordsSection
+import com.example.ui.screens.workspace.MasterEqVisualCard
+import com.example.ui.screens.workspace.MixConsoleSection
 import com.example.ui.screens.workspace.PianoRollV2Section
 import com.example.ui.screens.workspace.SampleLibrarySection
 
@@ -110,6 +117,7 @@ fun StudioWorkspaceScreen(
     isClipping: Boolean,
     sidechainGainReduction: Float = 0f,
     sidechainGainReductionDb: Float = 0f,
+    trackPeakLevels: Map<String, Float> = emptyMap(),
     samples: List<AudioSampleItem> = emptyList(),
     waveform: FloatArray,
     onTogglePlay: () -> Unit,
@@ -159,6 +167,9 @@ fun StudioWorkspaceScreen(
     onShowError: (String) -> Unit = {},
     // Synth / Mix / Export callbacks
     onAuditionNote: (Int, OscillatorWaveform) -> Unit,
+    onAuditionChord: (List<Int>, OscillatorWaveform) -> Unit = { _, _ -> },
+    onStampChordAtStep: (List<Int>, Int, String) -> Unit = { _, _, _ -> },
+    onApplyChordProgression: (List<ChordEvent>, String) -> Unit = { _, _ -> },
     onUpdateWaveform: (TrackType, OscillatorWaveform) -> Unit,
     onUpdateCutoff: (TrackType, Float) -> Unit,
     onUpdateTrackVolume: (String, Float) -> Unit,
@@ -172,6 +183,8 @@ fun StudioWorkspaceScreen(
     onUpdateMixChorus: (Float) -> Unit,
     onUpdateMixDistortion: (Float) -> Unit,
     onUpdateMixStereoWidth: (Float) -> Unit = {},
+    onUpdateMixDelay: (Float, Float, String) -> Unit = { _, _, _ -> },
+    onUpdateMasterEq: (Float, Float, Float) -> Unit = { _, _, _ -> },
     onUpdateMasteringLufs: (Float) -> Unit,
     onExportMidi: () -> Unit,
     onExportWav: (Int) -> Unit = {},
@@ -217,6 +230,8 @@ fun StudioWorkspaceScreen(
     var selectedPresetCategory by remember { mutableStateOf("Tous") }
     var showSavePresetDialog by remember { mutableStateOf(false) }
     var presetNameDraft by remember { mutableStateOf("") }
+    var showMixConsoleMode by remember { mutableStateOf(true) }
+    val appLang = LocalAppLanguage.current
 
     LazyColumn(
         modifier = modifier.fillMaxSize(),
@@ -833,54 +848,16 @@ fun StudioWorkspaceScreen(
                                     )
                                 }
                             }
-                            Row(
-                                modifier = Modifier.fillMaxWidth(),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.SpaceBetween,
-                            ) {
-                                Text(
-                                    "Clavier (${project.rootKey.displayName} ${project.scale.displayName} • Oct $keyboardOctave)",
-                                    style = MaterialTheme.typography.titleSmall,
-                                    modifier = Modifier.weight(1f),
-                                )
-                                Row(verticalAlignment = Alignment.CenterVertically) {
-                                    IconButton(onClick = { keyboardOctave = (keyboardOctave - 1).coerceAtLeast(2) }) {
-                                        Icon(Icons.Rounded.Remove, contentDescription = "Octave inférieure")
-                                    }
-                                    Text("C$keyboardOctave", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.primary)
-                                    IconButton(onClick = { keyboardOctave = (keyboardOctave + 1).coerceAtMost(5) }) {
-                                        Icon(Icons.Rounded.Add, contentDescription = "Octave supérieure")
-                                    }
-                                }
-                            }
-                            Row(
-                                modifier = Modifier.fillMaxWidth(),
-                                horizontalArrangement = Arrangement.spacedBy(6.dp),
-                            ) {
-                                pianoNotes.forEach { midi ->
-                                    Surface(
-                                        modifier = Modifier
-                                            .weight(1f)
-                                            .height(92.dp)
-                                            .clickable { onAuditionNote(midi, track.preset.waveform) },
-                                        shape = RoundedCornerShape(12.dp),
-                                        color = MaterialTheme.colorScheme.surfaceContainerLowest,
-                                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
-                                    ) {
-                                        Box(
-                                            contentAlignment = Alignment.BottomCenter,
-                                            modifier = Modifier.padding(bottom = 10.dp),
-                                        ) {
-                                            Text(
-                                                text = MusicTheory.midiToName(midi),
-                                                style = MaterialTheme.typography.labelSmall,
-                                                color = MaterialTheme.colorScheme.primary,
-                                                fontWeight = FontWeight.SemiBold,
-                                            )
-                                        }
-                                    }
-                                }
-                            }
+                            LiveKeyboardAndChordsSection(
+                                rootKey = project.rootKey,
+                                scale = project.scale,
+                                waveform = track.preset.waveform,
+                                currentStep = currentStep,
+                                onAuditionNote = onAuditionNote,
+                                onAuditionChord = onAuditionChord,
+                                onStampChordAtStep = onStampChordAtStep,
+                                onApplyChordProgression = onApplyChordProgression,
+                            )
                         }
                     }
                 }
@@ -984,12 +961,49 @@ fun StudioWorkspaceScreen(
             }
 
             WorkspaceTab.MIX_EXPORT -> {
-                items(project.tracks, key = { it.id }) { trk ->
-                    Surface(
-                        shape = RoundedCornerShape(14.dp),
-                        color = MaterialTheme.colorScheme.surfaceContainer,
-                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+                item {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalAlignment = Alignment.CenterVertically,
                     ) {
+                        FilterChip(
+                            selected = showMixConsoleMode,
+                            onClick = { showMixConsoleMode = true },
+                            label = { Text(StudioStrings.viewConsole(appLang)) },
+                            modifier = Modifier.testTag("mix_view_console"),
+                        )
+                        FilterChip(
+                            selected = !showMixConsoleMode,
+                            onClick = { showMixConsoleMode = false },
+                            label = { Text(StudioStrings.viewDetailed(appLang)) },
+                            modifier = Modifier.testTag("mix_view_detailed"),
+                        )
+                    }
+                }
+
+                if (showMixConsoleMode) {
+                    item {
+                        MixConsoleSection(
+                            tracks = project.tracks,
+                            trackPeakLevels = trackPeakLevels,
+                            masterGain = project.masterGain,
+                            masterPeak = peakLevel,
+                            isClipping = isClipping,
+                            onVolumeChange = onUpdateTrackVolume,
+                            onToggleMute = onToggleTrackMute,
+                            onToggleSolo = onToggleTrackSolo,
+                            onToggleLock = onToggleTrackLock,
+                            onMasterGainChange = onSetMasterGain,
+                        )
+                    }
+                } else {
+                    items(project.tracks, key = { it.id }) { trk ->
+                        Surface(
+                            shape = RoundedCornerShape(14.dp),
+                            color = MaterialTheme.colorScheme.surfaceContainer,
+                            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+                        ) {
                         Column(modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp)) {
                             Row(
                                 modifier = Modifier.fillMaxWidth(),
@@ -1091,6 +1105,24 @@ fun StudioWorkspaceScreen(
                             }
                         }
                     }
+                }
+                }
+
+                // Master 3-Band Visual EQ
+                item {
+                    MasterEqVisualCard(
+                        mix = project.mix,
+                        onUpdateMasterEq = onUpdateMasterEq,
+                    )
+                }
+
+                // BPM-Synced Stereo Ping-Pong Delay
+                item {
+                    BpmStereoDelayCard(
+                        bpm = project.bpm,
+                        mix = project.mix,
+                        onUpdateDelay = onUpdateMixDelay,
+                    )
                 }
 
                 // Master & Export
