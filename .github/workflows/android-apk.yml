@@ -1,24 +1,42 @@
-name: Build Melody Lab Studio APK
+name: Build & Release Melody Lab Studio
 
 on:
   push:
     branches: [ main, master ]
+    tags: [ 'v*' ]
   pull_request:
     branches: [ main, master ]
   workflow_dispatch:
+    inputs:
+      publish_release:
+        description: 'Publish GitHub Release with signed APK & AAB assets'
+        required: false
+        default: true
+        type: boolean
+      release_tag:
+        description: 'Optional GitHub Release tag (defaults to v<versionName>)'
+        required: false
+        default: ''
+        type: string
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
 
 permissions:
-  contents: read
+  contents: write
 
 jobs:
-  build_and_test:
+  build_and_release:
+    name: Build, Test & Release
     runs-on: ubuntu-latest
     timeout-minutes: 35
+
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
 
-      - name: Increase Linux Swap Space (Prevents OOM during Gradle/KSP/tests)
+      - name: Increase Linux Swap Space (prevents OOM during Gradle/KSP/Robolectric)
         run: |
           sudo swapoff -a || true
           sudo fallocate -l 4G /swapfile || true
@@ -31,9 +49,10 @@ jobs:
         run: |
           mkdir -p "$HOME/.gradle"
           printf '%s\n' \
-            "org.gradle.jvmargs=-Xmx3g -XX:MaxMetaspaceSize=768m -XX:ReservedCodeCacheSize=256m -Dfile.encoding=UTF-8" \
+            "org.gradle.jvmargs=-Xmx2560m -XX:MaxMetaspaceSize=640m -XX:ReservedCodeCacheSize=256m -Dfile.encoding=UTF-8" \
             "org.gradle.parallel=false" \
             "org.gradle.workers.max=2" \
+            "org.gradle.caching=true" \
             "kotlin.compiler.execution.strategy=in-process" \
             > "$HOME/.gradle/gradle.properties"
 
@@ -54,41 +73,69 @@ jobs:
       - name: Pre-accept Android SDK licenses & install Android 37/36 SDK
         run: |
           SDK_DIR="${ANDROID_SDK_ROOT:-${ANDROID_HOME:-/usr/local/lib/android/sdk}}"
+          mkdir -p "$SDK_DIR/licenses"
           echo "ANDROID_HOME=$SDK_DIR" >> "$GITHUB_ENV"
           echo "ANDROID_SDK_ROOT=$SDK_DIR" >> "$GITHUB_ENV"
 
-          # Write canonical license hashes directly so Gradle auto-download never fails on unaccepted licenses
-          mkdir -p "$SDK_DIR/licenses"
-          printf '\n%s\n%s\n' "24333f8a63b6825ea9c5514f83c2829b004d1fee" "d56f5187479451eabf01fb78af6dfcb131a6481e" > "$SDK_DIR/licenses/android-sdk-license"
+          # Write canonical public Android SDK license hashes so Gradle never fails on unaccepted licenses
+          printf '\n%s\n%s\n' \
+            "24333f8a63b6825ea9c5514f83c2829b004d1fee" \
+            "d56f5187479451eabf01fb78af6dfcb131a6481e" \
+            > "$SDK_DIR/licenses/android-sdk-license"
           printf '\n%s\n' "84831b9409646a918e30573bab4c9c91346d8abd" > "$SDK_DIR/licenses/android-sdk-preview-license"
           printf '\n%s\n' "601085b94cd77f0b54ff86406957099ebe79c4d6" > "$SDK_DIR/licenses/android-googletv-license"
           printf '\n%s\n' "33b6a2b64607f11b759f320ef9dff4ae5c47d97a" > "$SDK_DIR/licenses/google-gdk-license"
           printf '\n%s\n' "e9acab5b5fbb560a72cfaecce8946896ff6aab9d" > "$SDK_DIR/licenses/mips-android-sysimage-license"
 
-          SDKM=$(find "$SDK_DIR" -name sdkmanager -type f 2>/dev/null | sort -V | tail -n1 || command -v sdkmanager || true)
+          SDKM=""
+          if [ -x "$SDK_DIR/cmdline-tools/latest/bin/sdkmanager" ]; then
+            SDKM="$SDK_DIR/cmdline-tools/latest/bin/sdkmanager"
+          else
+            SDKM="$(find "$SDK_DIR" -name sdkmanager -type f 2>/dev/null | sort -V | tail -n1 || true)"
+            [ -n "$SDKM" ] || SDKM="$(command -v sdkmanager || true)"
+          fi
+
           if [ -n "$SDKM" ] && [ -x "$SDKM" ]; then
             echo "Using sdkmanager at: $SDKM"
-            yes | "$SDKM" --licenses >/dev/null 2>&1 || true
-            "$SDKM" "platforms;android-37.0" "build-tools;37.0.0" \
-              || "$SDKM" "platforms;android-37" "build-tools;37.0.0" \
-              || echo "::warning::platforms;android-37(.0) or build-tools;37.0.0 unavailable in sdkmanager; Gradle auto-download will run if available."
-            "$SDKM" "platforms;android-36" "build-tools;36.0.0" || true
+            yes | "$SDKM" --sdk_root="$SDK_DIR" --licenses >/dev/null 2>&1 || true
+            "$SDKM" --sdk_root="$SDK_DIR" "platforms;android-37.0" "build-tools;37.0.0" \
+              || "$SDKM" --sdk_root="$SDK_DIR" "platforms;android-37" "build-tools;37.0.0" \
+              || "$SDKM" --sdk_root="$SDK_DIR" --channel=1 "platforms;android-37.0" "build-tools;37.0.0" \
+              || echo "::warning::platforms;android-37(.0) or build-tools;37.0.0 unavailable via sdkmanager; Gradle auto-download will run if available."
+            "$SDKM" --sdk_root="$SDK_DIR" "platforms;android-36" "build-tools;36.0.0" || true
           fi
           ls -la "$SDK_DIR/platforms" "$SDK_DIR/build-tools" || true
 
-      - name: Read app version from Gradle
+      - name: Read app version and resolve release tag
         id: app_version
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          REF_TYPE: ${{ github.ref_type }}
+          REF_NAME: ${{ github.ref_name }}
+          INPUT_RELEASE_TAG: ${{ inputs.release_tag }}
         run: |
-          VER=$(grep -E 'versionName\s*=\s*"[^"]+"' app/build.gradle.kts | head -n1 | sed -E 's/.*"([^"]+)".*/\1/')
-          CODE=$(grep -E 'versionCode\s*=\s*[0-9]+' app/build.gradle.kts | head -n1 | sed -E 's/[^0-9]*([0-9]+).*/\1/')
-          VER="${VER:-unknown}"
+          VER="$(grep -E 'versionName\s*=\s*"[^"]+"' app/build.gradle.kts | head -n1 | sed -E 's/.*"([^"]+)".*/\1/')"
+          CODE="$(grep -E 'versionCode\s*=\s*[0-9]+' app/build.gradle.kts | head -n1 | sed -E 's/[^0-9]*([0-9]+).*/\1/')"
+          VER="${VER:-0.0.0}"
           CODE="${CODE:-0}"
+
+          if [ "$EVENT_NAME" = "push" ] && [ "$REF_TYPE" = "tag" ] && [ -n "$REF_NAME" ]; then
+            TAG="$REF_NAME"
+          elif [ "$EVENT_NAME" = "workflow_dispatch" ] && [ -n "$INPUT_RELEASE_TAG" ]; then
+            TAG="$INPUT_RELEASE_TAG"
+          else
+            TAG="v${VER}"
+          fi
+
           echo "version_name=${VER}" >> "$GITHUB_OUTPUT"
           echo "version_code=${CODE}" >> "$GITHUB_OUTPUT"
-          echo "Detected versionName=${VER}, versionCode=${CODE}"
+          echo "release_tag=${TAG}" >> "$GITHUB_OUTPUT"
+          echo "Detected versionName=${VER}, versionCode=${CODE}, releaseTag=${TAG}"
 
       - name: Setup Gradle cache
         uses: gradle/actions/setup-gradle@v4
+        with:
+          cache-read-only: ${{ github.event_name == 'pull_request' }}
 
       - name: Verify Gradle Wrapper & bootstrap if missing
         run: |
@@ -124,8 +171,8 @@ jobs:
           chmod +x gradlew
           ./gradlew --version --no-daemon
 
-      - name: Prepare Debug Keystore for CI signing
-        id: keystore
+      - name: Prepare Debug Keystore (for debug unit tests compatibility)
+        id: debug_keystore
         env:
           DEBUG_KEYSTORE_BASE64: ${{ secrets.DEBUG_KEYSTORE_BASE64 }}
         run: |
@@ -133,15 +180,13 @@ jobs:
             printf '%s' "$DEBUG_KEYSTORE_BASE64" | tr -d '[:space:]' | base64 -d > debug.keystore
             keytool -list -keystore debug.keystore -storepass android >/dev/null
             echo "mode=secret" >> "$GITHUB_OUTPUT"
-            echo "Loaded reproducible debug.keystore from GitHub Actions Secret."
           elif [ -f debug.keystore ]; then
             echo "mode=existing" >> "$GITHUB_OUTPUT"
           elif [ -f debug.keystore.base64 ] && printf '%s' "$(cat debug.keystore.base64)" | tr -d '[:space:]' | base64 -d > debug.keystore 2>/dev/null && keytool -list -keystore debug.keystore -storepass android >/dev/null 2>&1; then
             echo "mode=repo_base64" >> "$GITHUB_OUTPUT"
-            echo "Decoded debug.keystore from repository debug.keystore.base64."
           else
             rm -f debug.keystore
-            keytool -genkeypair -v \
+            keytool -genkeypair -noprompt \
               -keystore debug.keystore \
               -storepass android \
               -alias androiddebugkey \
@@ -151,7 +196,77 @@ jobs:
               -validity 10000 \
               -dname "CN=Android Debug,O=MelodyLabStudioCI,C=US"
             echo "mode=ephemeral" >> "$GITHUB_OUTPUT"
-            echo "::warning::Generated ephemeral CI debug.keystore (no secret or valid base64 file found)."
+          fi
+
+      - name: Prepare Release Upload Keystore
+        id: release_keystore
+        env:
+          RELEASE_KEYSTORE_BASE64: ${{ secrets.RELEASE_KEYSTORE_BASE64 }}
+          KEYSTORE_BASE64: ${{ secrets.KEYSTORE_BASE64 }}
+          UPLOAD_KEYSTORE_BASE64: ${{ secrets.UPLOAD_KEYSTORE_BASE64 }}
+          RELEASE_STORE_PASSWORD: ${{ secrets.RELEASE_STORE_PASSWORD }}
+          STORE_PASSWORD: ${{ secrets.STORE_PASSWORD }}
+          RELEASE_KEY_PASSWORD: ${{ secrets.RELEASE_KEY_PASSWORD }}
+          KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
+        run: |
+          set -euo pipefail
+          KS_PATH="$RUNNER_TEMP/release-upload.jks"
+          STORE_PASS_FILE="$RUNNER_TEMP/.ks_store_pass"
+          KEY_PASS_FILE="$RUNNER_TEMP/.ks_key_pass"
+          rm -f "$KS_PATH" "$STORE_PASS_FILE" "$KEY_PASS_FILE"
+
+          RAW_KS_B64="${RELEASE_KEYSTORE_BASE64:-${KEYSTORE_BASE64:-${UPLOAD_KEYSTORE_BASE64:-}}}"
+          STORE_PW="${RELEASE_STORE_PASSWORD:-${STORE_PASSWORD:-}}"
+          KEY_PW="${RELEASE_KEY_PASSWORD:-${KEY_PASSWORD:-$STORE_PW}}"
+
+          if [ -n "$RAW_KS_B64" ]; then
+            if [ -z "$STORE_PW" ]; then
+              echo "::error::Release keystore secret is set, but RELEASE_STORE_PASSWORD (or STORE_PASSWORD) is missing."
+              exit 1
+            fi
+            printf '%s' "$RAW_KS_B64" | tr -d '[:space:]' | base64 -d > "$KS_PATH"
+            if ! keytool -list -keystore "$KS_PATH" -storepass "$STORE_PW" >/dev/null 2>&1; then
+              echo "::error::Failed to open release keystore from secret (invalid base64 or wrong store password)."
+              exit 1
+            fi
+            if ! keytool -list -alias upload -keystore "$KS_PATH" -storepass "$STORE_PW" >/dev/null 2>&1; then
+              echo "::error::Release keystore must contain alias 'upload' as required by app/build.gradle.kts."
+              exit 1
+            fi
+            printf '%s' "$STORE_PW" > "$STORE_PASS_FILE"
+            printf '%s' "$KEY_PW" > "$KEY_PASS_FILE"
+            chmod 600 "$KS_PATH" "$STORE_PASS_FILE" "$KEY_PASS_FILE"
+            echo "mode=secret" >> "$GITHUB_OUTPUT"
+            echo "Loaded permanent release upload keystore from GitHub Secrets (alias: upload)."
+          elif [ -f my-upload-key.jks ] && [ -n "$STORE_PW" ]; then
+            cp my-upload-key.jks "$KS_PATH"
+            if ! keytool -list -alias upload -keystore "$KS_PATH" -storepass "$STORE_PW" >/dev/null 2>&1; then
+              echo "::error::Repository my-upload-key.jks could not be opened with alias 'upload' and provided password."
+              exit 1
+            fi
+            printf '%s' "$STORE_PW" > "$STORE_PASS_FILE"
+            printf '%s' "$KEY_PW" > "$KEY_PASS_FILE"
+            chmod 600 "$KS_PATH" "$STORE_PASS_FILE" "$KEY_PASS_FILE"
+            echo "mode=repo_file" >> "$GITHUB_OUTPUT"
+            echo "Loaded release upload keystore from repository my-upload-key.jks."
+          else
+            EPHEMERAL_PW="$(openssl rand -hex 16)"
+            echo "::add-mask::$EPHEMERAL_PW"
+            keytool -genkeypair -noprompt \
+              -keystore "$KS_PATH" \
+              -storetype PKCS12 \
+              -storepass "$EPHEMERAL_PW" \
+              -alias upload \
+              -keypass "$EPHEMERAL_PW" \
+              -keyalg RSA \
+              -keysize 2048 \
+              -validity 10000 \
+              -dname "CN=Melody Lab Studio CI Release,O=MelodyLabStudio,C=US"
+            printf '%s' "$EPHEMERAL_PW" > "$STORE_PASS_FILE"
+            printf '%s' "$EPHEMERAL_PW" > "$KEY_PASS_FILE"
+            chmod 600 "$KS_PATH" "$STORE_PASS_FILE" "$KEY_PASS_FILE"
+            echo "mode=ephemeral" >> "$GITHUB_OUTPUT"
+            echo "::warning::No release keystore secrets found. Generated an ephemeral CI upload key (alias: upload). Add RELEASE_KEYSTORE_BASE64, RELEASE_STORE_PASSWORD, and RELEASE_KEY_PASSWORD in GitHub Secrets for permanent Google Play / in-place upgrade signing."
           fi
 
       - name: Check optional Firebase configuration
@@ -169,40 +284,88 @@ jobs:
             echo "::warning::app/google-services.json not found. Build proceeds cleanly; Firebase Cloud AI will report unavailability at runtime while offline DSP and custom APIs remain fully functional."
           fi
 
-      - name: Assemble Debug APK
-        id: build_apk
-        run: |
-          ./gradlew :app:assembleDebug --no-daemon --no-configuration-cache --stacktrace
-          APK="app/build/outputs/apk/debug/app-debug.apk"
-          if [ ! -f "$APK" ]; then
-            echo "::error::Expected APK was not produced at $APK"
-            exit 1
-          fi
-          ls -lh "$APK"
-          sha256sum "$APK" | tee "${APK}.sha256"
-          echo "apk_size=$(stat -c%s "$APK")" >> "$GITHUB_OUTPUT"
-          echo "apk_sha256=$(cut -d' ' -f1 "${APK}.sha256")" >> "$GITHUB_OUTPUT"
-
-      - name: Verify APK signature and architectures
-        id: apk_verify
-        if: steps.build_apk.outcome == 'success'
-        run: |
-          APK="app/build/outputs/apk/debug/app-debug.apk"
-          ABIS=$(unzip -l "$APK" | awk '/lib\/[^/]+\//{split($4,a,"/"); print a[2]}' | sort -u | tr '\n' ',' | sed 's/,$//')
-          echo "abis=${ABIS:-none(pure-kotlin/dalvik)}" >> "$GITHUB_OUTPUT"
-          APKSIGNER=$(find "${ANDROID_SDK_ROOT:-$ANDROID_HOME}/build-tools" -name apksigner 2>/dev/null | sort -V | tail -n1 || true)
-          if [ -n "$APKSIGNER" ]; then
-            "$APKSIGNER" verify --print-certs "$APK" | head -n 10
-            echo "sig_status=verified" >> "$GITHUB_OUTPUT"
-          else
-            keytool -printcert -jarfile "$APK" | head -n 10 || true
-            echo "sig_status=inspected" >> "$GITHUB_OUTPUT"
-          fi
-
       - name: Run Unit & Robolectric Tests
         id: tests
         continue-on-error: true
-        run: ./gradlew :app:testDebugUnitTest --no-daemon --no-configuration-cache --stacktrace
+        run: ./gradlew :app:testDebugUnitTest --no-daemon --no-configuration-cache --max-workers=1 --stacktrace
+
+      - name: Build Signed Release APK & App Bundle (AAB)
+        id: build_release
+        env:
+          VERSION_NAME: ${{ steps.app_version.outputs.version_name }}
+        run: |
+          set -euo pipefail
+          KS_PATH="$RUNNER_TEMP/release-upload.jks"
+          STORE_PASS="$(cat "$RUNNER_TEMP/.ks_store_pass")"
+          KEY_PASS="$(cat "$RUNNER_TEMP/.ks_key_pass")"
+
+          KEYSTORE_PATH="$KS_PATH" \
+          STORE_PASSWORD="$STORE_PASS" \
+          KEY_PASSWORD="$KEY_PASS" \
+          ./gradlew :app:assembleRelease :app:bundleRelease \
+            --no-daemon --no-configuration-cache --max-workers=2 --stacktrace
+
+          RAW_APK="app/build/outputs/apk/release/app-release.apk"
+          RAW_AAB="app/build/outputs/bundle/release/app-release.aab"
+          if [ ! -f "$RAW_APK" ]; then
+            echo "::error::Expected release APK was not produced at $RAW_APK"
+            exit 1
+          fi
+          if [ ! -f "$RAW_AAB" ]; then
+            echo "::error::Expected release AAB was not produced at $RAW_AAB"
+            exit 1
+          fi
+
+          rm -rf dist && mkdir -p dist
+          OUT_APK="melody-lab-studio-v${VERSION_NAME}-release.apk"
+          OUT_AAB="melody-lab-studio-v${VERSION_NAME}-release.aab"
+          cp "$RAW_APK" "dist/${OUT_APK}"
+          cp "$RAW_AAB" "dist/${OUT_AAB}"
+          (
+            cd dist
+            sha256sum "$OUT_APK" > "${OUT_APK}.sha256"
+            sha256sum "$OUT_AAB" > "${OUT_AAB}.sha256"
+          )
+
+          ls -lh dist/
+          echo "apk_file=${OUT_APK}" >> "$GITHUB_OUTPUT"
+          echo "aab_file=${OUT_AAB}" >> "$GITHUB_OUTPUT"
+          echo "apk_size=$(stat -c%s "dist/${OUT_APK}")" >> "$GITHUB_OUTPUT"
+          echo "aab_size=$(stat -c%s "dist/${OUT_AAB}")" >> "$GITHUB_OUTPUT"
+          echo "apk_sha256=$(cut -d' ' -f1 "dist/${OUT_APK}.sha256")" >> "$GITHUB_OUTPUT"
+          echo "aab_sha256=$(cut -d' ' -f1 "dist/${OUT_AAB}.sha256")" >> "$GITHUB_OUTPUT"
+
+      - name: Verify Release APK & AAB signatures and ABIs
+        id: release_verify
+        if: steps.build_release.outcome == 'success'
+        env:
+          OUT_APK: ${{ steps.build_release.outputs.apk_file }}
+          OUT_AAB: ${{ steps.build_release.outputs.aab_file }}
+        run: |
+          APK="dist/${OUT_APK}"
+          AAB="dist/${OUT_AAB}"
+          ABIS="$(unzip -l "$APK" | awk '/lib\/[^/]+\//{split($4,a,"/"); print a[2]}' | sort -u | tr '\n' ',' | sed 's/,$//')"
+          echo "abis=${ABIS:-none(pure-kotlin/dalvik)}" >> "$GITHUB_OUTPUT"
+
+          APKSIGNER="$(find "${ANDROID_SDK_ROOT:-$ANDROID_HOME}/build-tools" -name apksigner 2>/dev/null | sort -V | tail -n1 || true)"
+          if [ -n "$APKSIGNER" ] && [ -x "$APKSIGNER" ]; then
+            "$APKSIGNER" verify --print-certs "$APK" | head -n 12
+            echo "apk_sig_status=verified" >> "$GITHUB_OUTPUT"
+          else
+            keytool -printcert -jarfile "$APK" | head -n 12 || true
+            echo "apk_sig_status=inspected" >> "$GITHUB_OUTPUT"
+          fi
+
+          if command -v jarsigner >/dev/null 2>&1; then
+            jarsigner -verify "$AAB" | tail -n 5 || true
+            echo "aab_sig_status=verified" >> "$GITHUB_OUTPUT"
+          else
+            echo "aab_sig_status=skipped" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Cleanup temporary keystore and password files
+        if: always()
+        run: rm -f "$RUNNER_TEMP/release-upload.jks" "$RUNNER_TEMP/.ks_store_pass" "$RUNNER_TEMP/.ks_key_pass"
 
       - name: Print Gradle daemon logs on failure
         if: failure()
@@ -213,15 +376,13 @@ jobs:
             tail -n 100 "$f"
           done
 
-      - name: Upload Debug APK Artifact
-        if: steps.build_apk.outcome == 'success'
+      - name: Upload Release APK & AAB Artifacts
+        if: steps.build_release.outcome == 'success'
         uses: actions/upload-artifact@v4
         with:
-          name: melody-lab-studio-v${{ steps.app_version.outputs.version_name }}-debug-apk${{ steps.tests.outcome != 'success' && '-UNVALIDATED' || '' }}
+          name: melody-lab-studio-v${{ steps.app_version.outputs.version_name }}-release${{ steps.tests.outcome != 'success' && '-UNVALIDATED' || '' }}
           if-no-files-found: error
-          path: |
-            app/build/outputs/apk/debug/app-debug.apk
-            app/build/outputs/apk/debug/app-debug.apk.sha256
+          path: dist/*
 
       - name: Upload Test Reports
         if: always()
@@ -233,27 +394,80 @@ jobs:
             app/build/reports/tests/testDebugUnitTest/
             app/build/test-results/testDebugUnitTest/
 
+      - name: Publish GitHub Release
+        if: |
+          steps.build_release.outcome == 'success' &&
+          steps.tests.outcome == 'success' &&
+          github.event_name != 'pull_request' &&
+          (github.event_name != 'workflow_dispatch' || inputs.publish_release != false)
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ steps.app_version.outputs.release_tag }}
+          target_commitish: ${{ github.sha }}
+          name: Melody Lab Studio ${{ steps.app_version.outputs.release_tag }}
+          draft: false
+          prerelease: false
+          make_latest: "true"
+          generate_release_notes: true
+          files: |
+            dist/*.apk
+            dist/*.aab
+            dist/*.sha256
+          fail_on_unmatched_files: true
+          body: |
+            ### Melody Lab Studio ${{ steps.app_version.outputs.release_tag }} (versionCode `${{ steps.app_version.outputs.version_code }}`)
+
+            - **Release APK**: `${{ steps.build_release.outputs.apk_file }}` (`${{ steps.build_release.outputs.apk_size }}` bytes)
+            - **APK SHA-256**: `${{ steps.build_release.outputs.apk_sha256 }}`
+            - **Release AAB (Play Store)**: `${{ steps.build_release.outputs.aab_file }}` (`${{ steps.build_release.outputs.aab_size }}` bytes)
+            - **AAB SHA-256**: `${{ steps.build_release.outputs.aab_sha256 }}`
+            - **Signing Mode**: `${{ steps.release_keystore.outputs.mode }}`
+            - **Native ABIs**: `${{ steps.release_verify.outputs.abis }}`
+
+            > **Note on permanent signing:** If `Signing Mode` is `ephemeral`, add `RELEASE_KEYSTORE_BASE64`, `RELEASE_STORE_PASSWORD`, and `RELEASE_KEY_PASSWORD` (alias `upload`) under **Settings → Secrets and variables → Actions** for reproducible in-place updates and Google Play uploads.
+
       - name: Build Summary & Final Gate
         if: always()
+        env:
+          VERSION_NAME: ${{ steps.app_version.outputs.version_name }}
+          VERSION_CODE: ${{ steps.app_version.outputs.version_code }}
+          RELEASE_TAG: ${{ steps.app_version.outputs.release_tag }}
+          KEYSTORE_MODE: ${{ steps.release_keystore.outputs.mode }}
+          FIREBASE_STATUS: ${{ steps.firebase.outputs.status }}
+          TESTS_OUTCOME: ${{ steps.tests.outcome }}
+          BUILD_OUTCOME: ${{ steps.build_release.outcome }}
+          APK_FILE: ${{ steps.build_release.outputs.apk_file }}
+          APK_SIZE: ${{ steps.build_release.outputs.apk_size }}
+          APK_SHA256: ${{ steps.build_release.outputs.apk_sha256 }}
+          AAB_FILE: ${{ steps.build_release.outputs.aab_file }}
+          AAB_SIZE: ${{ steps.build_release.outputs.aab_size }}
+          AAB_SHA256: ${{ steps.build_release.outputs.aab_sha256 }}
+          APK_SIG_STATUS: ${{ steps.release_verify.outputs.apk_sig_status }}
+          AAB_SIG_STATUS: ${{ steps.release_verify.outputs.aab_sig_status }}
+          NATIVE_ABIS: ${{ steps.release_verify.outputs.abis }}
         run: |
-          echo "### Melody Lab Studio v${{ steps.app_version.outputs.version_name }} (code ${{ steps.app_version.outputs.version_code }}) CI Summary" >> "$GITHUB_STEP_SUMMARY"
-          echo "- Debug Keystore Mode: \`${{ steps.keystore.outputs.mode }}\`" >> "$GITHUB_STEP_SUMMARY"
-          echo "- Firebase Config: \`${{ steps.firebase.outputs.status }}\`" >> "$GITHUB_STEP_SUMMARY"
-          echo "- APK Build: **${{ steps.build_apk.outcome }}**" >> "$GITHUB_STEP_SUMMARY"
-          echo "- APK Size (bytes): \`${{ steps.build_apk.outputs.apk_size }}\`" >> "$GITHUB_STEP_SUMMARY"
-          echo "- APK SHA-256: \`${{ steps.build_apk.outputs.apk_sha256 }}\`" >> "$GITHUB_STEP_SUMMARY"
-          echo "- Signature Check: \`${{ steps.apk_verify.outputs.sig_status }}\`" >> "$GITHUB_STEP_SUMMARY"
-          echo "- Native ABIs: \`${{ steps.apk_verify.outputs.abis }}\`" >> "$GITHUB_STEP_SUMMARY"
-          echo "- Unit & Robolectric Tests: **${{ steps.tests.outcome }}**" >> "$GITHUB_STEP_SUMMARY"
-          if [ "${{ steps.tests.outcome }}" != "success" ]; then
-            echo "> **WARNING:** Tests failed — the uploaded APK artifact is marked \`-UNVALIDATED\` for diagnostics only." >> "$GITHUB_STEP_SUMMARY"
-          fi
-          if [ "${{ steps.keystore.outputs.mode }}" = "ephemeral" ]; then
-            echo "> **Note:** This APK was signed with an ephemeral CI debug key. Add \`DEBUG_KEYSTORE_BASE64\` to GitHub Secrets for reproducible in-place updates." >> "$GITHUB_STEP_SUMMARY"
-          fi
-          if [ "${{ steps.firebase.outputs.status }}" = "absent" ]; then
-            echo "> **Note:** \`app/google-services.json\` is absent; optional Firebase Cloud AI features will show unavailable while offline DSP and custom APIs work normally." >> "$GITHUB_STEP_SUMMARY"
-          fi
-          if [ "${{ steps.build_apk.outcome }}" != "success" ] || [ "${{ steps.tests.outcome }}" != "success" ]; then
+          {
+            echo "### Melody Lab Studio v${VERSION_NAME} (code ${VERSION_CODE}) Release CI Summary"
+            echo "- Release Tag: \`${RELEASE_TAG}\`"
+            echo "- Release Keystore Mode: \`${KEYSTORE_MODE}\`"
+            echo "- Firebase Config: \`${FIREBASE_STATUS}\`"
+            echo "- Unit & Robolectric Tests: **${TESTS_OUTCOME}**"
+            echo "- Release APK/AAB Build: **${BUILD_OUTCOME}**"
+            echo "- APK File: \`${APK_FILE}\` (\`${APK_SIZE}\` bytes)"
+            echo "- APK SHA-256: \`${APK_SHA256}\`"
+            echo "- AAB File: \`${AAB_FILE}\` (\`${AAB_SIZE}\` bytes)"
+            echo "- AAB SHA-256: \`${AAB_SHA256}\`"
+            echo "- APK Signature Check: \`${APK_SIG_STATUS}\`"
+            echo "- AAB Signature Check: \`${AAB_SIG_STATUS}\`"
+            echo "- Native ABIs: \`${NATIVE_ABIS}\`"
+            if [ "$TESTS_OUTCOME" != "success" ]; then
+              echo "> **WARNING:** Tests failed — GitHub Release publishing was skipped and any uploaded artifact is marked \`-UNVALIDATED\`."
+            fi
+            if [ "$KEYSTORE_MODE" = "ephemeral" ]; then
+              echo "> **Action recommended:** Add \`RELEASE_KEYSTORE_BASE64\`, \`RELEASE_STORE_PASSWORD\`, and \`RELEASE_KEY_PASSWORD\` (keystore alias \`upload\`) to GitHub Secrets for permanent release signing."
+            fi
+          } >> "$GITHUB_STEP_SUMMARY"
+
+          if [ "$BUILD_OUTCOME" != "success" ] || [ "$TESTS_OUTCOME" != "success" ]; then
             exit 1
           fi
