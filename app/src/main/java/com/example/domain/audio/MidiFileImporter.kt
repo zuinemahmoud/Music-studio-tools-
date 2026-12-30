@@ -17,15 +17,19 @@ data class ImportedMidiResult(
  */
 object MidiFileImporter {
 
+    private const val MAX_MIDI_BYTES = 2 * 1024 * 1024
+    private const val MAX_IMPORTED_NOTES = 512
+
     fun parseMidiBytes(bytes: ByteArray, targetStepCount: Int = 16): Result<ImportedMidiResult> = runCatching {
         require(bytes.size >= 14) { "Invalid MIDI file (too short)." }
+        require(bytes.size <= MAX_MIDI_BYTES) { "MIDI file too large (max 2 MB)." }
         val magic = String(bytes, 0, 4, Charsets.US_ASCII)
         require(magic == "MThd") { "Unrecognized MIDI header ($magic)." }
 
         val headerLen = readIntBE(bytes, 4)
         require(headerLen >= 6 && bytes.size >= 8 + headerLen) { "Corrupt MIDI header chunk." }
         val format = readShortBE(bytes, 8)
-        val numTracks = readShortBE(bytes, 10).coerceAtLeast(1)
+        val numTracks = readShortBE(bytes, 10).coerceIn(1, 128)
         val division = readShortBE(bytes, 12)
         require((division and 0x8000) == 0 && division > 0) { "SMPTE MIDI timing is not supported." }
         val ticksPerQuarter = division
@@ -70,6 +74,9 @@ object MidiFileImporter {
                             val (metaLenLong, dataPos) = readVlq(bytes, pos, end)
                             val metaLen = metaLenLong.coerceIn(0L, (end - dataPos).toLong()).toInt()
                             pos = dataPos
+                            if (metaType == 0x2F) {
+                                break
+                            }
                             if (metaType == 0x51 && metaLen == 3 && pos + 3 <= end) {
                                 val usPerQuarter = ((bytes[pos].toInt() and 0xFF) shl 16) or
                                     ((bytes[pos + 1].toInt() and 0xFF) shl 8) or
@@ -149,6 +156,7 @@ object MidiFileImporter {
             .values
             .map { grp -> grp.maxWith(compareBy({ it.velocity }, { it.durationSteps })) }
             .sortedWith(compareBy({ it.startStep }, { it.midiNote }))
+            .take(MAX_IMPORTED_NOTES)
 
         ImportedMidiResult(
             notes = quantized,

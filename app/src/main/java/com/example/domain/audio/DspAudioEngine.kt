@@ -1070,12 +1070,12 @@ class DspAudioEngine {
         val delayMix = (project.mix.delayMix + xyThrow * 0.75f).coerceIn(0f, 0.78f)
         val delayFb = (project.mix.delayFeedback + xyThrow * 0.25f).coerceIn(0f, 0.82f)
         val compEnabled = project.mix.compEnabled
-        val compThreshLin = 10.0.pow(project.mix.compThresholdDb.coerceIn(-36f, 0f) / 20.0).toFloat()
-        val compRatio = project.mix.compRatio.coerceIn(1.2f, 12.0f)
-        val compMakeup = 10.0.pow(project.mix.compMakeupDb.coerceIn(0f, 14f) / 20.0).toFloat()
+        val compThreshLin = if (compEnabled) 10.0.pow(project.mix.compThresholdDb.coerceIn(-36f, 0f) / 20.0).toFloat() else 1.0f
+        val compRatio = if (compEnabled) project.mix.compRatio.coerceIn(1.2f, 12.0f) else 1.0f
+        val compMakeup = if (compEnabled) 10.0.pow(project.mix.compMakeupDb.coerceIn(0f, 14f) / 20.0).toFloat() else 1.0f
         val limiterCeiling = 10.0.pow(project.mix.limiterCeilingDb.coerceIn(-6.0f, -0.05f) / 20.0).toFloat()
-        val compAtk = exp(-1.0 / (SAMPLE_RATE * 0.008)).toFloat()
-        val compRel = exp(-1.0 / (SAMPLE_RATE * 0.14)).toFloat()
+        val compAtk = if (compEnabled) exp(-1.0 / (SAMPLE_RATE * 0.008)).toFloat() else 0f
+        val compRel = if (compEnabled) exp(-1.0 / (SAMPLE_RATE * 0.14)).toFloat() else 0f
         val delaySamples = ((delayDivisionToMs(project.bpm, project.mix.delayDivision) / 1000.0) * SAMPLE_RATE)
             .toInt()
             .coerceIn(64, stereoDelayL.size - 1)
@@ -1115,6 +1115,7 @@ class DspAudioEngine {
                 chorusDelayL[chorusWriteIdx] = dryL
                 chorusDelayR[chorusWriteIdx] = dryR
                 chorusPhase += (2.0 * PI * 0.85) / SAMPLE_RATE
+                if (chorusPhase > 2.0 * PI) chorusPhase -= 2.0 * PI
                 val modOffsetL = ((0.011 + 0.005 * sin(chorusPhase)) * SAMPLE_RATE).toInt().coerceIn(1, chorusDelayL.size - 1)
                 val modOffsetR = ((0.015 + 0.005 * cos(chorusPhase)) * SAMPLE_RATE).toInt().coerceIn(1, chorusDelayR.size - 1)
                 val readL = (chorusWriteIdx - modOffsetL + chorusDelayL.size) % chorusDelayL.size
@@ -1240,13 +1241,13 @@ class DspAudioEngine {
             // V2.5 Dedicated Master Bus Stereo-Linked Compressor
             var compGain = 1.0f
             if (compEnabled) {
-                val det = max(abs(wideL), abs(wideR))
+                val det = sanitizeDsp(max(abs(wideL), abs(wideR))).coerceIn(0f, 16f)
                 val c = if (det > compEnvState) compAtk else compRel
-                compEnvState = sanitizeDsp(det + (compEnvState - det) * c)
+                compEnvState = sanitizeDsp(det + (compEnvState - det) * c).coerceIn(0f, 16f)
                 if (compEnvState > compThreshLin && compEnvState > 1e-5f) {
-                    val overDb = 20.0 * log10((compEnvState / compThreshLin).toDouble())
+                    val overDb = (20.0 * log10((compEnvState / compThreshLin).toDouble())).coerceIn(0.0, 48.0)
                     val reducedDb = overDb * (1.0 - 1.0 / compRatio)
-                    compGain = 10.0.pow(-reducedDb / 20.0).toFloat()
+                    compGain = sanitizeDsp(10.0.pow(-reducedDb / 20.0).toFloat()).coerceIn(0.05f, 1f)
                     if (reducedDb > maxCompGrDb) maxCompGrDb = reducedDb.toFloat()
                 }
                 wideL *= compGain * compMakeup
@@ -1283,16 +1284,19 @@ class DspAudioEngine {
         return@synchronized out
     }
 
+    private val fftHannWindow = DoubleArray(128) { i -> 0.5 * (1.0 - cos(2.0 * PI * i / 127.0)) }
+    private val spectrumOutA = FloatArray(24)
+    private val spectrumOutB = FloatArray(24)
+    private var spectrumToggle = false
+
     private fun computeSpectrumBands(interleavedStereo: FloatArray, frameCount: Int) {
         val n = 128
-        if (frameCount < 16) return
+        if (frameCount < 16 || interleavedStereo.size < frameCount * 2) return
         val stride = (frameCount / n).coerceAtLeast(1)
         for (i in 0 until n) {
             val f = (i * stride).coerceAtMost(frameCount - 1)
-            val mono = (interleavedStereo[f * 2] + interleavedStereo[f * 2 + 1]) * 0.5
-            // Hann window prevents spectral leakage
-            val w = 0.5 * (1.0 - cos(2.0 * PI * i / (n - 1)))
-            fftRe[i] = mono * w
+            val mono = sanitizeDsp((interleavedStereo[f * 2] + interleavedStereo[f * 2 + 1]) * 0.5f).toDouble()
+            fftRe[i] = mono * fftHannWindow[i]
             fftIm[i] = 0.0
         }
         // In-place iterative Radix-2 Cooley-Tukey FFT
@@ -1334,18 +1338,23 @@ class DspAudioEngine {
             len = len shl 1
         }
         val bands = 24
-        val out = FloatArray(bands)
+        val out = if (spectrumToggle) spectrumOutA else spectrumOutB
+        spectrumToggle = !spectrumToggle
         for (b in 0 until bands) {
             val binStart = 1 + ((b * 62) / bands)
             val binEnd = (binStart + ((62 / bands).coerceAtLeast(1))).coerceAtMost(n / 2 - 1)
             var peakMag = 0.0
             for (bin in binStart..binEnd) {
-                val mag = kotlin.math.sqrt(fftRe[bin] * fftRe[bin] + fftIm[bin] * fftIm[bin])
+                val re = fftRe[bin]
+                val im = fftIm[bin]
+                val sq = re * re + im * im
+                val mag = if (sq.isFinite() && sq > 0.0) kotlin.math.sqrt(sq) else 0.0
                 if (mag > peakMag) peakMag = mag
             }
             val norm = (20.0 * log10((peakMag / 16.0).coerceAtLeast(1e-4)) + 48.0) / 48.0
-            val target = norm.toFloat().coerceIn(0f, 1f)
-            val smooth = if (target > smoothedSpectrum[b]) target else smoothedSpectrum[b] * 0.72f + target * 0.28f
+            val target = if (norm.isFinite()) norm.toFloat().coerceIn(0f, 1f) else 0f
+            val prev = sanitizeDsp(smoothedSpectrum[b]).coerceIn(0f, 1f)
+            val smooth = if (target > prev) target else prev * 0.72f + target * 0.28f
             smoothedSpectrum[b] = smooth
             out[b] = smooth
         }

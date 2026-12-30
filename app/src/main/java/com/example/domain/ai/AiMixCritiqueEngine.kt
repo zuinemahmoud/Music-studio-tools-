@@ -60,6 +60,7 @@ enum class CritiqueFixId {
     DEDUPLICATE_NOTES,
     SEPARATE_SUB_AND_BASS,
     FIX_EXTREME_BPM,
+    ENABLE_MASTER_GLUE,
 }
 
 data class CritiqueIssue(
@@ -285,6 +286,19 @@ object AiMixCritiqueEngine {
             )
         }
 
+        // 14. Master bus glue compressor recommendation for hot/loud targets
+        if (!project.mix.compEnabled && (project.masterGain > 0.96f || target.targetLufs >= -10.5f)) {
+            penalty += 7
+            issues += CritiqueIssue(
+                fixId = CritiqueFixId.ENABLE_MASTER_GLUE,
+                severity = CritiqueSeverity.INFO,
+                titleFr = "Compression bus master recommandée (${target.labelFr})",
+                titleEn = "Master bus glue recommended (${target.labelEn})",
+                detailFr = "Activer le compresseur & limiteur brickwall pour stabiliser les crêtes.",
+                detailEn = "Enable master compressor & brickwall limiter to glue peaks cleanly.",
+            )
+        }
+
         val score = (100 - penalty).coerceIn(10, 100)
         return CritiqueReport(
             healthScore = score,
@@ -418,6 +432,23 @@ object AiMixCritiqueEngine {
             CritiqueFixId.FIX_EXTREME_BPM -> project.copy(
                 bpm = project.bpm.coerceIn(target.bpmRange.first.coerceAtLeast(60), target.bpmRange.last.coerceAtMost(200)),
             )
+            CritiqueFixId.ENABLE_MASTER_GLUE -> {
+                val (thr, ratio, makeup, ceil) = when (target) {
+                    GenreCritiqueProfile.DRUM_AND_BASS -> listOf(-12.0f, 4.0f, 2.5f, -0.3f)
+                    GenreCritiqueProfile.HOUSE_TECHNO -> listOf(-14.0f, 3.5f, 2.0f, -0.3f)
+                    GenreCritiqueProfile.AMBIENT_LOFI -> listOf(-18.0f, 2.0f, 1.0f, -0.8f)
+                    else -> listOf(-15.0f, 2.8f, 1.8f, -0.4f)
+                }
+                project.copy(
+                    mix = project.mix.copy(
+                        compEnabled = true,
+                        compThresholdDb = thr,
+                        compRatio = ratio,
+                        compMakeupDb = makeup,
+                        limiterCeilingDb = ceil,
+                    )
+                )
+            }
         }.copy(updatedAtMs = System.currentTimeMillis())
     }
 

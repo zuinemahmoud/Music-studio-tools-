@@ -61,6 +61,7 @@ import android.content.Intent
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.material.icons.rounded.Clear
 import androidx.compose.material.icons.rounded.ContentCopy
 import androidx.compose.material.icons.rounded.DeleteOutline
 import androidx.compose.material.icons.rounded.Edit
@@ -157,6 +158,22 @@ fun HomeScreen(
     val activeModel = localModels.firstOrNull { it.status == LocalModelDownloadStatus.ACTIVE }
     val installedCount = localModels.count {
         it.status == LocalModelDownloadStatus.INSTALLED || it.status == LocalModelDownloadStatus.ACTIVE
+    }
+    val allTags = remember(projects) { projects.flatMap { it.tags }.distinct().take(8) }
+    val filteredProjects = remember(projects, projectSearchQuery, projectFilter) {
+        val query = projectSearchQuery.trim()
+        projects.filter { proj ->
+            val matchesSearch = query.isEmpty() ||
+                proj.title.contains(query, ignoreCase = true) ||
+                proj.genre.contains(query, ignoreCase = true) ||
+                proj.tags.any { it.contains(query, ignoreCase = true) }
+            val matchesFilter = when (projectFilter) {
+                "ALL" -> true
+                "FAVORITES" -> proj.favorite
+                else -> proj.tags.any { it.equals(projectFilter, ignoreCase = true) }
+            }
+            matchesSearch && matchesFilter
+        }
     }
 
     LazyColumn(
@@ -551,20 +568,6 @@ fun HomeScreen(
 
         // Recent Projects with Search, Favorites & Genre Tags
         if (projects.isNotEmpty()) {
-            val allTags = projects.flatMap { it.tags }.distinct().take(8)
-            val filteredProjects = projects.filter { proj ->
-                val matchesSearch = projectSearchQuery.isBlank() ||
-                    proj.title.contains(projectSearchQuery.trim(), ignoreCase = true) ||
-                    proj.genre.contains(projectSearchQuery.trim(), ignoreCase = true) ||
-                    proj.tags.any { it.contains(projectSearchQuery.trim(), ignoreCase = true) }
-                val matchesFilter = when (projectFilter) {
-                    "ALL" -> true
-                    "FAVORITES" -> proj.favorite
-                    else -> proj.tags.any { it.equals(projectFilter, ignoreCase = true) }
-                }
-                matchesSearch && matchesFilter
-            }
-
             item {
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     Text(text = StudioStrings.homeProjectsTitle(lang), style = MaterialTheme.typography.titleLarge)
@@ -572,6 +575,19 @@ fun HomeScreen(
                         value = projectSearchQuery,
                         onValueChange = { projectSearchQuery = it },
                         leadingIcon = { Icon(Icons.Rounded.Search, contentDescription = null) },
+                        trailingIcon = {
+                            if (projectSearchQuery.isNotEmpty()) {
+                                IconButton(
+                                    onClick = { projectSearchQuery = "" },
+                                    modifier = Modifier.testTag("home_project_search_clear"),
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Rounded.Clear,
+                                        contentDescription = if (lang == AppLanguage.FR) "Effacer la recherche" else "Clear search",
+                                    )
+                                }
+                            }
+                        },
                         label = {
                             Text(if (lang == AppLanguage.FR) "Rechercher projet, genre ou tag..." else "Search project, genre, or tag...")
                         },

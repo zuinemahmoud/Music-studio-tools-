@@ -1016,7 +1016,7 @@ fun LiveSpectrumAndStereoMeterCard(
                     color = MaterialTheme.colorScheme.primaryContainer,
                 ) {
                     Text(
-                        text = if (lufsEstimate <= -55f) "-- LUFS" else "${"%.1f".format(lufsEstimate)} LUFS",
+                        text = if (lufsEstimate <= -55f) "-- LUFS" else "${String.format(java.util.Locale.US, "%.1f", lufsEstimate)} LUFS",
                         style = MaterialTheme.typography.labelSmall,
                         fontWeight = FontWeight.Bold,
                         color = MaterialTheme.colorScheme.onPrimaryContainer,
@@ -1161,19 +1161,31 @@ fun MasterCompressorLimiterCard(
                             style = MaterialTheme.typography.titleMedium,
                         )
                         Text(
-                            text = if (lang == AppLanguage.FR) "GR : ${"%.1f".format(compGainReductionDb)} dB" else "GR: ${"%.1f".format(compGainReductionDb)} dB",
+                            text = if (lang == AppLanguage.FR) {
+                                "GR : ${String.format(java.util.Locale.US, "%.1f", compGainReductionDb)} dB"
+                            } else {
+                                "GR: ${String.format(java.util.Locale.US, "%.1f", compGainReductionDb)} dB"
+                            },
                             style = MaterialTheme.typography.labelSmall,
                             color = if (mix.compEnabled && abs(compGainReductionDb) > 0.2f) grColor else MaterialTheme.colorScheme.onSurfaceVariant,
                         )
                     }
                 }
-                Switch(
-                    checked = mix.compEnabled,
-                    onCheckedChange = { enabled ->
-                        onUpdateCompressor(enabled, mix.compThresholdDb, mix.compRatio, mix.compMakeupDb, mix.limiterCeilingDb)
-                    },
-                    modifier = Modifier.testTag("master_comp_enabled_switch"),
-                )
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(2.dp)) {
+                    TextButton(
+                        onClick = { onUpdateCompressor(false, -14.0f, 3.0f, 2.0f, -0.3f) },
+                        modifier = Modifier.testTag("master_comp_reset_btn"),
+                    ) {
+                        Text(StudioStrings.reset(lang))
+                    }
+                    Switch(
+                        checked = mix.compEnabled,
+                        onCheckedChange = { enabled ->
+                            onUpdateCompressor(enabled, mix.compThresholdDb, mix.compRatio, mix.compMakeupDb, mix.limiterCeilingDb)
+                        },
+                        modifier = Modifier.testTag("master_comp_enabled_switch"),
+                    )
+                }
             }
 
             // Live GR meter bar

@@ -38,8 +38,11 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Offset
@@ -80,7 +83,9 @@ fun LivePerformAndXyPadSection(
     modifier: Modifier = Modifier,
 ) {
     val lang = LocalAppLanguage.current
+    val haptics = LocalHapticFeedback.current
     var latchEnabled by remember { mutableStateOf(false) }
+    val currentLatch by rememberUpdatedState(latchEnabled)
     var padActive by remember { mutableStateOf(false) }
     var padX by remember { mutableFloatStateOf(0.88f) } // Normalized 0..1 -> LP cutoff
     var padY by remember { mutableFloatStateOf(0.12f) } // Normalized 0..1 -> FX throw (top = high)
@@ -168,7 +173,10 @@ fun LivePerformAndXyPadSection(
                         val isChainPlaying = isPlaying && activeChainSlot == slot
                         val bankSteps = project.patternBanks.firstOrNull { it.slot == slot }?.rows?.sumOf { r -> r.steps.count { it } } ?: 0
                         Surface(
-                            onClick = { onSwitchPatternSlot(slot) },
+                            onClick = {
+                                haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                onSwitchPatternSlot(slot)
+                            },
                             shape = RoundedCornerShape(14.dp),
                             color = when {
                                 isChainPlaying -> MaterialTheme.colorScheme.primary
@@ -275,20 +283,20 @@ fun LivePerformAndXyPadSection(
                         .clip(RoundedCornerShape(16.dp))
                         .background(bgSurface)
                         .testTag("xy_fx_pad_canvas")
-                        .pointerInput(latchEnabled) {
+                        .pointerInput(Unit) {
                             detectTapGestures(
                                 onPress = { offset ->
                                     val nx = (offset.x / size.width.coerceAtLeast(1)).coerceIn(0f, 1f)
                                     val ny = (1f - offset.y / size.height.coerceAtLeast(1)).coerceIn(0f, 1f)
                                     dispatchPad(true, nx, ny)
                                     tryAwaitRelease()
-                                    if (!latchEnabled) {
+                                    if (!currentLatch) {
                                         dispatchPad(false, nx, ny)
                                     }
                                 },
                             )
                         }
-                        .pointerInput(latchEnabled) {
+                        .pointerInput(Unit) {
                             detectDragGestures(
                                 onDragStart = { offset ->
                                     val nx = (offset.x / size.width.coerceAtLeast(1)).coerceIn(0f, 1f)
@@ -302,10 +310,10 @@ fun LivePerformAndXyPadSection(
                                     dispatchPad(true, nx, ny)
                                 },
                                 onDragEnd = {
-                                    if (!latchEnabled) dispatchPad(false, padX, padY)
+                                    if (!currentLatch) dispatchPad(false, padX, padY)
                                 },
                                 onDragCancel = {
-                                    if (!latchEnabled) dispatchPad(false, padX, padY)
+                                    if (!currentLatch) dispatchPad(false, padX, padY)
                                 },
                             )
                         },
@@ -368,6 +376,49 @@ fun LivePerformAndXyPadSection(
                         modifier = Modifier
                             .align(Alignment.BottomEnd)
                             .padding(10.dp),
+                    )
+                }
+
+                // One-tap XY Scene Preset Chips
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    FilterChip(
+                        selected = !padActive,
+                        onClick = {
+                            latchEnabled = false
+                            dispatchPad(false, 0.94f, 0f)
+                        },
+                        label = { Text(if (lang == AppLanguage.FR) "Sec" else "Clean") },
+                        modifier = Modifier
+                            .weight(1f)
+                            .heightIn(min = 48.dp)
+                            .testTag("xy_preset_clean"),
+                    )
+                    FilterChip(
+                        selected = padActive && padX < 0.45f,
+                        onClick = {
+                            latchEnabled = true
+                            dispatchPad(true, 0.30f, 0.22f)
+                        },
+                        label = { Text("Sub Filter") },
+                        modifier = Modifier
+                            .weight(1f)
+                            .heightIn(min = 48.dp)
+                            .testTag("xy_preset_sub"),
+                    )
+                    FilterChip(
+                        selected = padActive && padY > 0.65f,
+                        onClick = {
+                            latchEnabled = true
+                            dispatchPad(true, 0.68f, 0.82f)
+                        },
+                        label = { Text("Space Wash") },
+                        modifier = Modifier
+                            .weight(1f)
+                            .heightIn(min = 48.dp)
+                            .testTag("xy_preset_wash"),
                     )
                 }
 

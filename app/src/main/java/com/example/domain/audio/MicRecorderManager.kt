@@ -22,6 +22,7 @@ import java.io.FileOutputStream
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
 import java.util.UUID
+import java.util.concurrent.atomic.AtomicBoolean
 import kotlin.math.abs
 import kotlin.math.max
 import kotlin.math.sqrt
@@ -53,6 +54,7 @@ class MicRecorderManager(
     private val _recordedMs = MutableStateFlow(0)
     val recordedMs: StateFlow<Int> = _recordedMs.asStateFlow()
 
+    private val isStartingOrRunning = AtomicBoolean(false)
     private val maxDurationMs = 4000
     private val sampleRate = DspAudioEngine.SAMPLE_RATE
 
@@ -60,7 +62,7 @@ class MicRecorderManager(
     fun startRecording(
         onFinished: (Result<RecordedMicTake>) -> Unit,
     ) {
-        if (_isRecording.value) return
+        if (!isStartingOrRunning.compareAndSet(false, true)) return
         _isRecording.value = true
         _inputLevel.value = 0f
         _recordedMs.value = 0
@@ -136,6 +138,7 @@ class MicRecorderManager(
                 runCatching { recorder?.release() }
                 _isRecording.value = false
                 _inputLevel.value = 0f
+                isStartingOrRunning.set(false)
             }
         }
     }
@@ -146,26 +149,42 @@ class MicRecorderManager(
 
     fun release() {
         _isRecording.value = false
+        isStartingOrRunning.set(false)
         recordingJob?.cancel()
     }
 
     companion object {
         internal fun trimAndNormalize(raw: ShortArray): ShortArray {
             if (raw.isEmpty()) return raw
-            // Trim leading silence below ~ -38 dBFS
+            // Trim leading & trailing silence below ~ -38 dBFS
             val threshold = 400
             var start = 0
-            while (start < raw.size - 256 && abs(raw[start].toInt()) < threshold) start++
-            val trimmed = raw.copyOfRange(start, raw.size)
-            var peak = 1
+            while (start < raw.size - 1 && abs(raw[start].toInt()) < threshold) start++
+            var end = raw.size - 1
+            while (end > start && abs(raw[end].toInt()) < threshold) end--
+            // Retain a subtle natural release tail (~12 ms at 22.05 kHz) when available
+            val safeEnd = (end + 264).coerceAtMost(raw.size - 1)
+            val trimmedLen = (safeEnd - start + 1).coerceAtLeast(1)
+            val trimmed = raw.copyOfRange(start, start + trimmedLen)
+
+            var peak = 0
             for (s in trimmed) {
                 val a = abs(s.toInt())
                 if (a > peak) peak = a
             }
+            // Do not amplify dead silence/noise floor
+            if (peak < 150) return trimmed
+
             val targetPeak = 29200f // ~ -1 dBFS headroom
             val gain = (targetPeak / peak).coerceIn(0.25f, 8.0f)
+            val fadeSamples = minOf(64, trimmed.size / 4)
             return ShortArray(trimmed.size) { i ->
-                (trimmed[i] * gain).toInt().coerceIn(-32767, 32767).toShort()
+                val fadeEnv = if (fadeSamples > 0 && i >= trimmed.size - fadeSamples) {
+                    ((trimmed.size - 1 - i).toFloat() / fadeSamples).coerceIn(0f, 1f)
+                } else {
+                    1f
+                }
+                (trimmed[i] * gain * fadeEnv).toInt().coerceIn(-32767, 32767).toShort()
             }
         }
 
