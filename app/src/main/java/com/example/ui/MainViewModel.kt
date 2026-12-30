@@ -14,9 +14,12 @@ import com.example.data.preferences.StudioPreferences
 import com.example.data.preferences.StudioPrefsState
 import com.example.domain.ai.AiChatMessage
 import com.example.domain.ai.AiCriteriaSpec
+import com.example.domain.ai.AiMixCritiqueEngine
 import com.example.domain.ai.AiMusicDirector
 import com.example.domain.ai.AiTextQuickAction
 import com.example.domain.ai.BriefParser
+import com.example.domain.ai.CritiqueFixId
+import com.example.domain.ai.GenreCritiqueProfile
 import com.example.domain.ai.CustomApiProviderService
 import com.example.domain.ai.DiscoveredLocalServer
 import com.example.domain.ai.GeminiDirectClient
@@ -33,6 +36,8 @@ import com.example.domain.audio.DspAudioEngine
 import com.example.domain.audio.ExportArtifact
 import com.example.domain.audio.FreesoundCatalogClient
 import com.example.domain.audio.FreesoundSampleResult
+import com.example.domain.audio.MicRecorderManager
+import com.example.domain.audio.MidiFileImporter
 import com.example.domain.creative.LyricsGenerator
 import com.example.domain.creative.MusicScriptGenerator
 import com.example.domain.creative.SvgCoverGenerator
@@ -41,6 +46,7 @@ import com.example.domain.model.AiEngineStatus
 import com.example.domain.model.AiMemoryPreference
 import com.example.domain.model.AiRole
 import com.example.domain.model.AiRoutingMode
+import com.example.domain.model.ArpSettings
 import com.example.domain.model.AudioSampleItem
 import com.example.domain.model.AutopilotStep
 import com.example.domain.model.ArrangementSection
@@ -77,7 +83,11 @@ import com.example.domain.music.AlgorithmicMusicEngine
 import com.example.domain.music.CompositionProposal
 import com.example.domain.music.CompositionVariantGenerator
 import com.example.domain.music.MusicTheory
+import com.example.domain.music.OfflineSoundPresetStore
+import com.example.domain.profile.ProjectBundleManager
 import com.example.domain.music.SequencerEngine
+import com.example.domain.music.SoundPresetBundle
+import com.example.domain.music.SoundPresetKind
 import com.example.domain.music.SynthPresetLibrary
 import com.example.domain.music.UserPresetStore
 import com.example.domain.profile.PortableProfileManager
@@ -176,8 +186,10 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     )
     val modelManager = LocalModelManager(context)
     val audioEngine = DspAudioEngine()
+    val micRecorder = MicRecorderManager(context)
     val secretVault = KeystoreSecretVault(context)
     val userPresetStore = UserPresetStore(context)
+    val soundPresetStore = OfflineSoundPresetStore(context)
     private val localServerScanner = LocalServerScanner()
     val unifiedAiService = UnifiedAiService(customApiService, geminiDirectClient)
     private val audioFocusBridge = AudioFocusBridge(
@@ -195,6 +207,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     private val undoStack = ArrayDeque<MusicProject>()
     private val redoStack = ArrayDeque<MusicProject>()
     private val maxUndoDepth = 25
+    private var autoSaveJob: Job? = null
+    private var lastPersistedProjectId: String? = null
+    private val tapTempoTimestamps = ArrayDeque<Long>()
 
     private val defaultProject = AlgorithmicMusicEngine.buildDefaultProject()
     private val _uiState = MutableStateFlow(
@@ -283,9 +298,21 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     val sidechainGainReduction: StateFlow<Float> = audioEngine.sidechainGainReduction
     val sidechainGainReductionDb: StateFlow<Float> = audioEngine.sidechainGainReductionDb
     val trackPeakLevels: StateFlow<Map<String, Float>> = audioEngine.trackPeakLevels
+    val spectrumBands: StateFlow<FloatArray> = audioEngine.spectrumBands
+    val stereoCorrelation: StateFlow<Float> = audioEngine.stereoCorrelation
+    val lufsEstimate: StateFlow<Float> = audioEngine.lufsEstimate
+    val compGainReductionDb: StateFlow<Float> = audioEngine.compGainReductionDb
+    val micIsRecording: StateFlow<Boolean> = micRecorder.isRecording
+    val micInputLevel: StateFlow<Float> = micRecorder.inputLevel
+    val micRecordedMs: StateFlow<Int> = micRecorder.recordedMs
+
+    private val _critiqueProfile = MutableStateFlow(GenreCritiqueProfile.AUTO)
+    val critiqueProfile: StateFlow<GenreCritiqueProfile> = _critiqueProfile.asStateFlow()
 
     val userPresets: StateFlow<List<SynthPreset>> = userPresetStore.userPresets
     val favoritePresetIds: StateFlow<Set<String>> = userPresetStore.favoriteIds
+    val soundPresets: StateFlow<List<SoundPresetBundle>> = soundPresetStore.presets
+    val favoriteSoundPresetIds: StateFlow<Set<String>> = soundPresetStore.favoriteIds
     val chatHistory: StateFlow<List<AiChatMessage>> = unifiedAiService.history
     val aiStreamingDraft: StateFlow<String> = unifiedAiService.streamingDraft
     val aiChatBusy: StateFlow<Boolean> = unifiedAiService.isBusy
@@ -1293,6 +1320,410 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             if (lang == AppLanguage.FR) "Accord $label posé au pas ${((step % 64) / 4) * 4 + 1}."
             else "Chord $label stamped at step ${((step % 64) / 4) * 4 + 1}."
         )
+    }
+
+    // --- V2.4 Live Keyboard & Chord Pad Recording ---
+    fun recordLiveNote(
+        trackType: TrackType,
+        midiNote: Int,
+        step: Int,
+        quantize: Boolean,
+        overdub: Boolean,
+    ) {
+        mutateProject(saveSnapshot = false, recordUndo = true) { p ->
+            val stepCount = p.sequencerStepCount.coerceIn(16, 64)
+            val safeStep = (step % stepCount).let { if (quantize) (it / 2) * 2 else it }
+            val safeMidi = midiNote.coerceIn(24, 96)
+            p.copy(
+                tracks = p.tracks.map { trk ->
+                    if (trk.type != trackType || trk.locked || trk.type.isPercussive) trk
+                    else {
+                        val base = if (overdub) trk.notes.filterNot { it.startStep == safeStep && it.midiNote == safeMidi }
+                        else trk.notes.filterNot { it.startStep == safeStep }
+                        val added = NoteEvent(
+                            midiNote = safeMidi,
+                            startStep = safeStep,
+                            durationSteps = if (trackType == TrackType.ATMOSPHERIC_PADS || trackType == TrackType.CHORDS) 2 else 1,
+                            velocity = 0.80f,
+                        )
+                        trk.copy(notes = (base + added).sortedBy { it.startStep })
+                    }
+                }
+            )
+        }
+    }
+
+    fun recordLiveChord(
+        trackType: TrackType,
+        midiNotes: List<Int>,
+        step: Int,
+        quantize: Boolean,
+        overdub: Boolean,
+    ) {
+        if (midiNotes.isEmpty()) return
+        mutateProject(saveSnapshot = false, recordUndo = true) { p ->
+            val stepCount = p.sequencerStepCount.coerceIn(16, 64)
+            val start = (step % stepCount).let { if (quantize) (it / 4) * 4 else it }
+            val dur = 4.coerceAtMost(stepCount - start).coerceAtLeast(1)
+            p.copy(
+                tracks = p.tracks.map { trk ->
+                    if (trk.type != trackType || trk.locked || trk.type.isPercussive) trk
+                    else {
+                        val base = if (overdub) trk.notes
+                        else trk.notes.filterNot { it.startStep in start until (start + dur) }
+                        val added = midiNotes.take(4).map { midi ->
+                            NoteEvent(
+                                midiNote = midi.coerceIn(36, 84),
+                                startStep = start,
+                                durationSteps = dur,
+                                velocity = 0.76f,
+                            )
+                        }
+                        trk.copy(notes = (base + added).sortedBy { it.startStep })
+                    }
+                }
+            )
+        }
+    }
+
+    // --- V2.4 Interactive Arrangement Timeline Editor ---
+    fun addArrangementSection(type: SectionType) {
+        mutateProject(saveSnapshot = false, recordUndo = true) { p ->
+            val defaultLabel = when (type) {
+                SectionType.INTRO -> "Intro"
+                SectionType.GROOVE_INTRO -> "Groove"
+                SectionType.MAIN -> "Verse"
+                SectionType.BUILD_UP -> "Build-up"
+                SectionType.DROP -> "Drop"
+                SectionType.BREAKDOWN -> "Break"
+                SectionType.SECOND_DROP -> "Drop 2"
+                SectionType.OUTRO -> "Outro"
+            }
+            val defaultEnergy = when (type) {
+                SectionType.INTRO -> 0.30f
+                SectionType.GROOVE_INTRO -> 0.52f
+                SectionType.MAIN -> 0.74f
+                SectionType.BUILD_UP -> 0.86f
+                SectionType.DROP -> 1.0f
+                SectionType.BREAKDOWN -> 0.38f
+                SectionType.SECOND_DROP -> 0.96f
+                SectionType.OUTRO -> 0.24f
+            }
+            val active = when (type) {
+                SectionType.INTRO, SectionType.OUTRO -> listOf(TrackType.DRUMS, TrackType.ATMOSPHERIC_PADS, TrackType.CHORDS)
+                SectionType.BREAKDOWN -> listOf(TrackType.CHORDS, TrackType.ATMOSPHERIC_PADS, TrackType.MAIN_MELODY)
+                else -> p.tracks.map { it.type }
+            }.filter { tt -> p.tracks.any { it.type == tt } }.ifEmpty { listOf(TrackType.DRUMS) }
+            val sec = ArrangementSection(
+                id = "sec_${java.util.UUID.randomUUID().toString().take(6)}",
+                type = type,
+                label = defaultLabel,
+                bars = 8,
+                energy = defaultEnergy,
+                activeTracks = active,
+                filterSweep = type == SectionType.INTRO || type == SectionType.BUILD_UP || type == SectionType.BREAKDOWN,
+            )
+            p.copy(arrangement = p.arrangement + sec, arrangementPlaybackEnabled = true)
+        }
+    }
+
+    fun duplicateArrangementSection(sectionId: String) {
+        mutateProject(saveSnapshot = false, recordUndo = true) { p ->
+            val idx = p.arrangement.indexOfFirst { it.id == sectionId }
+            if (idx < 0) return@mutateProject p
+            val src = p.arrangement[idx]
+            val copy = src.copy(
+                id = "sec_${java.util.UUID.randomUUID().toString().take(6)}",
+                label = "${src.label} (2)",
+            )
+            val list = p.arrangement.toMutableList()
+            list.add((idx + 1).coerceAtMost(list.size), copy)
+            p.copy(arrangement = list)
+        }
+    }
+
+    fun deleteArrangementSection(sectionId: String) {
+        mutateProject(saveSnapshot = false, recordUndo = true) { p ->
+            if (p.arrangement.size <= 1) return@mutateProject p
+            p.copy(arrangement = p.arrangement.filterNot { it.id == sectionId })
+        }
+    }
+
+    fun moveArrangementSection(sectionId: String, delta: Int) {
+        mutateProject(saveSnapshot = false, recordUndo = true) { p ->
+            val idx = p.arrangement.indexOfFirst { it.id == sectionId }
+            val target = (idx + delta).coerceIn(0, (p.arrangement.size - 1).coerceAtLeast(0))
+            if (idx < 0 || idx == target) return@mutateProject p
+            val list = p.arrangement.toMutableList()
+            val item = list.removeAt(idx)
+            list.add(target, item)
+            p.copy(arrangement = list)
+        }
+    }
+
+    fun updateArrangementSectionBars(sectionId: String, bars: Int) {
+        val safeBars = bars.coerceIn(2, 32)
+        mutateProject(saveSnapshot = false, recordUndo = false) { p ->
+            p.copy(arrangement = p.arrangement.map { if (it.id == sectionId) it.copy(bars = safeBars) else it })
+        }
+    }
+
+    fun updateArrangementSectionEnergy(sectionId: String, energy: Float) {
+        val safeEnergy = energy.coerceIn(0.15f, 1.0f)
+        mutateProject(saveSnapshot = false, recordUndo = false) { p ->
+            p.copy(arrangement = p.arrangement.map { if (it.id == sectionId) it.copy(energy = safeEnergy) else it })
+        }
+    }
+
+    fun toggleArrangementSectionTrack(sectionId: String, trackType: TrackType) {
+        mutateProject(saveSnapshot = false, recordUndo = false) { p ->
+            p.copy(
+                arrangement = p.arrangement.map { sec ->
+                    if (sec.id != sectionId) sec
+                    else {
+                        val next = if (trackType in sec.activeTracks) sec.activeTracks - trackType else sec.activeTracks + trackType
+                        sec.copy(activeTracks = next)
+                    }
+                }
+            )
+        }
+    }
+
+    // --- V2.4 Programmable Arpeggiator & Chord Strum ---
+    fun updateTrackArp(trackType: TrackType, arp: ArpSettings) {
+        val safe = arp.copy(
+            octaves = arp.octaves.coerceIn(1, 3),
+            gate = arp.gate.coerceIn(0.15f, 1.0f),
+            strumMs = arp.strumMs.coerceIn(0, 80),
+        )
+        mutateProject(saveSnapshot = false, recordUndo = false) { p ->
+            p.copy(tracks = p.tracks.map { if (it.type == trackType) it.copy(arp = safe) else it })
+        }
+    }
+
+    // --- V2.4 Per-Track Send Automation (Volume / Reverb / Delay) ---
+    fun updateTrackAutomationStep(trackType: TrackType, lane: String, stepIndex: Int, value: Float) {
+        val safeIdx = stepIndex.coerceIn(0, 15)
+        val safeVal = value.coerceIn(0f, if (lane == "VOLUME") 1.35f else 1.25f)
+        mutateProject(saveSnapshot = false, recordUndo = false) { p ->
+            p.copy(
+                tracks = p.tracks.map { trk ->
+                    if (trk.type != trackType) trk
+                    else when (lane) {
+                        "REVERB" -> {
+                            val list = if (trk.reverbSendAutomation.size == 16) trk.reverbSendAutomation.toMutableList()
+                            else MutableList(16) { 0.35f }
+                            list[safeIdx] = safeVal
+                            trk.copy(reverbSendAutomation = list)
+                        }
+                        "DELAY" -> {
+                            val list = if (trk.delaySendAutomation.size == 16) trk.delaySendAutomation.toMutableList()
+                            else MutableList(16) { 0.25f }
+                            list[safeIdx] = safeVal
+                            trk.copy(delaySendAutomation = list)
+                        }
+                        else -> {
+                            val list = if (trk.volumeAutomation.size == 16) trk.volumeAutomation.toMutableList()
+                            else MutableList(16) { 1.0f }
+                            list[safeIdx] = safeVal
+                            trk.copy(volumeAutomation = list)
+                        }
+                    }
+                }
+            )
+        }
+    }
+
+    fun applyTrackAutomationPreset(trackType: TrackType, lane: String, presetKey: String) {
+        val maxVal = if (lane == "VOLUME") 1.2f else 1.1f
+        val curve = when (presetKey) {
+            "RISE" -> List(16) { i -> (0.1f + (i / 15f) * (maxVal - 0.1f)).coerceIn(0f, maxVal) }
+            "FALL" -> List(16) { i -> (maxVal - (i / 15f) * (maxVal - 0.1f)).coerceIn(0f, maxVal) }
+            "PULSE" -> List(16) { i -> if (i % 4 == 0) maxVal else if (i % 2 == 0) maxVal * 0.55f else 0.15f }
+            "THROW" -> List(16) { i -> if (i in listOf(3, 7, 11, 15)) maxVal else 0.10f }
+            "DUCK" -> List(16) { i -> if (i % 4 == 0) 0.22f else 1.0f }
+            else -> emptyList()
+        }
+        mutateProject(saveSnapshot = false, recordUndo = true) { p ->
+            p.copy(
+                tracks = p.tracks.map { trk ->
+                    if (trk.type != trackType) trk
+                    else when (lane) {
+                        "REVERB" -> trk.copy(reverbSendAutomation = curve)
+                        "DELAY" -> trk.copy(delaySendAutomation = curve)
+                        else -> trk.copy(volumeAutomation = curve)
+                    }
+                }
+            )
+        }
+    }
+
+    // --- V2.4 Extra Creative DSP FX (Bitcrusher, Phaser, Tape Wobble) ---
+    fun updateMixExtraFx(
+        bitcrushDepth: Float,
+        bitcrushDownsample: Int,
+        phaserDepth: Float,
+        phaserRateHz: Float,
+        tapeWobbleDepth: Float,
+    ) {
+        mutateProject(saveSnapshot = false, recordUndo = false) { p ->
+            p.copy(
+                mix = p.mix.copy(
+                    bitcrushDepth = bitcrushDepth.coerceIn(0f, 1f),
+                    bitcrushDownsample = bitcrushDownsample.coerceIn(1, 16),
+                    phaserDepth = phaserDepth.coerceIn(0f, 1f),
+                    phaserRateHz = phaserRateHz.coerceIn(0.1f, 6f),
+                    tapeWobbleDepth = tapeWobbleDepth.coerceIn(0f, 1f),
+                )
+            )
+        }
+    }
+
+    // --- V2.4 / V2.5 One-Tap AI Mix & Arrangement Critique Fixes (Genre-Aware) ---
+    fun setCritiqueProfile(profile: GenreCritiqueProfile) {
+        _critiqueProfile.value = profile
+    }
+
+    fun applyCritiqueFix(fixId: CritiqueFixId, profile: GenreCritiqueProfile = _critiqueProfile.value) {
+        val prev = _uiState.value.currentProject
+        pushUndo(prev)
+        val next = AiMixCritiqueEngine.applyFix(prev, fixId, profile)
+        audioEngine.updateProject(next)
+        val report = AiMixCritiqueEngine.analyze(next, profile)
+        val lang = prefsState.value.appLanguage
+        _uiState.update {
+            it.copy(
+                currentProject = next,
+                canUndo = undoStack.isNotEmpty(),
+                canRedo = redoStack.isNotEmpty(),
+                scriptBundle = MusicScriptGenerator.buildBundle(next),
+                harmonicReport = MusicTheory.validateHarmonicCoherence(next),
+                bannerMessage = if (lang == AppLanguage.FR) "Correctif appliqué • Santé ${report.healthScore}/100."
+                else "Fix applied • Health ${report.healthScore}/100.",
+                isErrorBanner = false,
+            )
+        }
+        viewModelScope.launch {
+            repository.saveSnapshot(prev, "Before AI Fix ($fixId)", "Auto-backup before critique fix", "Safety Backup")
+            repository.saveProject(next)
+        }
+    }
+
+    fun applyAllSafeCritiqueFixes(profile: GenreCritiqueProfile = _critiqueProfile.value) {
+        val prev = _uiState.value.currentProject
+        val (fixed, count) = AiMixCritiqueEngine.applySafeBatch(prev, profile)
+        if (count == 0) {
+            showBanner(
+                if (prefsState.value.appLanguage == AppLanguage.FR) "Aucun correctif requis — mix équilibré."
+                else "No fixes needed — mix is balanced."
+            )
+            return
+        }
+        pushUndo(prev)
+        audioEngine.updateProject(fixed)
+        val report = AiMixCritiqueEngine.analyze(fixed, profile)
+        val lang = prefsState.value.appLanguage
+        _uiState.update {
+            it.copy(
+                currentProject = fixed,
+                canUndo = undoStack.isNotEmpty(),
+                canRedo = redoStack.isNotEmpty(),
+                scriptBundle = MusicScriptGenerator.buildBundle(fixed),
+                harmonicReport = MusicTheory.validateHarmonicCoherence(fixed),
+                bannerMessage = if (lang == AppLanguage.FR) "$count correctif(s) appliqué(s) • Santé ${report.healthScore}/100."
+                else "Applied $count fix(es) • Health ${report.healthScore}/100.",
+                isErrorBanner = false,
+            )
+        }
+        viewModelScope.launch {
+            repository.saveSnapshot(prev, "Before AI Safe Batch", "Auto-backup before $count critique fixes", "Safety Backup")
+            repository.saveProject(fixed)
+        }
+    }
+
+    // --- V2.4 Full Offline Project Bundle Export / Import / Share ---
+    fun exportProjectBundleJson(): String {
+        val state = _uiState.value
+        return ProjectBundleManager.exportBundleJson(
+            project = state.currentProject,
+            customSoundPresets = soundPresets.value,
+            lyrics = state.activeLyrics,
+            cover = state.activeCover,
+        )
+    }
+
+    fun shareProjectBundleIntent(): Intent {
+        val state = _uiState.value
+        return Intent(Intent.ACTION_SEND).apply {
+            type = "text/plain"
+            putExtra(Intent.EXTRA_SUBJECT, "Melody Lab Studio Bundle — ${state.currentProject.title}")
+            putExtra(
+                Intent.EXTRA_TEXT,
+                ProjectBundleManager.formatShareText(
+                    project = state.currentProject,
+                    customSoundPresets = soundPresets.value,
+                    lyrics = state.activeLyrics,
+                    cover = state.activeCover,
+                ),
+            )
+        }
+    }
+
+    fun importProjectBundleJson(rawJson: String) {
+        val lang = prefsState.value.appLanguage
+        ProjectBundleManager.importBundleJsonOrShareText(rawJson).onSuccess { result ->
+            val presetsToImport = ProjectBundleManager.extractPresetsFromBundleJson(rawJson)
+            var presetsImported = 0
+            presetsToImport.forEach { preset ->
+                soundPresetStore.saveOrDuplicate(
+                    name = preset.name,
+                    category = preset.category,
+                    kind = preset.kind,
+                    description = preset.description,
+                    synthPreset = preset.synthPreset,
+                    mixSettings = preset.mixSettings,
+                    masterGain = preset.masterGain,
+                    targetLufs = preset.targetLufs,
+                )
+                presetsImported++
+            }
+            val importedProject = result.project
+            viewModelScope.launch {
+                repository.saveProject(importedProject)
+                result.lyrics?.let { lyr ->
+                    repository.saveLyrics(lyr.copy(projectId = importedProject.id, updatedAtMs = System.currentTimeMillis()))
+                }
+                result.cover?.let { cov ->
+                    repository.saveCover(cov.copy(projectId = importedProject.id, updatedAtMs = System.currentTimeMillis()))
+                }
+                openProject(importedProject)
+                if (result.lyrics != null || result.cover != null) {
+                    _uiState.update { st ->
+                        st.copy(
+                            activeLyrics = result.lyrics?.copy(projectId = importedProject.id) ?: st.activeLyrics,
+                            activeCover = result.cover?.copy(projectId = importedProject.id) ?: st.activeCover,
+                        )
+                    }
+                }
+                val warn = if (!result.checksumValid) {
+                    if (lang == AppLanguage.FR) " (checksum modifié)" else " (checksum mismatch)"
+                } else ""
+                showBanner(
+                    if (lang == AppLanguage.FR) {
+                        "Pack « ${importedProject.title} » importé + $presetsImported preset(s)$warn."
+                    } else {
+                        "Imported bundle \"${importedProject.title}\" + $presetsImported preset(s)$warn."
+                    }
+                )
+            }
+        }.onFailure { err ->
+            StudioErrorLogger.warn("ProjectBundleImport", "Échec import pack projet", err)
+            showBanner(
+                if (lang == AppLanguage.FR) "Import pack échoué : ${err.localizedMessage}"
+                else "Bundle import failed: ${err.localizedMessage}",
+                isError = true,
+            )
+        }
     }
 
     fun transformTrackNotes(trackType: TrackType, action: String) {
@@ -2780,6 +3211,136 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
+    // --- Offline Sound & DSP Preset Manager (Save / Load / Share / Import JSON) ---
+    fun saveSoundPreset(
+        name: String,
+        category: String,
+        description: String,
+        kind: SoundPresetKind,
+        sourceTrackType: TrackType,
+        overwriteId: String? = null,
+    ) {
+        val project = _uiState.value.currentProject
+        val sourceTrack = project.tracks.firstOrNull { it.type == sourceTrackType }
+            ?: project.tracks.firstOrNull { !it.type.isPercussive }
+        val saved = soundPresetStore.saveOrDuplicate(
+            name = name,
+            category = category,
+            kind = kind,
+            description = description,
+            synthPreset = sourceTrack?.preset,
+            mixSettings = project.mix,
+            masterGain = project.masterGain,
+            targetLufs = project.mastering.targetLufs,
+            overwriteId = overwriteId,
+        )
+        val lang = prefsState.value.appLanguage
+        showBanner(
+            if (lang == AppLanguage.FR) "Preset « ${saved.name} » enregistré hors ligne."
+            else "Preset \"${saved.name}\" saved offline."
+        )
+    }
+
+    fun loadSoundPreset(bundle: SoundPresetBundle, targetTrackType: TrackType) {
+        mutateProject(saveSnapshot = true, recordUndo = true) { p ->
+            var next = p
+            if (bundle.synthPreset != null && bundle.kind != SoundPresetKind.DSP_FX) {
+                next = next.copy(
+                    tracks = next.tracks.map { trk ->
+                        if (trk.type == targetTrackType && !trk.locked) {
+                            trk.copy(preset = bundle.synthPreset)
+                        } else trk
+                    }
+                )
+            }
+            if (bundle.mixSettings != null && bundle.kind != SoundPresetKind.SYNTH) {
+                next = next.copy(mix = bundle.mixSettings)
+            }
+            if (bundle.masterGain != null && bundle.kind != SoundPresetKind.SYNTH) {
+                next = next.copy(masterGain = bundle.masterGain.coerceIn(0f, 1.5f))
+            }
+            if (bundle.targetLufs != null && bundle.kind != SoundPresetKind.SYNTH) {
+                next = next.copy(mastering = next.mastering.copy(targetLufs = bundle.targetLufs.coerceIn(-18f, -7f)))
+            }
+            next.copy(script = AlgorithmicMusicEngine.generateMusicScript(next))
+        }
+        val lang = prefsState.value.appLanguage
+        val detail = when (bundle.kind) {
+            SoundPresetKind.SYNTH -> if (lang == AppLanguage.FR) "sur ${targetTrackType.displayName}" else "on ${targetTrackType.displayName}"
+            SoundPresetKind.DSP_FX -> if (lang == AppLanguage.FR) "sur le bus DSP master" else "on master DSP bus"
+            SoundPresetKind.COMBINED -> if (lang == AppLanguage.FR) "sur ${targetTrackType.displayName} + DSP master" else "on ${targetTrackType.displayName} + master DSP"
+        }
+        showBanner(
+            if (lang == AppLanguage.FR) "Preset « ${bundle.name} » chargé $detail."
+            else "Loaded \"${bundle.name}\" $detail."
+        )
+    }
+
+    fun duplicateSoundPreset(bundle: SoundPresetBundle) {
+        val copy = soundPresetStore.duplicate(bundle)
+        val lang = prefsState.value.appLanguage
+        showBanner(
+            if (lang == AppLanguage.FR) "Copie « ${copy.name} » créée."
+            else "Created copy \"${copy.name}\"."
+        )
+    }
+
+    fun deleteSoundPreset(presetId: String) {
+        if (soundPresetStore.delete(presetId)) {
+            val lang = prefsState.value.appLanguage
+            showBanner(if (lang == AppLanguage.FR) "Preset supprimé." else "Preset deleted.")
+        }
+    }
+
+    fun toggleSoundPresetFavorite(presetId: String) {
+        val added = soundPresetStore.toggleFavorite(presetId)
+        val lang = prefsState.value.appLanguage
+        showBanner(
+            if (lang == AppLanguage.FR) {
+                if (added) "Ajouté aux favoris." else "Retiré des favoris."
+            } else {
+                if (added) "Added to favorites." else "Removed from favorites."
+            }
+        )
+    }
+
+    fun exportAllSoundPresetsJson(): String = soundPresetStore.exportAllUserJson()
+
+    fun exportSingleSoundPresetJson(bundle: SoundPresetBundle): String = soundPresetStore.exportSingleJson(bundle)
+
+    fun shareSoundPresetIntent(bundle: SoundPresetBundle): Intent {
+        return Intent(Intent.ACTION_SEND).apply {
+            type = "text/plain"
+            putExtra(Intent.EXTRA_SUBJECT, "Melody Lab Preset — ${bundle.name}")
+            putExtra(Intent.EXTRA_TEXT, soundPresetStore.formatShareText(bundle))
+        }
+    }
+
+    fun shareAllSoundPresetsIntent(): Intent {
+        return Intent(Intent.ACTION_SEND).apply {
+            type = "text/plain"
+            putExtra(Intent.EXTRA_SUBJECT, "Melody Lab Studio — Sound Preset Bank")
+            putExtra(Intent.EXTRA_TEXT, soundPresetStore.exportAllUserJson())
+        }
+    }
+
+    fun importSoundPresetsJson(rawJson: String) {
+        soundPresetStore.importFromJsonOrShareText(rawJson).onSuccess { count ->
+            val lang = prefsState.value.appLanguage
+            showBanner(
+                if (lang == AppLanguage.FR) "$count preset(s) importé(s) hors ligne."
+                else "$count preset(s) imported offline."
+            )
+        }.onFailure { err ->
+            StudioErrorLogger.warn("SoundPresetImport", "Échec import presets sound/DSP", err)
+            showBanner(
+                if (prefsState.value.appLanguage == AppLanguage.FR) "Import échoué : ${err.localizedMessage}"
+                else "Import failed: ${err.localizedMessage}",
+                isError = true,
+            )
+        }
+    }
+
     // --- Phase 6: Theme, Text Scale, Economy Mode, Onboarding, Quick Order, Portable Profile & Diagnostics ---
     fun setThemeMode(mode: ThemeMode) = viewModelScope.launch { prefs.setThemeMode(mode) }
     fun setAccentPalette(accent: AccentPalette) = viewModelScope.launch { prefs.setAccentPalette(accent) }
@@ -2907,6 +3468,114 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             java.text.SimpleDateFormat("HH:mm:ss", java.util.Locale.getDefault())
     }
 
+    // --- QoL: Tap Tempo, Reset Mix, Project Duplicate / Delete / Rename ---
+    fun tapTempo(nowMs: Long = System.currentTimeMillis()) {
+        val last = tapTempoTimestamps.lastOrNull()
+        if (last != null && nowMs - last > 2200L) {
+            tapTempoTimestamps.clear()
+        }
+        tapTempoTimestamps.addLast(nowMs)
+        while (tapTempoTimestamps.size > 6) tapTempoTimestamps.removeFirst()
+        if (tapTempoTimestamps.size >= 2) {
+            val intervals = tapTempoTimestamps.zipWithNext { a, b -> b - a }.filter { it in 250L..1200L }.sorted()
+            if (intervals.isNotEmpty()) {
+                val medianMs = intervals[intervals.size / 2]
+                val nextBpm = (60_000.0 / medianMs).toInt().coerceIn(MusicProject.MIN_BPM, MusicProject.MAX_BPM)
+                updateBpm(nextBpm)
+                val lang = prefsState.value.appLanguage
+                showBanner(
+                    if (lang == AppLanguage.FR) "Tap Tempo : $nextBpm BPM"
+                    else "Tap Tempo: $nextBpm BPM"
+                )
+            }
+        }
+    }
+
+    fun resetMixToClean() {
+        mutateProject(saveSnapshot = true, recordUndo = true) { p ->
+            p.copy(
+                masterGain = 0.88f,
+                mix = com.example.domain.model.MixSettings(),
+                tracks = p.tracks.map { t ->
+                    if (t.locked) t else t.copy(
+                        pan = 0f,
+                        eqLowDb = 0f,
+                        eqMidDb = 0f,
+                        eqHighDb = 0f,
+                        muted = false,
+                        solo = false,
+                        volumeAutomation = emptyList(),
+                        reverbSendAutomation = emptyList(),
+                        delaySendAutomation = emptyList(),
+                    )
+                },
+            )
+        }
+        val lang = prefsState.value.appLanguage
+        showBanner(
+            if (lang == AppLanguage.FR) "Mix réinitialisé (annulable avec Undo)."
+            else "Mix reset to clean defaults (Undo available)."
+        )
+    }
+
+    fun duplicateProject(source: MusicProject) {
+        val lang = prefsState.value.appLanguage
+        val suffix = if (lang == AppLanguage.FR) "(Copie)" else "(Copy)"
+        val copy = source.copy(
+            id = "proj_${UUID.randomUUID().toString().take(8)}",
+            title = "${source.title.take(40)} $suffix",
+            versionNumber = 1,
+            updatedAtMs = System.currentTimeMillis(),
+        )
+        viewModelScope.launch {
+            repository.saveProject(copy)
+            openProject(copy)
+            showBanner(
+                if (lang == AppLanguage.FR) "Projet dupliqué : « ${copy.title} »."
+                else "Duplicated project: \"${copy.title}\"."
+            )
+        }
+    }
+
+    fun deleteProject(projectId: String) {
+        val lang = prefsState.value.appLanguage
+        val all = projects.value
+        if (all.size <= 1) {
+            showBanner(
+                if (lang == AppLanguage.FR) "Impossible de supprimer le dernier projet."
+                else "Cannot delete the last remaining project.",
+                isError = true,
+            )
+            return
+        }
+        viewModelScope.launch {
+            val wasActive = _uiState.value.currentProject.id == projectId
+            repository.deleteProject(projectId)
+            if (wasActive) {
+                all.firstOrNull { it.id != projectId }?.let { fallback ->
+                    openProject(fallback)
+                }
+            }
+            showBanner(
+                if (lang == AppLanguage.FR) "Projet supprimé."
+                else "Project deleted."
+            )
+        }
+    }
+
+    fun renameCurrentProject(newTitle: String) {
+        val clean = newTitle.trim().take(48)
+        if (clean.isEmpty()) return
+        mutateProject(saveSnapshot = false, recordUndo = true) { p ->
+            p.copy(title = clean)
+        }
+        val lang = prefsState.value.appLanguage
+        showBanner(
+            if (lang == AppLanguage.FR) "Projet renommé : « $clean »."
+            else "Renamed project: \"$clean\"."
+        )
+    }
+
     private fun mutateProject(
         saveSnapshot: Boolean,
         recordUndo: Boolean = true,
@@ -2923,9 +3592,17 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 canRedo = redoStack.isNotEmpty(),
             )
         }
-        viewModelScope.launch {
+        // Debounce rapid slider/control writes to cut SQLite/JSON churn, CPU & battery drain
+        autoSaveJob?.cancel()
+        autoSaveJob = viewModelScope.launch {
+            if (!saveSnapshot) {
+                kotlinx.coroutines.delay(280L)
+            }
             repository.saveProject(next)
-            prefs.setLastProjectId(next.id)
+            if (lastPersistedProjectId != next.id) {
+                lastPersistedProjectId = next.id
+                prefs.setLastProjectId(next.id)
+            }
             if (saveSnapshot) {
                 repository.saveSnapshot(next, "Edit v${next.versionNumber}", "User edit", "Studio")
             }
@@ -2934,10 +3611,161 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
+    // --- V2.5: Live XY FX, Master Bus Comp/Limiter, Mic Sampler, MIDI Import & Project Organization ---
+    fun setLiveXyFx(active: Boolean, filterCutoffHz: Float, fxThrow: Float) {
+        audioEngine.setLiveXyFx(active, filterCutoffHz, fxThrow)
+    }
+
+    fun resetLiveXyFx() {
+        audioEngine.resetLiveXyFx()
+    }
+
+    fun updateMixCompressor(
+        enabled: Boolean,
+        thresholdDb: Float,
+        ratio: Float,
+        makeupDb: Float,
+        limiterCeilingDb: Float,
+    ) {
+        mutateProject(saveSnapshot = false, recordUndo = false) { p ->
+            p.copy(
+                mix = p.mix.copy(
+                    compEnabled = enabled,
+                    compThresholdDb = thresholdDb.coerceIn(-30f, 0f),
+                    compRatio = ratio.coerceIn(1.5f, 10f),
+                    compMakeupDb = makeupDb.coerceIn(0f, 12f),
+                    limiterCeilingDb = limiterCeilingDb.coerceIn(-3.0f, -0.1f),
+                )
+            )
+        }
+    }
+
+    fun startMicRecording(targetVoice: DrumVoice) {
+        val lang = prefsState.value.appLanguage
+        micRecorder.startRecording { result ->
+            result.onSuccess { take ->
+                DspAudioEngine.assignSampleToVoice(targetVoice, take.pcmMono, take.sampleRate)
+                val item = AudioSampleItem(
+                    id = "mic_${UUID.randomUUID().toString().take(8)}",
+                    name = "Mic ${targetVoice.label}",
+                    uriString = Uri.fromFile(take.file).toString(),
+                    mimeType = "audio/wav",
+                    sizeBytes = take.file.length(),
+                    durationMs = take.durationMs.toLong(),
+                    tags = listOf("Mic", targetVoice.label),
+                    isFavorite = false,
+                    addedAtMs = System.currentTimeMillis(),
+                )
+                viewModelScope.launch { repository.saveSample(item) }
+                audioEngine.auditionDrum(targetVoice)
+                showBanner(
+                    if (lang == AppLanguage.FR) "Échantillon micro (${take.durationMs} ms) assigné à ${targetVoice.label}."
+                    else "Mic sample (${take.durationMs} ms) assigned to ${targetVoice.label}."
+                )
+            }.onFailure { err ->
+                showBanner(
+                    if (lang == AppLanguage.FR) "Capture micro échouée : ${err.localizedMessage}"
+                    else "Mic recording failed: ${err.localizedMessage}",
+                    isError = true,
+                )
+            }
+        }
+    }
+
+    fun stopMicRecording() {
+        micRecorder.stopRecording()
+    }
+
+    fun importMidiBytes(targetTrackType: TrackType, bytes: ByteArray, applyDetectedBpm: Boolean = true) {
+        val lang = prefsState.value.appLanguage
+        val currentSteps = _uiState.value.currentProject.sequencerStepCount
+        MidiFileImporter.parseMidiBytes(bytes, currentSteps).onSuccess { parsed ->
+            mutateProject(saveSnapshot = true, recordUndo = true) { p ->
+                val nextBpm = if (applyDetectedBpm && parsed.detectedBpm != null) {
+                    parsed.detectedBpm.coerceIn(MusicProject.MIN_BPM, MusicProject.MAX_BPM)
+                } else {
+                    p.bpm
+                }
+                val nextSteps = maxOf(p.sequencerStepCount, parsed.suggestedStepCount).coerceIn(16, 64)
+                val nextTracks = p.tracks.map { trk ->
+                    if (trk.type == targetTrackType && !trk.locked) {
+                        trk.copy(notes = parsed.notes)
+                    } else {
+                        trk
+                    }
+                }
+                p.copy(
+                    bpm = nextBpm,
+                    sequencerStepCount = nextSteps,
+                    tracks = nextTracks,
+                )
+            }
+            val bpmNote = parsed.detectedBpm?.let { " • $it BPM" } ?: ""
+            showBanner(
+                if (lang == AppLanguage.FR) "${parsed.notes.size} note(s) MIDI importée(s) sur ${targetTrackType.displayName}$bpmNote."
+                else "Imported ${parsed.notes.size} MIDI note(s) into ${targetTrackType.displayName}$bpmNote."
+            )
+        }.onFailure { err ->
+            StudioErrorLogger.warn("MidiImport", "Échec import MIDI", err)
+            showBanner(
+                if (lang == AppLanguage.FR) "Import MIDI invalide : ${err.localizedMessage}"
+                else "Invalid MIDI file: ${err.localizedMessage}",
+                isError = true,
+            )
+        }
+    }
+
+    fun toggleProjectFavoriteById(projectId: String) {
+        val cur = _uiState.value.currentProject
+        if (cur.id == projectId) {
+            toggleProjectFavorite()
+            return
+        }
+        val target = projects.value.firstOrNull { it.id == projectId } ?: return
+        viewModelScope.launch {
+            repository.saveProject(target.copy(favorite = !target.favorite, updatedAtMs = System.currentTimeMillis()))
+        }
+    }
+
+    fun renameProjectById(projectId: String, newTitle: String) {
+        val clean = newTitle.trim().take(48)
+        if (clean.isEmpty()) return
+        val cur = _uiState.value.currentProject
+        if (cur.id == projectId) {
+            renameCurrentProject(clean)
+            return
+        }
+        val target = projects.value.firstOrNull { it.id == projectId } ?: return
+        viewModelScope.launch {
+            repository.saveProject(target.copy(title = clean, updatedAtMs = System.currentTimeMillis()))
+            val lang = prefsState.value.appLanguage
+            showBanner(
+                if (lang == AppLanguage.FR) "Projet renommé : « $clean »."
+                else "Renamed project: \"$clean\"."
+            )
+        }
+    }
+
+    fun updateProjectTagsById(projectId: String, tags: List<String>) {
+        val cleaned = tags.map { it.trim().take(24) }.filter { it.isNotEmpty() }.distinct().take(6)
+        val cur = _uiState.value.currentProject
+        if (cur.id == projectId) {
+            mutateProject(saveSnapshot = false, recordUndo = false) { p -> p.copy(tags = cleaned) }
+            return
+        }
+        val target = projects.value.firstOrNull { it.id == projectId } ?: return
+        viewModelScope.launch {
+            repository.saveProject(target.copy(tags = cleaned, updatedAtMs = System.currentTimeMillis()))
+        }
+    }
+
     override fun onCleared() {
         super.onCleared()
+        autoSaveJob?.cancel()
         aiChatJob?.cancel()
         autopilotJob?.cancel()
+        micRecorder.release()
+        audioEngine.resetLiveXyFx()
         audioFocusBridge.abandonFocusAndUnregister()
         audioEngine.release()
     }

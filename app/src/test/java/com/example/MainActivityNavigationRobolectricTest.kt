@@ -41,7 +41,7 @@ class MainActivityNavigationRobolectricTest {
         // Switch to Settings (Mode A / Mode B / Themes / Portable Profile)
         composeRule.onNodeWithTag("nav_settings").performClick()
         composeRule.waitForIdle()
-        composeRule.onNodeWithText("AI Providers & Settings").assertIsDisplayed()
+        composeRule.onNodeWithText("Fournisseurs IA & Réglages").assertIsDisplayed()
 
         // Open global Smart Context Popup via FAB
         composeRule.onNodeWithTag("global_quick_hub_fab").performClick()

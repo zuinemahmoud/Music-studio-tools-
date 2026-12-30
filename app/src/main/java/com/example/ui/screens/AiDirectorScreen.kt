@@ -87,6 +87,10 @@ import com.example.domain.music.CompositionProposal
 import com.example.domain.music.SynthPresetLibrary
 import com.example.ui.StudioUiState
 import com.example.ui.components.AiQuickActionsDialog
+import com.example.domain.ai.AiMixCritiqueEngine
+import com.example.domain.ai.CritiqueFixId
+import com.example.domain.ai.GenreCritiqueProfile
+import com.example.ui.components.AiCritiqueCard
 import com.example.ui.components.AiStatusChip
 import com.example.ui.components.SchemaAuditCard
 import com.example.ui.components.ScriptPreviewDialog
@@ -125,6 +129,10 @@ fun AiDirectorScreen(
     onOpenThemePicker: () -> Unit = {},
     onOpenHelp: () -> Unit = {},
     onOpenSmartPopup: () -> Unit = {},
+    onApplyCritiqueFix: (CritiqueFixId) -> Unit = {},
+    onApplyAllSafeCritiqueFixes: () -> Unit = {},
+    critiqueProfile: GenreCritiqueProfile = GenreCritiqueProfile.AUTO,
+    onSelectCritiqueProfile: (GenreCritiqueProfile) -> Unit = {},
     modifier: Modifier = Modifier,
 ) {
     var seedText by remember(uiState.randomConfig.seed) { mutableStateOf(uiState.randomConfig.seed.toString()) }
@@ -132,6 +140,7 @@ fun AiDirectorScreen(
     var showCriteriaBuilder by remember { mutableStateOf(true) }
     var showAiQuickActionsDialog by remember { mutableStateOf(false) }
     var showScriptPreviewDialog by remember { mutableStateOf(false) }
+    val lang = LocalAppLanguage.current
 
     if (showAiQuickActionsDialog) {
         AiQuickActionsDialog(
@@ -189,7 +198,7 @@ fun AiDirectorScreen(
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
                     Column(modifier = Modifier.weight(1f)) {
-                        Text("AI Music Director", style = MaterialTheme.typography.headlineMedium)
+                        Text(StudioStrings.directorTitle(lang), style = MaterialTheme.typography.headlineMedium)
                         Text(
                             uiState.intelligenceMode.subtitle,
                             style = MaterialTheme.typography.bodySmall,
@@ -208,35 +217,35 @@ fun AiDirectorScreen(
                         selected = false,
                         onClick = onOpenSmartPopup,
                         leadingIcon = { Icon(Icons.Rounded.AutoAwesome, contentDescription = null, modifier = Modifier.size(16.dp)) },
-                        label = { Text("Popup IA") },
+                        label = { Text(if (lang == AppLanguage.FR) "Popup IA" else "AI Popup") },
                         modifier = Modifier.testTag("ai_open_smart_popup"),
                     )
                     FilterChip(
                         selected = false,
                         onClick = { showAiQuickActionsDialog = true },
                         leadingIcon = { Icon(Icons.Rounded.Bolt, contentDescription = null, modifier = Modifier.size(16.dp)) },
-                        label = { Text("Templates & Actions") },
+                        label = { Text(if (lang == AppLanguage.FR) "Modèles & Actions" else "Templates & Actions") },
                         modifier = Modifier.testTag("ai_open_quick_actions_dialog"),
                     )
                     FilterChip(
                         selected = false,
                         onClick = { showScriptPreviewDialog = true },
                         leadingIcon = { Icon(Icons.Rounded.Code, contentDescription = null, modifier = Modifier.size(16.dp)) },
-                        label = { Text("Voir Script") },
+                        label = { Text(if (lang == AppLanguage.FR) "Voir Script" else "View Script") },
                         modifier = Modifier.testTag("ai_open_script_preview"),
                     )
                     FilterChip(
                         selected = false,
                         onClick = onOpenThemePicker,
                         leadingIcon = { Icon(Icons.Rounded.Palette, contentDescription = null, modifier = Modifier.size(16.dp)) },
-                        label = { Text("Thèmes") },
+                        label = { Text(if (lang == AppLanguage.FR) "Thèmes" else "Themes") },
                         modifier = Modifier.testTag("ai_open_theme_picker"),
                     )
                     FilterChip(
                         selected = false,
                         onClick = onOpenHelp,
                         leadingIcon = { Icon(Icons.AutoMirrored.Rounded.HelpOutline, contentDescription = null, modifier = Modifier.size(16.dp)) },
-                        label = { Text("Aide IA") },
+                        label = { Text(if (lang == AppLanguage.FR) "Aide IA" else "AI Help") },
                         modifier = Modifier.testTag("ai_open_help_dialog"),
                     )
                 }
@@ -299,6 +308,18 @@ fun AiDirectorScreen(
                         }
                     }
                 }
+
+                // Live AI Mix & Arrangement Critique + One-Tap Fixes (Genre-Aware)
+                val critiqueReport = remember(uiState.currentProject, critiqueProfile) {
+                    AiMixCritiqueEngine.analyze(uiState.currentProject, critiqueProfile)
+                }
+                AiCritiqueCard(
+                    report = critiqueReport,
+                    onApplyFix = onApplyCritiqueFix,
+                    onApplySafeBatch = onApplyAllSafeCritiqueFixes,
+                    selectedProfile = critiqueProfile,
+                    onSelectProfile = onSelectCritiqueProfile,
+                )
 
                 // Active Project Live Metrics Strip
                 val proj = uiState.currentProject

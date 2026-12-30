@@ -229,6 +229,29 @@ data class DrumPatternBank(
     val rows: List<DrumPatternRow> = emptyList(),
 )
 
+enum class ArpMode(val labelFr: String, val labelEn: String) {
+    UP("Montant", "Up"),
+    DOWN("Descendant", "Down"),
+    UP_DOWN("Aller-retour", "Up-Down"),
+    RANDOM("Aléatoire", "Random"),
+}
+
+enum class ArpRate(val label: String, val divisorSteps: Int) {
+    EIGHTH("1/8", 2),
+    SIXTEENTH("1/16", 1),
+    EIGHTH_TRIPLET("1/8T", 2),
+}
+
+@JsonClass(generateAdapter = true)
+data class ArpSettings(
+    val enabled: Boolean = false,
+    val mode: ArpMode = ArpMode.UP,
+    val rate: ArpRate = ArpRate.SIXTEENTH,
+    val octaves: Int = 1, // 1..3
+    val gate: Float = 0.65f, // 0.15..1.0
+    val strumMs: Int = 0, // 0..80 ms chord strum offset
+)
+
 @JsonClass(generateAdapter = true)
 data class TrackModel(
     val id: String,
@@ -249,6 +272,11 @@ data class TrackModel(
     val eqMidDb: Float = 0f,
     val eqHighDb: Float = 0f,
     val cutoffAutomation: List<Float> = emptyList(),
+    // V2.4 Arp, Strum & Send Automation (backwards-compatible defaults)
+    val arp: ArpSettings = ArpSettings(),
+    val volumeAutomation: List<Float> = emptyList(),
+    val reverbSendAutomation: List<Float> = emptyList(),
+    val delaySendAutomation: List<Float> = emptyList(),
 )
 
 @JsonClass(generateAdapter = true)
@@ -276,6 +304,18 @@ data class MixSettings(
     val sidechainAmount: Float = 0.45f,
     val chorusDepth: Float = 0.15f,
     val distortionDrive: Float = 0.05f,
+    // V2.4 Extra analog & lo-fi DSP FX (backwards-compatible defaults)
+    val bitcrushDepth: Float = 0.0f,
+    val bitcrushDownsample: Int = 1,
+    val phaserDepth: Float = 0.0f,
+    val phaserRateHz: Float = 0.6f,
+    val tapeWobbleDepth: Float = 0.0f,
+    // V2.5 Dedicated Master Bus Compressor & Brickwall Limiter
+    val compEnabled: Boolean = false,
+    val compThresholdDb: Float = -14.0f,
+    val compRatio: Float = 3.0f,
+    val compMakeupDb: Float = 2.0f,
+    val limiterCeilingDb: Float = -0.3f,
     val notes: String = "Clean headroom at -6 dBFS prior to mastering",
 )
 
@@ -323,6 +363,8 @@ data class MusicProject(
     val masterGain: Float = 0.92f,
     val loopStartStep: Int = 0,
     val loopEndStep: Int = 16,
+    // V2.5 Organization metadata
+    val tags: List<String> = emptyList(),
 ) {
     companion object {
         const val CURRENT_SCHEMA_VERSION = 2

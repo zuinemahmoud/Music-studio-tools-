@@ -200,10 +200,11 @@ fun LocalAiSettingsScreen(
         verticalArrangement = Arrangement.spacedBy(16.dp),
     ) {
         item {
+            val settingsLang = LocalAppLanguage.current
             Column {
-                Text("AI Providers & Settings", style = MaterialTheme.typography.headlineMedium)
+                Text(StudioStrings.settingsTitle(settingsLang), style = MaterialTheme.typography.headlineMedium)
                 Text(
-                    "Hybrid AI Routing • Custom OpenAI-Compatible APIs (Keystore Encrypted) • Local LLMs ≤1 GB",
+                    StudioStrings.settingsSubtitle(settingsLang),
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )

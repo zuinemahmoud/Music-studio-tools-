@@ -90,19 +90,34 @@ import com.example.ui.screens.workspace.DrumSequencerV2Section
 import com.example.domain.model.ChordEvent
 import com.example.ui.i18n.LocalAppLanguage
 import com.example.ui.i18n.StudioStrings
+import com.example.domain.model.ArpSettings
+import com.example.domain.model.SectionType
+import com.example.ui.screens.workspace.ArpAndStrumCard
+import com.example.ui.screens.workspace.ArrangementEditorSection
 import com.example.ui.screens.workspace.BpmStereoDelayCard
+import com.example.ui.screens.workspace.ExtraDspFxCard
 import com.example.ui.screens.workspace.LiveKeyboardAndChordsSection
+import com.example.ui.screens.workspace.LivePerformAndXyPadSection
+import com.example.ui.screens.workspace.LiveSpectrumAndStereoMeterCard
+import com.example.ui.screens.workspace.MasterCompressorLimiterCard
 import com.example.ui.screens.workspace.MasterEqVisualCard
+import com.example.ui.screens.workspace.MicSampleRecorderCard
+import com.example.ui.screens.workspace.TrackSendAutomationCard
 import com.example.ui.screens.workspace.MixConsoleSection
 import com.example.ui.screens.workspace.PianoRollV2Section
+import com.example.domain.music.SoundPresetBundle
+import com.example.domain.music.SoundPresetKind
 import com.example.ui.screens.workspace.SampleLibrarySection
+import com.example.ui.screens.workspace.SoundPresetManagerSection
 
 private enum class WorkspaceTab(val label: String) {
+    LIVE("Live"),
     DRUMS("Drums V2"),
     PIANO_ROLL("Piano Roll"),
     SYNTH("Synth"),
     ARRANGE("Arrange"),
     MIX_EXPORT("Mix & Export"),
+    PRESETS("Presets"),
     SAMPLES("Samples"),
 }
 
@@ -219,12 +234,64 @@ fun StudioWorkspaceScreen(
     onApplyCutoffAutomationPreset: (TrackType, String) -> Unit = { _, _ -> },
     onToggleSectionFilterSweep: (String) -> Unit = {},
     onApplyArrangementPreset: (String) -> Unit = {},
+    soundPresets: List<SoundPresetBundle> = emptyList(),
+    favoriteSoundPresetIds: Set<String> = emptySet(),
+    onSaveSoundPreset: (String, String, String, SoundPresetKind, TrackType, String?) -> Unit = { _, _, _, _, _, _ -> },
+    onLoadSoundPreset: (SoundPresetBundle, TrackType) -> Unit = { _, _ -> },
+    onDuplicateSoundPreset: (SoundPresetBundle) -> Unit = {},
+    onDeleteSoundPreset: (String) -> Unit = {},
+    onToggleSoundPresetFavorite: (String) -> Unit = {},
+    onImportSoundPresetsJson: (String) -> Unit = {},
+    onExportAllSoundPresetsJson: () -> String = { "{}" },
+    onExportSingleSoundPresetJson: (SoundPresetBundle) -> String = { "{}" },
+    onShareSoundPresetIntent: (SoundPresetBundle) -> Intent = { Intent(Intent.ACTION_SEND) },
+    onShareAllSoundPresetsIntent: () -> Intent = { Intent(Intent.ACTION_SEND) },
+    onUpdateTrackArp: (TrackType, ArpSettings) -> Unit = { _, _ -> },
+    onRecordLiveNote: (TrackType, Int, Int, Boolean, Boolean) -> Unit = { _, _, _, _, _ -> },
+    onRecordLiveChord: (TrackType, List<Int>, Int, Boolean, Boolean) -> Unit = { _, _, _, _, _ -> },
+    onAddArrangementSection: (SectionType) -> Unit = {},
+    onDuplicateArrangementSection: (String) -> Unit = {},
+    onDeleteArrangementSection: (String) -> Unit = {},
+    onMoveArrangementSection: (String, Int) -> Unit = { _, _ -> },
+    onUpdateArrangementSectionBars: (String, Int) -> Unit = { _, _ -> },
+    onUpdateArrangementSectionEnergy: (String, Float) -> Unit = { _, _ -> },
+    onToggleArrangementSectionTrack: (String, TrackType) -> Unit = { _, _ -> },
+    onUpdateMixExtraFx: (Float, Int, Float, Float, Float) -> Unit = { _, _, _, _, _ -> },
+    onUpdateTrackAutomationStep: (TrackType, String, Int, Float) -> Unit = { _, _, _, _ -> },
+    onApplyTrackAutomationPreset: (TrackType, String, String) -> Unit = { _, _, _ -> },
+    onTapTempo: () -> Unit = {},
+    onResetMix: () -> Unit = {},
+    spectrumBands: FloatArray = FloatArray(24),
+    stereoCorrelation: Float = 0.8f,
+    lufsEstimate: Float = -18f,
+    compGainReductionDb: Float = 0f,
+    micIsRecording: Boolean = false,
+    micInputLevel: Float = 0f,
+    micRecordedMs: Int = 0,
+    onSetLiveXyFx: (Boolean, Float, Float) -> Unit = { _, _, _ -> },
+    onResetLiveXyFx: () -> Unit = {},
+    onUpdateMixCompressor: (Boolean, Float, Float, Float, Float) -> Unit = { _, _, _, _, _ -> },
+    onStartMicRecording: (DrumVoice) -> Unit = {},
+    onStopMicRecording: () -> Unit = {},
+    onImportMidiBytes: (TrackType, ByteArray, Boolean) -> Unit = { _, _, _ -> },
+    onNotify: (String) -> Unit = {},
     modifier: Modifier = Modifier,
 ) {
     val context = LocalContext.current
     val project = uiState.currentProject
     var selectedTab by remember { mutableStateOf(WorkspaceTab.DRUMS) }
     var selectedSynthTrack by remember { mutableStateOf(TrackType.MAIN_MELODY) }
+    val midiImportLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.OpenDocument(),
+    ) { uri: Uri? ->
+        if (uri != null) {
+            runCatching {
+                context.contentResolver.openInputStream(uri)?.use { it.readBytes() }
+            }.getOrNull()?.let { bytes ->
+                onImportMidiBytes(selectedSynthTrack, bytes, true)
+            }
+        }
+    }
     var keyboardOctave by remember { mutableStateOf(4) }
     var presetSearchQuery by remember { mutableStateOf("") }
     var selectedPresetCategory by remember { mutableStateOf("Tous") }
@@ -331,6 +398,31 @@ fun StudioWorkspaceScreen(
                             Icon(Icons.Rounded.Add, contentDescription = "Augmenter le BPM")
                         }
                     }
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .horizontalScroll(rememberScrollState()),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    ) {
+                        FilterChip(
+                            selected = false,
+                            onClick = { onBpmChange((project.bpm - 5).coerceIn(60, 200)) },
+                            label = { Text("−5") },
+                            modifier = Modifier.testTag("workspace_bpm_minus_5"),
+                        )
+                        FilterChip(
+                            selected = false,
+                            onClick = { onBpmChange((project.bpm + 5).coerceIn(60, 200)) },
+                            label = { Text("+5") },
+                            modifier = Modifier.testTag("workspace_bpm_plus_5"),
+                        )
+                        FilterChip(
+                            selected = false,
+                            onClick = onTapTempo,
+                            label = { Text("Tap Tempo") },
+                            modifier = Modifier.testTag("workspace_tap_tempo"),
+                        )
+                    }
                 }
             }
         }
@@ -345,13 +437,13 @@ fun StudioWorkspaceScreen(
                     selected = false,
                     onClick = onOpenSmartPopup,
                     leadingIcon = { Icon(Icons.Rounded.AutoAwesome, contentDescription = null, modifier = Modifier.size(16.dp)) },
-                    label = { Text("Popup IA") },
+                    label = { Text(if (appLang == com.example.data.preferences.AppLanguage.FR) "Popup IA" else "AI Popup") },
                     modifier = Modifier.testTag("workspace_open_smart_popup"),
                 )
                 FilterChip(
                     selected = false,
-                    onClick = { onApplyQuickDirective("BALANCE_MIX", "Équilibrer Mix") },
-                    label = { Text("Équilibrer Mix") },
+                    onClick = { onApplyQuickDirective("BALANCE_MIX", if (appLang == com.example.data.preferences.AppLanguage.FR) "Équilibrer Mix" else "Balance Mix") },
+                    label = { Text(if (appLang == com.example.data.preferences.AppLanguage.FR) "Équilibrer Mix" else "Balance Mix") },
                 )
                 FilterChip(
                     selected = false,
@@ -362,6 +454,12 @@ fun StudioWorkspaceScreen(
                     selected = false,
                     onClick = { onApplyQuickDirective("MASTER_CLUB", "Club Punch") },
                     label = { Text("Club Punch") },
+                )
+                FilterChip(
+                    selected = false,
+                    onClick = onResetMix,
+                    label = { Text(if (appLang == com.example.data.preferences.AppLanguage.FR) "Réinit. Mix" else "Reset Mix") },
+                    modifier = Modifier.testTag("workspace_reset_mix"),
                 )
                 FilterChip(
                     selected = false,
@@ -387,7 +485,7 @@ fun StudioWorkspaceScreen(
                     FilterChip(
                         selected = selectedTab == tab,
                         onClick = { selectedTab = tab },
-                        label = { Text(tab.label) },
+                        label = { Text(StudioStrings.tabLabel(appLang, tab.name)) },
                         modifier = Modifier.testTag("workspace_tab_${tab.name.lowercase()}"),
                     )
                 }
@@ -395,6 +493,22 @@ fun StudioWorkspaceScreen(
         }
 
         when (selectedTab) {
+            WorkspaceTab.LIVE -> {
+                item {
+                    LivePerformAndXyPadSection(
+                        project = project,
+                        activeChainSlot = activeChainSlot,
+                        isPlaying = isPlaying,
+                        trackPeakLevels = trackPeakLevels,
+                        onSwitchPatternSlot = onSelectPatternSlot,
+                        onToggleTrackMute = onToggleTrackMute,
+                        onToggleTrackSolo = onToggleTrackSolo,
+                        onSetLiveXyFx = onSetLiveXyFx,
+                        onResetLiveXyFx = onResetLiveXyFx,
+                    )
+                }
+            }
+
             WorkspaceTab.DRUMS -> {
                 item {
                     DrumSequencerV2Section(
@@ -435,6 +549,44 @@ fun StudioWorkspaceScreen(
             }
 
             WorkspaceTab.PIANO_ROLL -> {
+                item {
+                    Surface(
+                        shape = RoundedCornerShape(14.dp),
+                        color = MaterialTheme.colorScheme.surfaceContainerLow,
+                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+                        modifier = Modifier.fillMaxWidth(),
+                    ) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 12.dp, vertical = 8.dp),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = if (appLang == com.example.data.preferences.AppLanguage.FR) "Importer un fichier MIDI (.mid)" else "Import MIDI File (.mid)",
+                                    style = MaterialTheme.typography.titleSmall,
+                                )
+                                Text(
+                                    text = if (appLang == com.example.data.preferences.AppLanguage.FR) "Vers : ${selectedSynthTrack.displayName} (tempo & grille auto)" else "Target: ${selectedSynthTrack.displayName} (auto BPM & grid)",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                )
+                            }
+                            OutlinedButton(
+                                onClick = {
+                                    midiImportLauncher.launch(arrayOf("audio/midi", "audio/x-midi", "application/octet-stream", "*/*"))
+                                },
+                                modifier = Modifier.testTag("piano_roll_import_midi_btn"),
+                            ) {
+                                Icon(Icons.Rounded.FolderOpen, contentDescription = null, modifier = Modifier.size(16.dp))
+                                Spacer(Modifier.width(4.dp))
+                                Text(if (appLang == com.example.data.preferences.AppLanguage.FR) "Ouvrir .MID" else "Open .MID")
+                            }
+                        }
+                    }
+                }
                 item {
                     PianoRollV2Section(
                         project = project,
@@ -848,6 +1000,11 @@ fun StudioWorkspaceScreen(
                                     )
                                 }
                             }
+                            ArpAndStrumCard(
+                                trackType = track.type,
+                                arp = track.arp,
+                                onUpdateArp = onUpdateTrackArp,
+                            )
                             LiveKeyboardAndChordsSection(
                                 rootKey = project.rootKey,
                                 scale = project.scale,
@@ -857,6 +1014,12 @@ fun StudioWorkspaceScreen(
                                 onAuditionChord = onAuditionChord,
                                 onStampChordAtStep = onStampChordAtStep,
                                 onApplyChordProgression = onApplyChordProgression,
+                                onRecordLiveNote = { midi, step, quantize, overdub ->
+                                    onRecordLiveNote(track.type, midi, step, quantize, overdub)
+                                },
+                                onRecordLiveChord = { midis, step, quantize, overdub ->
+                                    onRecordLiveChord(track.type, midis, step, quantize, overdub)
+                                },
                             )
                         }
                     }
@@ -901,60 +1064,18 @@ fun StudioWorkspaceScreen(
                                     )
                                 }
                             }
-                            project.arrangement.forEach { sec ->
-                                Surface(
-                                    shape = RoundedCornerShape(12.dp),
-                                    color = MaterialTheme.colorScheme.surfaceContainerLow,
-                                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
-                                ) {
-                                    Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                                        Row(
-                                            modifier = Modifier.fillMaxWidth(),
-                                            horizontalArrangement = Arrangement.SpaceBetween,
-                                            verticalAlignment = Alignment.CenterVertically,
-                                        ) {
-                                            Text(sec.label, style = MaterialTheme.typography.titleSmall)
-                                            Text(
-                                                "${sec.bars} bars • ${(sec.energy * 100).toInt()}%",
-                                                style = MaterialTheme.typography.labelSmall,
-                                                color = MaterialTheme.colorScheme.primary,
-                                            )
-                                        }
-                                        Box(
-                                            modifier = Modifier
-                                                .fillMaxWidth()
-                                                .height(6.dp)
-                                                .clip(RoundedCornerShape(99.dp))
-                                                .background(MaterialTheme.colorScheme.surfaceContainerHigh),
-                                        ) {
-                                            Box(
-                                                modifier = Modifier
-                                                    .fillMaxWidth(sec.energy.coerceIn(0.05f, 1f))
-                                                    .height(6.dp)
-                                                    .background(MaterialTheme.colorScheme.primary),
-                                            )
-                                        }
-                                        Row(
-                                            modifier = Modifier.fillMaxWidth(),
-                                            horizontalArrangement = Arrangement.SpaceBetween,
-                                            verticalAlignment = Alignment.CenterVertically,
-                                        ) {
-                                            Text(
-                                                sec.activeTracks.joinToString(" • ") { it.shortName },
-                                                style = MaterialTheme.typography.labelSmall,
-                                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                                modifier = Modifier.weight(1f),
-                                            )
-                                            FilterChip(
-                                                selected = sec.filterSweep,
-                                                onClick = { onToggleSectionFilterSweep(sec.id) },
-                                                label = { Text(if (sec.filterSweep) "Sweep ON" else "Sweep") },
-                                                modifier = Modifier.testTag("section_sweep_${sec.id}"),
-                                            )
-                                        }
-                                    }
-                                }
-                            }
+                            ArrangementEditorSection(
+                                sections = project.arrangement,
+                                availableTrackTypes = project.tracks.map { it.type }.distinct(),
+                                onAddSection = onAddArrangementSection,
+                                onDuplicateSection = onDuplicateArrangementSection,
+                                onDeleteSection = onDeleteArrangementSection,
+                                onMoveSection = onMoveArrangementSection,
+                                onUpdateBars = onUpdateArrangementSectionBars,
+                                onUpdateEnergy = onUpdateArrangementSectionEnergy,
+                                onToggleTrack = onToggleArrangementSectionTrack,
+                                onToggleFilterSweep = onToggleSectionFilterSweep,
+                            )
                         }
                     }
                 }
@@ -1108,6 +1229,24 @@ fun StudioWorkspaceScreen(
                 }
                 }
 
+                // Real-time 24-band FFT Spectrum Analyzer & Stereo Phase Correlation
+                item {
+                    LiveSpectrumAndStereoMeterCard(
+                        bands = spectrumBands,
+                        stereoCorrelation = stereoCorrelation,
+                        lufsEstimate = lufsEstimate,
+                    )
+                }
+
+                // Master Bus Compressor & Brickwall Limiter
+                item {
+                    MasterCompressorLimiterCard(
+                        mix = project.mix,
+                        compGainReductionDb = compGainReductionDb,
+                        onUpdateCompressor = onUpdateMixCompressor,
+                    )
+                }
+
                 // Master 3-Band Visual EQ
                 item {
                     MasterEqVisualCard(
@@ -1122,6 +1261,23 @@ fun StudioWorkspaceScreen(
                         bpm = project.bpm,
                         mix = project.mix,
                         onUpdateDelay = onUpdateMixDelay,
+                    )
+                }
+
+                // Extra Analog & Lo-Fi Creative DSP FX (Bitcrusher, Phaser, Tape Wobble)
+                item {
+                    ExtraDspFxCard(
+                        mix = project.mix,
+                        onUpdateExtraFx = onUpdateMixExtraFx,
+                    )
+                }
+
+                // Per-Track 16-Step Send Automation (Volume / Reverb Send / Delay Send)
+                item {
+                    TrackSendAutomationCard(
+                        tracks = project.tracks,
+                        onUpdateStep = onUpdateTrackAutomationStep,
+                        onApplyPreset = onApplyTrackAutomationPreset,
                     )
                 }
 
@@ -1333,7 +1489,39 @@ fun StudioWorkspaceScreen(
                 }
             }
 
+            WorkspaceTab.PRESETS -> {
+                item {
+                    SoundPresetManagerSection(
+                        project = project,
+                        soundPresets = soundPresets,
+                        favoriteIds = favoriteSoundPresetIds,
+                        onSavePreset = onSaveSoundPreset,
+                        onLoadPreset = onLoadSoundPreset,
+                        onDuplicatePreset = onDuplicateSoundPreset,
+                        onDeletePreset = onDeleteSoundPreset,
+                        onToggleFavorite = onToggleSoundPresetFavorite,
+                        onAuditionChord = onAuditionChord,
+                        onImportJson = onImportSoundPresetsJson,
+                        onExportAllJson = onExportAllSoundPresetsJson,
+                        onExportSingleJson = onExportSingleSoundPresetJson,
+                        onSharePresetIntent = onShareSoundPresetIntent,
+                        onShareAllIntent = onShareAllSoundPresetsIntent,
+                        onNotify = onNotify,
+                    )
+                }
+            }
+
             WorkspaceTab.SAMPLES -> {
+                item {
+                    MicSampleRecorderCard(
+                        isRecording = micIsRecording,
+                        inputLevel = micInputLevel,
+                        recordedMs = micRecordedMs,
+                        onStartRecording = onStartMicRecording,
+                        onStopRecording = onStopMicRecording,
+                        onAuditionVoice = onAuditionDrum,
+                    )
+                }
                 item {
                     SampleLibrarySection(
                         samples = samples,

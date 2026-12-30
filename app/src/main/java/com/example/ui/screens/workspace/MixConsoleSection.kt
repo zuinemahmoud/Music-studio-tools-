@@ -36,8 +36,17 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.minimumInteractiveComponentSize
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.material3.Switch
+import androidx.compose.material.icons.rounded.AutoAwesome
+import androidx.compose.material.icons.rounded.Speed
+import androidx.compose.material.icons.rounded.Waves
+import com.example.data.preferences.AppLanguage
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -59,6 +68,7 @@ import androidx.compose.ui.unit.dp
 import com.example.domain.audio.DspAudioEngine
 import com.example.domain.model.MixSettings
 import com.example.domain.model.TrackModel
+import com.example.domain.model.TrackType
 import com.example.ui.i18n.LocalAppLanguage
 import com.example.ui.i18n.StudioStrings
 import com.example.ui.theme.StatusErrorDark
@@ -678,3 +688,563 @@ fun BpmStereoDelayCard(
         }
     }
 }
+
+@Composable
+fun ExtraDspFxCard(
+    mix: MixSettings,
+    onUpdateExtraFx: (
+        bitcrushDepth: Float,
+        bitcrushDownsample: Int,
+        phaserDepth: Float,
+        phaserRateHz: Float,
+        tapeWobbleDepth: Float,
+    ) -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val lang = LocalAppLanguage.current
+    Surface(
+        shape = RoundedCornerShape(18.dp),
+        color = MaterialTheme.colorScheme.surfaceContainer,
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+        modifier = modifier
+            .fillMaxWidth()
+            .testTag("extra_dsp_fx_card"),
+    ) {
+        Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    modifier = Modifier.weight(1f),
+                ) {
+                    Icon(Icons.Rounded.Waves, contentDescription = null, tint = MaterialTheme.colorScheme.primary)
+                    Column {
+                        Text(StudioStrings.extraFxTitle(lang), style = MaterialTheme.typography.titleMedium)
+                        Text(
+                            StudioStrings.extraFxDesc(lang),
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                }
+                TextButton(
+                    onClick = { onUpdateExtraFx(0f, 1, 0f, 0.8f, 0f) },
+                    modifier = Modifier.testTag("extra_fx_reset"),
+                ) {
+                    Icon(Icons.Rounded.Refresh, contentDescription = null, modifier = Modifier.size(16.dp))
+                    Spacer(Modifier.width(4.dp))
+                    Text(StudioStrings.reset(lang))
+                }
+            }
+
+            Column {
+                Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                    Text(StudioStrings.fxBitcrushDepth(lang), style = MaterialTheme.typography.bodySmall)
+                    Text("${(mix.bitcrushDepth * 100).toInt()}%", style = MaterialTheme.typography.labelSmall)
+                }
+                Slider(
+                    value = mix.bitcrushDepth,
+                    onValueChange = { onUpdateExtraFx(it, mix.bitcrushDownsample, mix.phaserDepth, mix.phaserRateHz, mix.tapeWobbleDepth) },
+                    valueRange = 0f..1f,
+                    modifier = Modifier.testTag("fx_bitcrush_depth_slider"),
+                )
+            }
+
+            Column {
+                Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                    Text(StudioStrings.fxBitcrushRate(lang), style = MaterialTheme.typography.bodySmall)
+                    Text("${mix.bitcrushDownsample}×", style = MaterialTheme.typography.labelSmall)
+                }
+                Slider(
+                    value = mix.bitcrushDownsample.toFloat(),
+                    onValueChange = { onUpdateExtraFx(mix.bitcrushDepth, it.toInt().coerceIn(1, 16), mix.phaserDepth, mix.phaserRateHz, mix.tapeWobbleDepth) },
+                    valueRange = 1f..16f,
+                    steps = 14,
+                    modifier = Modifier.testTag("fx_bitcrush_rate_slider"),
+                )
+            }
+
+            Column {
+                Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                    Text(StudioStrings.fxPhaserDepth(lang), style = MaterialTheme.typography.bodySmall)
+                    Text("${(mix.phaserDepth * 100).toInt()}%", style = MaterialTheme.typography.labelSmall)
+                }
+                Slider(
+                    value = mix.phaserDepth,
+                    onValueChange = { onUpdateExtraFx(mix.bitcrushDepth, mix.bitcrushDownsample, it, mix.phaserRateHz, mix.tapeWobbleDepth) },
+                    valueRange = 0f..1f,
+                    modifier = Modifier.testTag("fx_phaser_depth_slider"),
+                )
+            }
+
+            Column {
+                Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                    Text(StudioStrings.fxPhaserRate(lang), style = MaterialTheme.typography.bodySmall)
+                    Text("${"%.1f".format(mix.phaserRateHz)} Hz", style = MaterialTheme.typography.labelSmall)
+                }
+                Slider(
+                    value = mix.phaserRateHz,
+                    onValueChange = { onUpdateExtraFx(mix.bitcrushDepth, mix.bitcrushDownsample, mix.phaserDepth, it, mix.tapeWobbleDepth) },
+                    valueRange = 0.1f..6f,
+                    modifier = Modifier.testTag("fx_phaser_rate_slider"),
+                )
+            }
+
+            Column {
+                Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                    Text(StudioStrings.fxTapeWobble(lang), style = MaterialTheme.typography.bodySmall)
+                    Text("${(mix.tapeWobbleDepth * 100).toInt()}%", style = MaterialTheme.typography.labelSmall)
+                }
+                Slider(
+                    value = mix.tapeWobbleDepth,
+                    onValueChange = { onUpdateExtraFx(mix.bitcrushDepth, mix.bitcrushDownsample, mix.phaserDepth, mix.phaserRateHz, it) },
+                    valueRange = 0f..1f,
+                    modifier = Modifier.testTag("fx_tape_wobble_slider"),
+                )
+            }
+        }
+    }
+}
+
+@Composable
+fun TrackSendAutomationCard(
+    tracks: List<TrackModel>,
+    onUpdateStep: (TrackType, lane: String, stepIndex: Int, value: Float) -> Unit,
+    onApplyPreset: (TrackType, lane: String, presetKey: String) -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val lang = LocalAppLanguage.current
+    if (tracks.isEmpty()) return
+    var selectedTrackType by remember(tracks.first().type) {
+        mutableStateOf(tracks.firstOrNull { !it.type.isPercussive }?.type ?: tracks.first().type)
+    }
+    var selectedLane by remember { mutableStateOf("VOLUME") }
+    val selectedTrack = tracks.firstOrNull { it.type == selectedTrackType } ?: tracks.first()
+
+    val maxVal = if (selectedLane == "VOLUME") 1.35f else 1.25f
+    val defaultVal = when (selectedLane) {
+        "REVERB" -> 0.35f
+        "DELAY" -> 0.25f
+        else -> 1.0f
+    }
+    val values = when (selectedLane) {
+        "REVERB" -> if (selectedTrack.reverbSendAutomation.size == 16) selectedTrack.reverbSendAutomation else List(16) { defaultVal }
+        "DELAY" -> if (selectedTrack.delaySendAutomation.size == 16) selectedTrack.delaySendAutomation else List(16) { defaultVal }
+        else -> if (selectedTrack.volumeAutomation.size == 16) selectedTrack.volumeAutomation else List(16) { defaultVal }
+    }
+
+    Surface(
+        shape = RoundedCornerShape(18.dp),
+        color = MaterialTheme.colorScheme.surfaceContainer,
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+        modifier = modifier
+            .fillMaxWidth()
+            .testTag("track_send_automation_card"),
+    ) {
+        Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                Icon(Icons.Rounded.AutoAwesome, contentDescription = null, tint = MaterialTheme.colorScheme.primary)
+                Text(
+                    text = StudioStrings.sendAutoTitle(lang),
+                    style = MaterialTheme.typography.titleMedium,
+                )
+            }
+
+            // Track selector
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .horizontalScroll(rememberScrollState()),
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+            ) {
+                tracks.forEach { trk ->
+                    FilterChip(
+                        selected = trk.type == selectedTrackType,
+                        onClick = { selectedTrackType = trk.type },
+                        label = { Text(trk.type.displayName) },
+                        modifier = Modifier.heightIn(min = 48.dp),
+                    )
+                }
+            }
+
+            // Lane selector
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                listOf(
+                    "VOLUME" to StudioStrings.laneVolume(lang),
+                    "REVERB" to StudioStrings.laneReverb(lang),
+                    "DELAY" to StudioStrings.laneDelay(lang),
+                ).forEach { (key, label) ->
+                    FilterChip(
+                        selected = selectedLane == key,
+                        onClick = { selectedLane = key },
+                        label = { Text(label) },
+                        modifier = Modifier
+                            .heightIn(min = 48.dp)
+                            .testTag("auto_lane_${key.lowercase()}"),
+                    )
+                }
+            }
+
+            // Preset shape buttons
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .horizontalScroll(rememberScrollState()),
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+            ) {
+                listOf("RISE", "FALL", "PULSE", "THROW", "DUCK", "RESET").forEach { preset ->
+                    FilterChip(
+                        selected = false,
+                        onClick = { onApplyPreset(selectedTrackType, selectedLane, preset) },
+                        label = { Text(if (preset == "RESET") StudioStrings.reset(lang) else preset) },
+                        modifier = Modifier.heightIn(min = 48.dp),
+                    )
+                }
+            }
+
+            // 16 clickable step bars (tap cycles level cleanly for reliable touch control)
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .horizontalScroll(rememberScrollState()),
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                verticalAlignment = Alignment.Bottom,
+            ) {
+                val levels = listOf(0.10f, 0.35f, 0.65f, 0.95f, maxVal)
+                values.forEachIndexed { idx, v ->
+                    val frac = (v / maxVal).coerceIn(0.08f, 1f)
+                    val barColor = when (selectedLane) {
+                        "REVERB" -> MaterialTheme.colorScheme.tertiary
+                        "DELAY" -> MaterialTheme.colorScheme.secondary
+                        else -> MaterialTheme.colorScheme.primary
+                    }
+                    Surface(
+                        onClick = {
+                            val nextLevel = levels.firstOrNull { it > v + 0.08f } ?: levels.first()
+                            onUpdateStep(selectedTrackType, selectedLane, idx, nextLevel)
+                        },
+                        shape = RoundedCornerShape(8.dp),
+                        color = MaterialTheme.colorScheme.surfaceContainerHighest,
+                        modifier = Modifier
+                            .minimumInteractiveComponentSize()
+                            .width(40.dp)
+                            .height(84.dp)
+                            .testTag("auto_step_$idx"),
+                    ) {
+                        Box(contentAlignment = Alignment.BottomCenter, modifier = Modifier.fillMaxSize()) {
+                            Box(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .fillMaxHeight(frac)
+                                    .clip(RoundedCornerShape(8.dp))
+                                    .background(barColor.copy(alpha = 0.85f)),
+                            )
+                            Text(
+                                text = "${idx + 1}",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurface,
+                                modifier = Modifier.padding(bottom = 3.dp),
+                            )
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+fun LiveSpectrumAndStereoMeterCard(
+    bands: FloatArray,
+    stereoCorrelation: Float,
+    lufsEstimate: Float,
+    modifier: Modifier = Modifier,
+) {
+    val lang = LocalAppLanguage.current
+    val primaryColor = MaterialTheme.colorScheme.primary
+    val secondaryColor = MaterialTheme.colorScheme.secondary
+    val tertiaryColor = MaterialTheme.colorScheme.tertiary
+    val trackBg = MaterialTheme.colorScheme.surfaceContainerHighest
+    val corrClamped = stereoCorrelation.coerceIn(-1f, 1f)
+    val corrColor = when {
+        corrClamped < 0f -> StatusErrorDark
+        corrClamped < 0.35f -> StatusWarningDark
+        else -> StatusSuccessDark
+    }
+
+    Surface(
+        shape = RoundedCornerShape(18.dp),
+        color = MaterialTheme.colorScheme.surfaceContainer,
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+        modifier = modifier
+            .fillMaxWidth()
+            .testTag("live_spectrum_stereo_card"),
+    ) {
+        Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    modifier = Modifier.weight(1f),
+                ) {
+                    Icon(Icons.Rounded.GraphicEq, contentDescription = null, tint = primaryColor)
+                    Column {
+                        Text(
+                            text = if (lang == AppLanguage.FR) "Analyseur FFT & Corrélation stéréo" else "FFT Spectrum & Stereo Meter",
+                            style = MaterialTheme.typography.titleMedium,
+                        )
+                        Text(
+                            text = if (lang == AppLanguage.FR) "24 bandes temps réel • Phase • LUFS court terme" else "24-band live FFT • Phase • Short-term LUFS",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                }
+                Surface(
+                    shape = RoundedCornerShape(10.dp),
+                    color = MaterialTheme.colorScheme.primaryContainer,
+                ) {
+                    Text(
+                        text = if (lufsEstimate <= -55f) "-- LUFS" else "${"%.1f".format(lufsEstimate)} LUFS",
+                        style = MaterialTheme.typography.labelSmall,
+                        fontWeight = FontWeight.Bold,
+                        color = MaterialTheme.colorScheme.onPrimaryContainer,
+                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
+                    )
+                }
+            }
+
+            // 24-band FFT spectrum canvas
+            Surface(
+                shape = RoundedCornerShape(12.dp),
+                color = MaterialTheme.colorScheme.surfaceContainerLowest,
+                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.6f)),
+            ) {
+                Canvas(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(100.dp)
+                        .padding(horizontal = 8.dp, vertical = 8.dp),
+                ) {
+                    val count = bands.size.coerceAtLeast(1)
+                    val gap = 3.dp.toPx()
+                    val barW = ((size.width - gap * (count - 1)) / count).coerceAtLeast(2f)
+                    for (i in 0 until count) {
+                        val mag = bands[i].coerceIn(0f, 1f)
+                        val barH = (size.height * mag).coerceAtLeast(2f)
+                        val x = i * (barW + gap)
+                        val y = size.height - barH
+                        drawRoundRect(
+                            color = trackBg.copy(alpha = 0.35f),
+                            topLeft = Offset(x, 0f),
+                            size = Size(barW, size.height),
+                            cornerRadius = CornerRadius(4f, 4f),
+                        )
+                        val barColor = when {
+                            mag > 0.85f -> StatusErrorDark
+                            i > count * 0.68f -> tertiaryColor
+                            i > count * 0.33f -> secondaryColor
+                            else -> primaryColor
+                        }
+                        drawRoundRect(
+                            color = barColor,
+                            topLeft = Offset(x, y),
+                            size = Size(barW, barH),
+                            cornerRadius = CornerRadius(4f, 4f),
+                        )
+                    }
+                }
+            }
+
+            // Stereo correlation phase meter (-1 .. +1)
+            Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                ) {
+                    Text(
+                        text = if (lang == AppLanguage.FR) "Corrélation phase (-1 / 0 / +1)" else "Phase Correlation (-1 / 0 / +1)",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                    Text(
+                        text = "%+.2f".format(corrClamped),
+                        style = MaterialTheme.typography.labelSmall,
+                        fontWeight = FontWeight.Bold,
+                        color = corrColor,
+                    )
+                }
+                Canvas(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(14.dp)
+                        .clip(RoundedCornerShape(7.dp))
+                        .background(trackBg),
+                ) {
+                    val midX = size.width * 0.5f
+                    val markerX = ((corrClamped + 1f) * 0.5f * size.width).coerceIn(4f, size.width - 4f)
+                    drawLine(
+                        color = Color.White.copy(alpha = 0.45f),
+                        start = Offset(midX, 0f),
+                        end = Offset(midX, size.height),
+                        strokeWidth = 2f,
+                    )
+                    val startX = minOf(midX, markerX)
+                    val barWidth = abs(markerX - midX).coerceAtLeast(4f)
+                    drawRoundRect(
+                        color = corrColor,
+                        topLeft = Offset(startX, 2f),
+                        size = Size(barWidth, (size.height - 4f).coerceAtLeast(2f)),
+                        cornerRadius = CornerRadius(4f, 4f),
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+fun MasterCompressorLimiterCard(
+    mix: MixSettings,
+    compGainReductionDb: Float,
+    onUpdateCompressor: (
+        enabled: Boolean,
+        thresholdDb: Float,
+        ratio: Float,
+        makeupDb: Float,
+        limiterCeilingDb: Float,
+    ) -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val lang = LocalAppLanguage.current
+    val grFrac = (abs(compGainReductionDb) / 18f).coerceIn(0f, 1f)
+    val grColor = when {
+        abs(compGainReductionDb) > 8f -> StatusErrorDark
+        abs(compGainReductionDb) > 3f -> StatusWarningDark
+        else -> StatusSuccessDark
+    }
+
+    Surface(
+        shape = RoundedCornerShape(18.dp),
+        color = MaterialTheme.colorScheme.surfaceContainer,
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+        modifier = modifier
+            .fillMaxWidth()
+            .testTag("master_comp_limiter_card"),
+    ) {
+        Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    modifier = Modifier.weight(1f),
+                ) {
+                    Icon(Icons.Rounded.Speed, contentDescription = null, tint = MaterialTheme.colorScheme.primary)
+                    Column {
+                        Text(
+                            text = if (lang == AppLanguage.FR) "Compresseur Bus & Limiteur Brickwall" else "Master Bus Comp & Brickwall Limiter",
+                            style = MaterialTheme.typography.titleMedium,
+                        )
+                        Text(
+                            text = if (lang == AppLanguage.FR) "GR : ${"%.1f".format(compGainReductionDb)} dB" else "GR: ${"%.1f".format(compGainReductionDb)} dB",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = if (mix.compEnabled && abs(compGainReductionDb) > 0.2f) grColor else MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                }
+                Switch(
+                    checked = mix.compEnabled,
+                    onCheckedChange = { enabled ->
+                        onUpdateCompressor(enabled, mix.compThresholdDb, mix.compRatio, mix.compMakeupDb, mix.limiterCeilingDb)
+                    },
+                    modifier = Modifier.testTag("master_comp_enabled_switch"),
+                )
+            }
+
+            // Live GR meter bar
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(7.dp)
+                    .clip(RoundedCornerShape(4.dp))
+                    .background(MaterialTheme.colorScheme.surfaceContainerHighest),
+            ) {
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth(if (mix.compEnabled) grFrac else 0f)
+                        .height(7.dp)
+                        .background(grColor),
+                )
+            }
+
+            Column {
+                Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                    Text(if (lang == AppLanguage.FR) "Seuil (Threshold)" else "Threshold", style = MaterialTheme.typography.bodySmall)
+                    Text("${"%.1f".format(mix.compThresholdDb)} dB", style = MaterialTheme.typography.labelSmall)
+                }
+                Slider(
+                    value = mix.compThresholdDb,
+                    onValueChange = { onUpdateCompressor(mix.compEnabled, it, mix.compRatio, mix.compMakeupDb, mix.limiterCeilingDb) },
+                    valueRange = -30f..0f,
+                    modifier = Modifier.testTag("comp_threshold_slider"),
+                )
+            }
+
+            Column {
+                Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                    Text("Ratio", style = MaterialTheme.typography.bodySmall)
+                    Text("${"%.1f".format(mix.compRatio)}:1", style = MaterialTheme.typography.labelSmall)
+                }
+                Slider(
+                    value = mix.compRatio,
+                    onValueChange = { onUpdateCompressor(mix.compEnabled, mix.compThresholdDb, it, mix.compMakeupDb, mix.limiterCeilingDb) },
+                    valueRange = 1.5f..10f,
+                    modifier = Modifier.testTag("comp_ratio_slider"),
+                )
+            }
+
+            Column {
+                Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                    Text("Makeup Gain", style = MaterialTheme.typography.bodySmall)
+                    Text("+${"%.1f".format(mix.compMakeupDb)} dB", style = MaterialTheme.typography.labelSmall)
+                }
+                Slider(
+                    value = mix.compMakeupDb,
+                    onValueChange = { onUpdateCompressor(mix.compEnabled, mix.compThresholdDb, mix.compRatio, it, mix.limiterCeilingDb) },
+                    valueRange = 0f..12f,
+                    modifier = Modifier.testTag("comp_makeup_slider"),
+                )
+            }
+
+            Column {
+                Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                    Text(if (lang == AppLanguage.FR) "Plafond Limiteur" else "Limiter Ceiling", style = MaterialTheme.typography.bodySmall)
+                    Text("${"%.1f".format(mix.limiterCeilingDb)} dBTP", style = MaterialTheme.typography.labelSmall)
+                }
+                Slider(
+                    value = mix.limiterCeilingDb,
+                    onValueChange = { onUpdateCompressor(mix.compEnabled, mix.compThresholdDb, mix.compRatio, mix.compMakeupDb, it) },
+                    valueRange = -3.0f..-0.1f,
+                    modifier = Modifier.testTag("limiter_ceiling_slider"),
+                )
+            }
+        }
+    }
+}
+
+

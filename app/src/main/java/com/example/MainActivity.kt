@@ -180,10 +180,20 @@ private fun MelodyLabRootApp(
     val sidechainGainReduction by vm.sidechainGainReduction.collectAsStateWithLifecycle()
     val sidechainGainReductionDb by vm.sidechainGainReductionDb.collectAsStateWithLifecycle()
     val trackPeakLevels by vm.trackPeakLevels.collectAsStateWithLifecycle()
+    val spectrumBands by vm.spectrumBands.collectAsStateWithLifecycle()
+    val stereoCorrelation by vm.stereoCorrelation.collectAsStateWithLifecycle()
+    val lufsEstimate by vm.lufsEstimate.collectAsStateWithLifecycle()
+    val compGainReductionDb by vm.compGainReductionDb.collectAsStateWithLifecycle()
+    val micIsRecording by vm.micIsRecording.collectAsStateWithLifecycle()
+    val micInputLevel by vm.micInputLevel.collectAsStateWithLifecycle()
+    val micRecordedMs by vm.micRecordedMs.collectAsStateWithLifecycle()
+    val critiqueProfile by vm.critiqueProfile.collectAsStateWithLifecycle()
     val samples by vm.samples.collectAsStateWithLifecycle()
     val waveform by vm.waveform.collectAsStateWithLifecycle()
     val userPresets by vm.userPresets.collectAsStateWithLifecycle()
     val favoritePresetIds by vm.favoritePresetIds.collectAsStateWithLifecycle()
+    val soundPresets by vm.soundPresets.collectAsStateWithLifecycle()
+    val favoriteSoundPresetIds by vm.favoriteSoundPresetIds.collectAsStateWithLifecycle()
     val chatHistory by vm.chatHistory.collectAsStateWithLifecycle()
     val aiStreamingDraft by vm.aiStreamingDraft.collectAsStateWithLifecycle()
     val aiChatBusy by vm.aiChatBusy.collectAsStateWithLifecycle()
@@ -508,10 +518,10 @@ private fun MelodyLabRootApp(
                             StudioDestination.entries.forEach { dest ->
                                 val selected = currentRoute == dest.route
                                 val localizedLabel = when (dest) {
-                                    StudioDestination.HOME -> if (prefs.appLanguage == com.example.data.preferences.AppLanguage.FR) "Accueil" else "Home"
+                                    StudioDestination.HOME -> StudioStrings.navHome(prefs.appLanguage)
                                     StudioDestination.DIRECTOR -> StudioStrings.navDirector(prefs.appLanguage)
                                     StudioDestination.WORKSPACE -> StudioStrings.navStudio(prefs.appLanguage)
-                                    StudioDestination.CREATE -> if (prefs.appLanguage == com.example.data.preferences.AppLanguage.FR) "Créer" else "Create"
+                                    StudioDestination.CREATE -> StudioStrings.navCreate(prefs.appLanguage)
                                     StudioDestination.SETTINGS -> StudioStrings.navSettings(prefs.appLanguage)
                                 }
                                 NavigationBarItem(
@@ -541,10 +551,10 @@ private fun MelodyLabRootApp(
                             StudioDestination.entries.forEach { dest ->
                                 val selected = currentRoute == dest.route
                                 val localizedLabel = when (dest) {
-                                    StudioDestination.HOME -> if (prefs.appLanguage == com.example.data.preferences.AppLanguage.FR) "Accueil" else "Home"
+                                    StudioDestination.HOME -> StudioStrings.navHome(prefs.appLanguage)
                                     StudioDestination.DIRECTOR -> StudioStrings.navDirector(prefs.appLanguage)
                                     StudioDestination.WORKSPACE -> StudioStrings.navStudio(prefs.appLanguage)
-                                    StudioDestination.CREATE -> if (prefs.appLanguage == com.example.data.preferences.AppLanguage.FR) "Créer" else "Create"
+                                    StudioDestination.CREATE -> StudioStrings.navCreate(prefs.appLanguage)
                                     StudioDestination.SETTINGS -> StudioStrings.navSettings(prefs.appLanguage)
                                 }
                                 NavigationRailItem(
@@ -606,6 +616,14 @@ private fun MelodyLabRootApp(
                                     },
                                     quickActionsOrder = prefs.quickActionsOrder,
                                     onQuickAction = vm::applyDirective,
+                                    onExportProjectBundleJson = vm::exportProjectBundleJson,
+                                    onShareProjectBundleIntent = vm::shareProjectBundleIntent,
+                                    onImportProjectBundleJson = vm::importProjectBundleJson,
+                                    onDuplicateProject = vm::duplicateProject,
+                                    onDeleteProject = vm::deleteProject,
+                                    onToggleProjectFavoriteById = vm::toggleProjectFavoriteById,
+                                    onRenameProjectById = vm::renameProjectById,
+                                    onUpdateProjectTagsById = vm::updateProjectTagsById,
                                 )
                             }
 
@@ -639,6 +657,10 @@ private fun MelodyLabRootApp(
                                     onOpenThemePicker = { showThemePicker = true },
                                     onOpenHelp = { showHelpDialog = true },
                                     onOpenSmartPopup = { showSmartPopup = true },
+                                    onApplyCritiqueFix = { fixId -> vm.applyCritiqueFix(fixId, critiqueProfile) },
+                                    onApplyAllSafeCritiqueFixes = { vm.applyAllSafeCritiqueFixes(critiqueProfile) },
+                                    critiqueProfile = critiqueProfile,
+                                    onSelectCritiqueProfile = vm::setCritiqueProfile,
                                 )
                             }
 
@@ -751,6 +773,47 @@ private fun MelodyLabRootApp(
                                     onApplyCutoffAutomationPreset = vm::applyCutoffAutomationPreset,
                                     onToggleSectionFilterSweep = vm::toggleSectionFilterSweep,
                                     onApplyArrangementPreset = vm::applyArrangementPreset,
+                                    soundPresets = soundPresets,
+                                    favoriteSoundPresetIds = favoriteSoundPresetIds,
+                                    onSaveSoundPreset = vm::saveSoundPreset,
+                                    onLoadSoundPreset = vm::loadSoundPreset,
+                                    onDuplicateSoundPreset = vm::duplicateSoundPreset,
+                                    onDeleteSoundPreset = vm::deleteSoundPreset,
+                                    onToggleSoundPresetFavorite = vm::toggleSoundPresetFavorite,
+                                    onImportSoundPresetsJson = vm::importSoundPresetsJson,
+                                    onExportAllSoundPresetsJson = vm::exportAllSoundPresetsJson,
+                                    onExportSingleSoundPresetJson = vm::exportSingleSoundPresetJson,
+                                    onShareSoundPresetIntent = vm::shareSoundPresetIntent,
+                                    onShareAllSoundPresetsIntent = vm::shareAllSoundPresetsIntent,
+                                    onUpdateTrackArp = vm::updateTrackArp,
+                                    onRecordLiveNote = vm::recordLiveNote,
+                                    onRecordLiveChord = vm::recordLiveChord,
+                                    onAddArrangementSection = vm::addArrangementSection,
+                                    onDuplicateArrangementSection = vm::duplicateArrangementSection,
+                                    onDeleteArrangementSection = vm::deleteArrangementSection,
+                                    onMoveArrangementSection = vm::moveArrangementSection,
+                                    onUpdateArrangementSectionBars = vm::updateArrangementSectionBars,
+                                    onUpdateArrangementSectionEnergy = vm::updateArrangementSectionEnergy,
+                                    onToggleArrangementSectionTrack = vm::toggleArrangementSectionTrack,
+                                    onUpdateMixExtraFx = vm::updateMixExtraFx,
+                                    onUpdateTrackAutomationStep = vm::updateTrackAutomationStep,
+                                    onApplyTrackAutomationPreset = vm::applyTrackAutomationPreset,
+                                    onTapTempo = { vm.tapTempo() },
+                                    onResetMix = vm::resetMixToClean,
+                                    spectrumBands = spectrumBands,
+                                    stereoCorrelation = stereoCorrelation,
+                                    lufsEstimate = lufsEstimate,
+                                    compGainReductionDb = compGainReductionDb,
+                                    micIsRecording = micIsRecording,
+                                    micInputLevel = micInputLevel,
+                                    micRecordedMs = micRecordedMs,
+                                    onSetLiveXyFx = vm::setLiveXyFx,
+                                    onResetLiveXyFx = vm::resetLiveXyFx,
+                                    onUpdateMixCompressor = vm::updateMixCompressor,
+                                    onStartMicRecording = vm::startMicRecording,
+                                    onStopMicRecording = vm::stopMicRecording,
+                                    onImportMidiBytes = vm::importMidiBytes,
+                                    onNotify = { msg -> vm.showBanner(msg) },
                                 )
                             }
 

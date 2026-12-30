@@ -71,4 +71,128 @@ object StudioStrings {
     } else {
         "Tap a role to prefill a focused creative instruction for your track."
     }
+
+    // Offline Preset Sound Manager
+    fun presetManagerTitle(lang: AppLanguage) = if (lang == AppLanguage.FR) "Gestionnaire de presets hors ligne" else "Offline Sound Preset Manager"
+    fun presetManagerSubtitle(lang: AppLanguage) = if (lang == AppLanguage.FR) {
+        "Sauvegardez, chargez et partagez vos configurations synthé et effets DSP en JSON local."
+    } else {
+        "Save, load, and share custom synthesizer and DSP effect configurations locally as JSON."
+    }
+    fun saveCurrentPreset(lang: AppLanguage) = if (lang == AppLanguage.FR) "Sauver actuel" else "Save Current"
+    fun importPresetBtn(lang: AppLanguage) = if (lang == AppLanguage.FR) "Importer" else "Import"
+    fun exportAllPresetsBtn(lang: AppLanguage) = if (lang == AppLanguage.FR) "Exporter JSON" else "Export JSON"
+    fun shareBankBtn(lang: AppLanguage) = if (lang == AppLanguage.FR) "Partager banque" else "Share Bank"
+    fun loadPresetBtn(lang: AppLanguage) = if (lang == AppLanguage.FR) "Charger" else "Load"
+    fun sharePresetBtn(lang: AppLanguage) = if (lang == AppLanguage.FR) "Partager" else "Share"
+    fun copyJsonBtn(lang: AppLanguage) = if (lang == AppLanguage.FR) "Copier JSON" else "Copy JSON"
+    fun duplicateBtn(lang: AppLanguage) = if (lang == AppLanguage.FR) "Dupliquer" else "Duplicate"
+    fun deleteBtn(lang: AppLanguage) = if (lang == AppLanguage.FR) "Supprimer" else "Delete"
+    fun searchPresetsHint(lang: AppLanguage) = if (lang == AppLanguage.FR) "Rechercher un preset ou effet..." else "Search presets or FX..."
+    fun allFilter(lang: AppLanguage) = if (lang == AppLanguage.FR) "Tous" else "All"
+    fun favoritesFilter(lang: AppLanguage) = if (lang == AppLanguage.FR) "Favoris" else "Favorites"
+    fun mineFilter(lang: AppLanguage) = if (lang == AppLanguage.FR) "Mes presets" else "Mine"
+    fun factoryBadge(lang: AppLanguage) = if (lang == AppLanguage.FR) "Usine" else "Factory"
+    fun customBadge(lang: AppLanguage) = if (lang == AppLanguage.FR) "Perso" else "Custom"
+
+    // Navigation & Common
+    fun navHome(lang: AppLanguage) = if (lang == AppLanguage.FR) "Accueil" else "Home"
+    fun navCreate(lang: AppLanguage) = if (lang == AppLanguage.FR) "Créer" else "Create"
+    fun addBtn(lang: AppLanguage) = if (lang == AppLanguage.FR) "Ajouter" else "Add"
+    fun cancelBtn(lang: AppLanguage) = if (lang == AppLanguage.FR) "Annuler" else "Cancel"
+    fun closeBtn(lang: AppLanguage) = if (lang == AppLanguage.FR) "Fermer" else "Close"
+    fun saveBtn(lang: AppLanguage) = if (lang == AppLanguage.FR) "Enregistrer" else "Save"
+    fun undoBtn(lang: AppLanguage) = if (lang == AppLanguage.FR) "Annuler" else "Undo"
+    fun redoBtn(lang: AppLanguage) = if (lang == AppLanguage.FR) "Rétablir" else "Redo"
+
+    // Home Screen
+    fun homeCreateWithAi(lang: AppLanguage) = if (lang == AppLanguage.FR) "Créer avec l'IA" else "Create with AI"
+    fun homeRandomTrack(lang: AppLanguage) = if (lang == AppLanguage.FR) "Aléatoire" else "Random"
+    fun homeContinueProject(lang: AppLanguage) = if (lang == AppLanguage.FR) "Ouvrir Studio" else "Open Studio"
+    fun homeProjectsTitle(lang: AppLanguage) = if (lang == AppLanguage.FR) "Mes projets récents" else "Recent Projects"
+    fun homeBundleTitle(lang: AppLanguage) = if (lang == AppLanguage.FR) "Pack Projet hors ligne (.json)" else "Offline Project Bundle (.json)"
+    fun homeBundleExport(lang: AppLanguage) = if (lang == AppLanguage.FR) "Exporter Pack" else "Export Bundle"
+    fun homeBundleImport(lang: AppLanguage) = if (lang == AppLanguage.FR) "Importer Pack" else "Import Bundle"
+    fun homeBundleShare(lang: AppLanguage) = if (lang == AppLanguage.FR) "Partager Pack" else "Share Bundle"
+
+    // AI Critique & One-Tap Fixes
+    fun critiqueTitle(lang: AppLanguage) = if (lang == AppLanguage.FR) "Critique IA Mix & Arrangement" else "AI Mix & Arrangement Critique"
+    fun critiqueSubtitle(lang: AppLanguage) = if (lang == AppLanguage.FR) {
+        "Analyse locale temps réel avec correctifs en un clic et Annuler."
+    } else {
+        "Real-time local diagnostics with one-tap fixes and safe Undo."
+    }
+    fun critiqueApplyFix(lang: AppLanguage) = if (lang == AppLanguage.FR) "Corriger" else "Apply Fix"
+    fun critiqueApplyAll(lang: AppLanguage) = if (lang == AppLanguage.FR) "Tout corriger (sûr)" else "Apply Safe Batch"
+    fun critiqueHealthy(lang: AppLanguage) = if (lang == AppLanguage.FR) {
+        "Mix et arrangement équilibrés — aucun problème critique détecté."
+    } else {
+        "Mix and arrangement look balanced — no critical issues detected."
+    }
+    fun critiqueScoreLabel(lang: AppLanguage) = if (lang == AppLanguage.FR) "Score Santé" else "Health Score"
+
+    // Live Recording
+    fun recLabel(lang: AppLanguage) = if (lang == AppLanguage.FR) "ENREG." else "REC"
+    fun recArmed(lang: AppLanguage) = if (lang == AppLanguage.FR) "Enreg. actif" else "Recording armed"
+    fun recQuantize(lang: AppLanguage) = if (lang == AppLanguage.FR) "Quantifier" else "Quantize"
+    fun recOverdub(lang: AppLanguage) = if (lang == AppLanguage.FR) "Superposer" else "Overdub"
+    fun recTargetLabel(lang: AppLanguage) = if (lang == AppLanguage.FR) "Piste :" else "Track:"
+
+    // Arpeggiator & Strum
+    fun arpTitle(lang: AppLanguage) = if (lang == AppLanguage.FR) "Arpégiateur & Strum d'accords" else "Arpeggiator & Chord Strum"
+    fun arpMode(lang: AppLanguage) = if (lang == AppLanguage.FR) "Mode" else "Mode"
+    fun arpRate(lang: AppLanguage) = if (lang == AppLanguage.FR) "Vitesse" else "Rate"
+    fun arpOctaves(lang: AppLanguage) = if (lang == AppLanguage.FR) "Octaves" else "Octaves"
+    fun arpGate(lang: AppLanguage) = if (lang == AppLanguage.FR) "Durée (Gate)" else "Gate"
+    fun arpStrum(lang: AppLanguage) = if (lang == AppLanguage.FR) "Strum accords" else "Chord Strum"
+
+    // Interactive Arrangement Editor
+    fun arrangeEditorTitle(lang: AppLanguage) = if (lang == AppLanguage.FR) "Éditeur de timeline interactif" else "Interactive Arrangement Timeline"
+    fun arrangeAddSection(lang: AppLanguage) = if (lang == AppLanguage.FR) "+ Section" else "+ Section"
+    fun arrangeBars(lang: AppLanguage) = if (lang == AppLanguage.FR) "mes." else "bars"
+    fun arrangeEnergy(lang: AppLanguage) = if (lang == AppLanguage.FR) "Énergie" else "Energy"
+    fun arrangeActiveTracks(lang: AppLanguage) = if (lang == AppLanguage.FR) "Pistes actives" else "Active Tracks"
+
+    // Send Automation & Extra DSP FX
+    fun sendAutoTitle(lang: AppLanguage) = if (lang == AppLanguage.FR) "Automation par piste (16 pas)" else "Per-Track Send Automation (16 steps)"
+    fun laneVolume(lang: AppLanguage) = if (lang == AppLanguage.FR) "Volume" else "Volume"
+    fun laneReverb(lang: AppLanguage) = if (lang == AppLanguage.FR) "Envoi Reverb" else "Reverb Send"
+    fun laneDelay(lang: AppLanguage) = if (lang == AppLanguage.FR) "Envoi Delay" else "Delay Send"
+    fun extraFxTitle(lang: AppLanguage) = if (lang == AppLanguage.FR) "Effets créatifs analogiques & Lo-Fi" else "Analog & Lo-Fi Creative FX"
+    fun extraFxDesc(lang: AppLanguage) = if (lang == AppLanguage.FR) {
+        "Bitcrusher, Phaser stéréo et Tape Wobble appliqués en direct sur le bus master."
+    } else {
+        "Live Bitcrusher, Stereo Phaser, and Tape Wobble processed on the master bus."
+    }
+    fun fxBitcrushDepth(lang: AppLanguage) = if (lang == AppLanguage.FR) "Bitcrusher (Quantif.)" else "Bitcrusher (Bits)"
+    fun fxBitcrushRate(lang: AppLanguage) = if (lang == AppLanguage.FR) "Réduction échantillonnage" else "Downsample Factor"
+    fun fxPhaserDepth(lang: AppLanguage) = if (lang == AppLanguage.FR) "Phaser stéréo" else "Stereo Phaser"
+    fun fxPhaserRate(lang: AppLanguage) = if (lang == AppLanguage.FR) "Vitesse Phaser" else "Phaser Rate"
+    fun fxTapeWobble(lang: AppLanguage) = if (lang == AppLanguage.FR) "Tape Wobble (Wow/Flutter)" else "Tape Wobble (Wow/Flutter)"
+
+    // Screen Headers
+    fun directorTitle(lang: AppLanguage) = if (lang == AppLanguage.FR) "Directeur Musical IA" else "AI Music Director"
+    fun settingsTitle(lang: AppLanguage) = if (lang == AppLanguage.FR) "Fournisseurs IA & Réglages" else "AI Providers & Settings"
+    fun settingsSubtitle(lang: AppLanguage) = if (lang == AppLanguage.FR) {
+        "Routage hybride • APIs locales/cloud chiffrées • LLMs embarqués ≤1 Go"
+    } else {
+        "Hybrid AI Routing • Encrypted OpenAI-Compatible APIs • Local LLMs ≤1 GB"
+    }
+    fun createTitle(lang: AppLanguage) = if (lang == AppLanguage.FR) "Studio Créatif" else "Creative Studio"
+    fun createSubtitle(lang: AppLanguage) = if (lang == AppLanguage.FR) {
+        "Paroles, pochettes SVG/PNG et script structuré synchronisés au morceau."
+    } else {
+        "Lyrics, SVG/PNG cover art, and structured music script synced to your track."
+    }
+    fun tabLabel(lang: AppLanguage, raw: String): String = when (raw) {
+        "LIVE" -> if (lang == AppLanguage.FR) "Live & XY" else "Live"
+        "DRUMS" -> if (lang == AppLanguage.FR) "Batterie" else "Drums"
+        "PIANO_ROLL" -> "Piano Roll"
+        "SYNTH" -> if (lang == AppLanguage.FR) "Synthé" else "Synth"
+        "ARRANGE" -> if (lang == AppLanguage.FR) "Structure" else "Arrange"
+        "MIX_EXPORT" -> if (lang == AppLanguage.FR) "Mix & Export" else "Mix & Export"
+        "PRESETS" -> "Presets"
+        "SAMPLES" -> if (lang == AppLanguage.FR) "Échantillons" else "Samples"
+        else -> raw
+    }
 }

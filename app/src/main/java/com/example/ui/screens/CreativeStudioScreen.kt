@@ -89,6 +89,8 @@ import com.example.domain.model.CoverStyle
 import com.example.domain.model.LyricsDocument
 import com.example.domain.model.MusicProject
 import com.example.domain.model.MusicScriptBundle
+import com.example.ui.i18n.LocalAppLanguage
+import com.example.ui.i18n.StudioStrings
 import kotlin.math.PI
 import kotlin.math.sin
 import kotlin.random.Random
@@ -162,10 +164,11 @@ fun CreativeStudioScreen(
         verticalArrangement = Arrangement.spacedBy(14.dp),
     ) {
         item {
+            val appLang = LocalAppLanguage.current
             Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                Text("Create Studio", style = MaterialTheme.typography.headlineMedium)
+                Text(StudioStrings.createTitle(appLang), style = MaterialTheme.typography.headlineMedium)
                 Text(
-                    "Offline Lyrics Generator • Multi-Format AI Scripts • Vector SVG Cover Designer",
+                    StudioStrings.createSubtitle(appLang),
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )

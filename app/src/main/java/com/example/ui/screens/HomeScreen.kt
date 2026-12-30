@@ -57,10 +57,38 @@ import com.example.domain.model.AiActivityEntry
 import com.example.domain.model.DeviceMemoryTelemetry
 import com.example.domain.model.LocalModelDownloadStatus
 import com.example.domain.model.LocalModelRuntimeState
+import android.content.Intent
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.material.icons.rounded.ContentCopy
+import androidx.compose.material.icons.rounded.DeleteOutline
+import androidx.compose.material.icons.rounded.Edit
+import androidx.compose.material.icons.rounded.FileDownload
+import androidx.compose.material.icons.rounded.FileUpload
+import androidx.compose.material.icons.rounded.Label
+import androidx.compose.material.icons.rounded.Search
+import androidx.compose.material.icons.rounded.Share
+import androidx.compose.material.icons.rounded.Star
+import androidx.compose.material.icons.rounded.StarOutline
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.ElevatedCard
+import androidx.compose.material3.FilledTonalButton
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.platform.LocalContext
+import com.example.data.preferences.AppLanguage
 import com.example.domain.model.MusicProject
 import com.example.ui.StudioUiState
 import com.example.ui.components.AiStatusChip
 import com.example.ui.components.CompactTransportBar
+import com.example.ui.i18n.LocalAppLanguage
+import com.example.ui.i18n.StudioStrings
 import com.example.ui.theme.AccentPalette
 
 @Composable
@@ -86,8 +114,46 @@ fun HomeScreen(
     onOpenWiki: () -> Unit = {},
     quickActionsOrder: List<String> = emptyList(),
     onQuickAction: (String, String) -> Unit = { _, _ -> },
+    onExportProjectBundleJson: () -> String = { "{}" },
+    onShareProjectBundleIntent: () -> Intent = { Intent(Intent.ACTION_SEND) },
+    onImportProjectBundleJson: (String) -> Unit = {},
+    onDuplicateProject: (MusicProject) -> Unit = {},
+    onDeleteProject: (String) -> Unit = {},
+    onToggleProjectFavoriteById: (String) -> Unit = {},
+    onRenameProjectById: (String, String) -> Unit = { _, _ -> },
+    onUpdateProjectTagsById: (String, List<String>) -> Unit = { _, _ -> },
     modifier: Modifier = Modifier,
 ) {
+    val lang = LocalAppLanguage.current
+    val context = LocalContext.current
+    var projectSearchQuery by remember { mutableStateOf("") }
+    var projectFilter by remember { mutableStateOf("ALL") } // ALL, FAVORITES, or tag string
+    var projectToRename by remember { mutableStateOf<MusicProject?>(null) }
+    var renameDraft by remember { mutableStateOf("") }
+    var projectToTag by remember { mutableStateOf<MusicProject?>(null) }
+    var tagsDraft by remember { mutableStateOf("") }
+    val exportBundleLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.CreateDocument("application/json"),
+    ) { uri ->
+        if (uri != null) {
+            runCatching {
+                context.contentResolver.openOutputStream(uri)?.use { os ->
+                    os.write(onExportProjectBundleJson().toByteArray(Charsets.UTF_8))
+                }
+            }
+        }
+    }
+    val importBundleLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.OpenDocument(),
+    ) { uri ->
+        if (uri != null) {
+            runCatching {
+                context.contentResolver.openInputStream(uri)?.bufferedReader()?.use { it.readText() }
+            }.getOrNull()?.let { raw ->
+                onImportProjectBundleJson(raw)
+            }
+        }
+    }
     val activeModel = localModels.firstOrNull { it.status == LocalModelDownloadStatus.ACTIVE }
     val installedCount = localModels.count {
         it.status == LocalModelDownloadStatus.INSTALLED || it.status == LocalModelDownloadStatus.ACTIVE
@@ -230,12 +296,16 @@ fun HomeScreen(
         item {
             Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                 Text(
-                    text = "Launch Workflow",
+                    text = if (lang == AppLanguage.FR) "Démarrage rapide" else "Launch Workflow",
                     style = MaterialTheme.typography.titleLarge,
                 )
                 ActionHeroCard(
-                    title = "Create With AI",
-                    subtitle = "Describe a track brief & launch 17-step Autopilot",
+                    title = StudioStrings.homeCreateWithAi(lang),
+                    subtitle = if (lang == AppLanguage.FR) {
+                        "Décrivez votre morceau & lancez l'Autopilot 17 étapes"
+                    } else {
+                        "Describe a track brief & launch 17-step Autopilot"
+                    },
                     icon = Icons.Rounded.AutoAwesome,
                     containerColor = MaterialTheme.colorScheme.primaryContainer,
                     contentColor = MaterialTheme.colorScheme.onPrimaryContainer,
@@ -247,21 +317,96 @@ fun HomeScreen(
                     horizontalArrangement = Arrangement.spacedBy(10.dp),
                 ) {
                     ActionCompactCard(
-                        title = "Generate Randomly",
-                        subtitle = "Seeded smart groove",
+                        title = StudioStrings.homeRandomTrack(lang),
+                        subtitle = if (lang == AppLanguage.FR) "Groove intelligent" else "Seeded smart groove",
                         icon = Icons.Rounded.Casino,
                         tag = "home_generate_random",
                         onClick = onGenerateRandomly,
                         modifier = Modifier.weight(1f),
                     )
                     ActionCompactCard(
-                        title = "Continue Project",
-                        subtitle = "${uiState.currentProject.tracks.size} editable tracks",
+                        title = StudioStrings.homeContinueProject(lang),
+                        subtitle = if (lang == AppLanguage.FR) {
+                            "${uiState.currentProject.tracks.size} pistes éditables"
+                        } else {
+                            "${uiState.currentProject.tracks.size} editable tracks"
+                        },
                         icon = Icons.Rounded.GraphicEq,
                         tag = "home_continue_project",
                         onClick = onContinueProject,
                         modifier = Modifier.weight(1f),
                     )
+                }
+                // Offline Full Project Bundle (.json) Export / Import / Share
+                ElevatedCard(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("home_project_bundle_card"),
+                    shape = RoundedCornerShape(16.dp),
+                ) {
+                    Column(
+                        modifier = Modifier.padding(14.dp),
+                        verticalArrangement = Arrangement.spacedBy(10.dp),
+                    ) {
+                        Text(
+                            text = StudioStrings.homeBundleTitle(lang),
+                            style = MaterialTheme.typography.titleSmall,
+                            fontWeight = FontWeight.SemiBold,
+                        )
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            FilledTonalButton(
+                                onClick = {
+                                    val safeTitle = uiState.currentProject.title
+                                        .lowercase()
+                                        .replace(Regex("[^a-z0-9]+"), "_")
+                                        .trim('_')
+                                        .ifBlank { "project" }
+                                    exportBundleLauncher.launch("${safeTitle}_bundle.json")
+                                },
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .heightIn(min = 48.dp)
+                                    .testTag("home_bundle_export"),
+                            ) {
+                                Icon(Icons.Rounded.FileUpload, contentDescription = null, modifier = Modifier.size(16.dp))
+                                Spacer(Modifier.width(4.dp))
+                                Text(StudioStrings.homeBundleExport(lang), maxLines = 1, overflow = TextOverflow.Ellipsis)
+                            }
+                            OutlinedButton(
+                                onClick = {
+                                    importBundleLauncher.launch(arrayOf("application/json", "text/plain", "*/*"))
+                                },
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .heightIn(min = 48.dp)
+                                    .testTag("home_bundle_import"),
+                            ) {
+                                Icon(Icons.Rounded.FileDownload, contentDescription = null, modifier = Modifier.size(16.dp))
+                                Spacer(Modifier.width(4.dp))
+                                Text(StudioStrings.homeBundleImport(lang), maxLines = 1, overflow = TextOverflow.Ellipsis)
+                            }
+                        }
+                        OutlinedButton(
+                            onClick = {
+                                val intent = Intent.createChooser(
+                                    onShareProjectBundleIntent(),
+                                    StudioStrings.homeBundleShare(lang),
+                                )
+                                context.startActivity(intent)
+                            },
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .heightIn(min = 48.dp)
+                                .testTag("home_bundle_share"),
+                        ) {
+                            Icon(Icons.Rounded.Share, contentDescription = null, modifier = Modifier.size(16.dp))
+                            Spacer(Modifier.width(6.dp))
+                            Text(StudioStrings.homeBundleShare(lang))
+                        }
+                    }
                 }
             }
         }
@@ -404,59 +549,283 @@ fun HomeScreen(
             }
         }
 
-        // Recent Projects
+        // Recent Projects with Search, Favorites & Genre Tags
         if (projects.isNotEmpty()) {
-            item {
-                Text(text = "Recent Studio Sessions", style = MaterialTheme.typography.titleLarge)
+            val allTags = projects.flatMap { it.tags }.distinct().take(8)
+            val filteredProjects = projects.filter { proj ->
+                val matchesSearch = projectSearchQuery.isBlank() ||
+                    proj.title.contains(projectSearchQuery.trim(), ignoreCase = true) ||
+                    proj.genre.contains(projectSearchQuery.trim(), ignoreCase = true) ||
+                    proj.tags.any { it.contains(projectSearchQuery.trim(), ignoreCase = true) }
+                val matchesFilter = when (projectFilter) {
+                    "ALL" -> true
+                    "FAVORITES" -> proj.favorite
+                    else -> proj.tags.any { it.equals(projectFilter, ignoreCase = true) }
+                }
+                matchesSearch && matchesFilter
             }
-            items(projects.take(4), key = { it.id }) { proj ->
-                Surface(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .clickable {
-                            onOpenProject(proj)
-                            onContinueProject()
+
+            item {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text(text = StudioStrings.homeProjectsTitle(lang), style = MaterialTheme.typography.titleLarge)
+                    OutlinedTextField(
+                        value = projectSearchQuery,
+                        onValueChange = { projectSearchQuery = it },
+                        leadingIcon = { Icon(Icons.Rounded.Search, contentDescription = null) },
+                        label = {
+                            Text(if (lang == AppLanguage.FR) "Rechercher projet, genre ou tag..." else "Search project, genre, or tag...")
                         },
-                    shape = RoundedCornerShape(14.dp),
-                    color = MaterialTheme.colorScheme.surfaceContainer,
-                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
-                ) {
+                        singleLine = true,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("home_project_search_input"),
+                    )
                     Row(
-                        modifier = Modifier.padding(horizontal = 14.dp, vertical = 12.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(12.dp),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .horizontalScroll(rememberScrollState()),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
                     ) {
-                        Icon(
-                            imageVector = Icons.Rounded.PlayCircle,
-                            contentDescription = "Open project",
-                            tint = MaterialTheme.colorScheme.primary,
-                            modifier = Modifier.size(28.dp),
+                        FilterChip(
+                            selected = projectFilter == "ALL",
+                            onClick = { projectFilter = "ALL" },
+                            label = { Text(StudioStrings.allFilter(lang)) },
+                            modifier = Modifier
+                                .heightIn(min = 48.dp)
+                                .testTag("home_filter_all"),
                         )
-                        Column(modifier = Modifier.weight(1f)) {
-                            Text(
-                                text = proj.title,
-                                style = MaterialTheme.typography.titleSmall,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                            )
-                            Text(
-                                text = "${proj.genre} • ${proj.bpm} BPM • ${proj.rootKey.displayName} ${proj.scale.displayName} • v${proj.versionNumber}",
-                                style = MaterialTheme.typography.labelSmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        FilterChip(
+                            selected = projectFilter == "FAVORITES",
+                            onClick = { projectFilter = "FAVORITES" },
+                            label = { Text("★ ${StudioStrings.favoritesFilter(lang)}") },
+                            modifier = Modifier
+                                .heightIn(min = 48.dp)
+                                .testTag("home_filter_favorites"),
+                        )
+                        allTags.forEach { tag ->
+                            FilterChip(
+                                selected = projectFilter.equals(tag, ignoreCase = true),
+                                onClick = { projectFilter = tag },
+                                label = { Text("#$tag") },
+                                modifier = Modifier.heightIn(min = 48.dp),
                             )
                         }
-                        Icon(
-                            imageVector = Icons.AutoMirrored.Rounded.ArrowForward,
-                            contentDescription = null,
-                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                            modifier = Modifier.size(18.dp),
-                        )
+                    }
+                }
+            }
+
+            if (filteredProjects.isEmpty()) {
+                item {
+                    Text(
+                        text = if (lang == AppLanguage.FR) "Aucun projet ne correspond à ce filtre." else "No projects match this filter.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+            } else {
+                items(filteredProjects, key = { it.id }) { proj ->
+                    Surface(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clickable {
+                                onOpenProject(proj)
+                                onContinueProject()
+                            },
+                        shape = RoundedCornerShape(14.dp),
+                        color = MaterialTheme.colorScheme.surfaceContainer,
+                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+                    ) {
+                        Column(
+                            modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
+                            verticalArrangement = Arrangement.spacedBy(6.dp),
+                        ) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Rounded.PlayCircle,
+                                    contentDescription = "Open project",
+                                    tint = MaterialTheme.colorScheme.primary,
+                                    modifier = Modifier.size(26.dp),
+                                )
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(
+                                        text = proj.title,
+                                        style = MaterialTheme.typography.titleSmall,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                    )
+                                    Text(
+                                        text = "${proj.genre} • ${proj.bpm} BPM • ${proj.rootKey.displayName} ${proj.scale.displayName} • v${proj.versionNumber}",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    )
+                                }
+                                IconButton(
+                                    onClick = { onToggleProjectFavoriteById(proj.id) },
+                                    modifier = Modifier.testTag("home_favorite_${proj.id}"),
+                                ) {
+                                    Icon(
+                                        imageVector = if (proj.favorite) Icons.Rounded.Star else Icons.Rounded.StarOutline,
+                                        contentDescription = if (lang == AppLanguage.FR) "Favori" else "Favorite",
+                                        tint = if (proj.favorite) MaterialTheme.colorScheme.secondary else MaterialTheme.colorScheme.onSurfaceVariant,
+                                        modifier = Modifier.size(20.dp),
+                                    )
+                                }
+                            }
+                            if (proj.tags.isNotEmpty()) {
+                                Row(
+                                    modifier = Modifier.horizontalScroll(rememberScrollState()),
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                ) {
+                                    proj.tags.forEach { tag ->
+                                        Surface(
+                                            shape = RoundedCornerShape(8.dp),
+                                            color = MaterialTheme.colorScheme.secondaryContainer,
+                                        ) {
+                                            Text(
+                                                text = "#$tag",
+                                                style = MaterialTheme.typography.labelSmall,
+                                                color = MaterialTheme.colorScheme.onSecondaryContainer,
+                                                modifier = Modifier.padding(horizontal = 7.dp, vertical = 3.dp),
+                                            )
+                                        }
+                                    }
+                                }
+                            }
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.End,
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                IconButton(
+                                    onClick = {
+                                        projectToRename = proj
+                                        renameDraft = proj.title
+                                    },
+                                    modifier = Modifier.testTag("home_rename_${proj.id}"),
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Rounded.Edit,
+                                        contentDescription = if (lang == AppLanguage.FR) "Renommer" else "Rename",
+                                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        modifier = Modifier.size(18.dp),
+                                    )
+                                }
+                                IconButton(
+                                    onClick = {
+                                        projectToTag = proj
+                                        tagsDraft = proj.tags.joinToString(", ")
+                                    },
+                                    modifier = Modifier.testTag("home_tags_${proj.id}"),
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Rounded.Label,
+                                        contentDescription = "Tags",
+                                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        modifier = Modifier.size(18.dp),
+                                    )
+                                }
+                                IconButton(
+                                    onClick = { onDuplicateProject(proj) },
+                                    modifier = Modifier.testTag("home_duplicate_${proj.id}"),
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Rounded.ContentCopy,
+                                        contentDescription = StudioStrings.duplicateBtn(lang),
+                                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        modifier = Modifier.size(18.dp),
+                                    )
+                                }
+                                IconButton(
+                                    onClick = { onDeleteProject(proj.id) },
+                                    enabled = projects.size > 1,
+                                    modifier = Modifier.testTag("home_delete_${proj.id}"),
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Rounded.DeleteOutline,
+                                        contentDescription = StudioStrings.deleteBtn(lang),
+                                        tint = if (projects.size > 1) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.4f),
+                                        modifier = Modifier.size(18.dp),
+                                    )
+                                }
+                            }
+                        }
                     }
                 }
             }
         }
 
         item { Spacer(modifier = Modifier.height(72.dp)) }
+    }
+
+    projectToRename?.let { target ->
+        AlertDialog(
+            onDismissRequest = { projectToRename = null },
+            title = { Text(if (lang == AppLanguage.FR) "Renommer le projet" else "Rename Project") },
+            text = {
+                OutlinedTextField(
+                    value = renameDraft,
+                    onValueChange = { renameDraft = it },
+                    label = { Text(if (lang == AppLanguage.FR) "Nouveau nom" else "New title") },
+                    singleLine = true,
+                    modifier = Modifier.testTag("home_rename_dialog_input"),
+                )
+            },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        onRenameProjectById(target.id, renameDraft)
+                        projectToRename = null
+                    },
+                    modifier = Modifier.testTag("home_rename_dialog_confirm"),
+                ) {
+                    Text(StudioStrings.saveBtn(lang))
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { projectToRename = null }) { Text(StudioStrings.cancelBtn(lang)) }
+            },
+        )
+    }
+
+    projectToTag?.let { target ->
+        AlertDialog(
+            onDismissRequest = { projectToTag = null },
+            title = { Text(if (lang == AppLanguage.FR) "Tags du projet" else "Project Tags") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text(
+                        text = if (lang == AppLanguage.FR) "Séparez les tags par des virgules (ex: Club, Live, Draft)." else "Separate tags with commas (e.g. Club, Live, Draft).",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                    OutlinedTextField(
+                        value = tagsDraft,
+                        onValueChange = { tagsDraft = it },
+                        label = { Text("Tags") },
+                        singleLine = true,
+                        modifier = Modifier.testTag("home_tags_dialog_input"),
+                    )
+                }
+            },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        val parsed = tagsDraft.split(",").map { it.trim() }.filter { it.isNotEmpty() }
+                        onUpdateProjectTagsById(target.id, parsed)
+                        projectToTag = null
+                    },
+                    modifier = Modifier.testTag("home_tags_dialog_confirm"),
+                ) {
+                    Text(StudioStrings.saveBtn(lang))
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { projectToTag = null }) { Text(StudioStrings.cancelBtn(lang)) }
+            },
+        )
     }
 }
 

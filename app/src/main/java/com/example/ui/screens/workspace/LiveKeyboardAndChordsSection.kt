@@ -14,13 +14,16 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material.icons.rounded.Check
+import androidx.compose.material.icons.rounded.FiberManualRecord
 import androidx.compose.material.icons.rounded.MusicNote
 import androidx.compose.material.icons.rounded.Piano
 import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.Shuffle
+import com.example.ui.theme.StatusErrorDark
 import androidx.compose.material3.Button
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
@@ -67,6 +70,8 @@ fun LiveKeyboardAndChordsSection(
     onAuditionChord: (List<Int>, OscillatorWaveform) -> Unit,
     onStampChordAtStep: (List<Int>, Int, String) -> Unit,
     onApplyChordProgression: (List<ChordEvent>, String) -> Unit,
+    onRecordLiveNote: ((midiNote: Int, step: Int, quantize: Boolean, overdub: Boolean) -> Unit)? = null,
+    onRecordLiveChord: ((midiNotes: List<Int>, step: Int, quantize: Boolean, overdub: Boolean) -> Unit)? = null,
     modifier: Modifier = Modifier,
 ) {
     val lang = LocalAppLanguage.current
@@ -74,6 +79,9 @@ fun LiveKeyboardAndChordsSection(
     var baseOctave by remember { mutableIntStateOf(3) }
     var useSeventh by remember { mutableStateOf(true) }
     var stampOnTap by remember { mutableStateOf(false) }
+    var recArmed by remember { mutableStateOf(false) }
+    var recQuantize by remember { mutableStateOf(true) }
+    var recOverdub by remember { mutableStateOf(true) }
     var selectedStyle by remember { mutableStateOf("Deep House") }
     var progressionSeed by remember { mutableLongStateOf(42L) }
 
@@ -116,6 +124,50 @@ fun LiveKeyboardAndChordsSection(
                     }
                 }
 
+                // Live REC toolbar synced to sequencer playhead
+                if (onRecordLiveNote != null || onRecordLiveChord != null) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .horizontalScroll(rememberScrollState()),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        FilterChip(
+                            selected = recArmed,
+                            onClick = { recArmed = !recArmed },
+                            leadingIcon = {
+                                Icon(
+                                    Icons.Rounded.FiberManualRecord,
+                                    contentDescription = null,
+                                    tint = if (recArmed) StatusErrorDark else MaterialTheme.colorScheme.onSurfaceVariant,
+                                    modifier = Modifier.size(16.dp),
+                                )
+                            },
+                            label = { Text(if (recArmed) StudioStrings.recArmed(lang) else StudioStrings.recLabel(lang)) },
+                            modifier = Modifier
+                                .heightIn(min = 48.dp)
+                                .testTag("live_rec_toggle"),
+                        )
+                        FilterChip(
+                            selected = recQuantize,
+                            onClick = { recQuantize = !recQuantize },
+                            label = { Text(StudioStrings.recQuantize(lang)) },
+                            modifier = Modifier
+                                .heightIn(min = 48.dp)
+                                .testTag("live_rec_quantize"),
+                        )
+                        FilterChip(
+                            selected = recOverdub,
+                            onClick = { recOverdub = !recOverdub },
+                            label = { Text(StudioStrings.recOverdub(lang)) },
+                            modifier = Modifier
+                                .heightIn(min = 48.dp)
+                                .testTag("live_rec_overdub"),
+                        )
+                    }
+                }
+
                 // 2 full chromatic octaves with large comfortable keys (52.dp x 108.dp)
                 val startMidi = (baseOctave + 1) * 12
                 Row(
@@ -142,7 +194,12 @@ fun LiveKeyboardAndChordsSection(
                             else -> MaterialTheme.colorScheme.onSurface
                         }
                         Surface(
-                            onClick = { onAuditionNote(midi, waveform) },
+                            onClick = {
+                                onAuditionNote(midi, waveform)
+                                if (recArmed && onRecordLiveNote != null) {
+                                    onRecordLiveNote(midi, currentStep, recQuantize, recOverdub)
+                                }
+                            },
                             shape = RoundedCornerShape(10.dp),
                             color = bgColor,
                             border = BorderStroke(
@@ -237,7 +294,9 @@ fun LiveKeyboardAndChordsSection(
                         Surface(
                             onClick = {
                                 onAuditionChord(midiNotes, waveform)
-                                if (stampOnTap) {
+                                if (recArmed && onRecordLiveChord != null) {
+                                    onRecordLiveChord(midiNotes, currentStep, recQuantize, recOverdub)
+                                } else if (stampOnTap) {
                                     onStampChordAtStep(midiNotes, currentStep, symbol)
                                 }
                             },
