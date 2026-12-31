@@ -75,6 +75,7 @@ import com.example.domain.ai.SmartContextAdvisor
 import com.example.domain.ai.configureAppCheck
 import com.example.domain.model.IntelligenceMode
 import com.example.domain.model.LocalModelDownloadStatus
+import com.example.domain.model.SectionType
 import com.example.ui.MainViewModel
 import com.example.ui.components.AboutStudioDialog
 import com.example.ui.components.AiQuickActionsDialog
@@ -337,6 +338,12 @@ private fun MelodyLabRootApp(
             is SmartAction.Navigate -> {
                 StudioDestination.entries.firstOrNull { it.route == action.route }?.let(::navigateTo)
             }
+            SmartAction.GenerateTransitions ->
+                vm.generateAiSection(SectionType.BUILD_UP)
+
+            SmartAction.GenerateFullSongArc ->
+                vm.generateFullAiSongArc()
+
             SmartAction.OpenTemplates -> showGlobalTemplates = true
             SmartAction.OpenScriptPreview -> showGlobalScriptPreview = true
             SmartAction.OpenThemes -> showThemePicker = true
