@@ -1,22 +1,29 @@
 package com.example
 
+import android.Manifest
 import android.content.ActivityNotFoundException
 import android.content.Intent
+import android.content.pm.PackageManager
 import android.os.Build
 import android.os.Bundle
 import androidx.activity.ComponentActivity
+import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
+import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.navigationBars
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.layout.widthIn
+import androidx.core.content.ContextCompat
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.AutoAwesome
 import androidx.compose.material.icons.outlined.GraphicEq
@@ -73,11 +80,13 @@ import com.example.ui.components.AboutStudioDialog
 import com.example.ui.components.AiQuickActionsDialog
 import com.example.ui.components.FirstLaunchOnboardingDialog
 import com.example.ui.components.MfthSplashOverlay
+import com.example.ui.components.PersistentMiniTransportBar
 import com.example.ui.components.QuickThemePickerDialog
 import com.example.ui.components.ScriptPreviewDialog
 import com.example.ui.components.SmartContextPopupDialog
 import com.example.ui.components.StudioHelpDialog
 import com.example.ui.components.StudioQuickHubDialog
+import com.example.ui.components.UndoHistoryBottomSheet
 import com.example.ui.components.WikiAssistantDialog
 import androidx.compose.runtime.CompositionLocalProvider
 import com.example.ui.i18n.LocalAppLanguage
@@ -214,6 +223,29 @@ private fun MelodyLabRootApp(
     var showWikiDialog by remember { mutableStateOf(false) }
     var wikiInitialTab by remember { mutableIntStateOf(0) }
     var showAboutDialog by remember { mutableStateOf(false) }
+    var showGlobalUndoHistory by remember { mutableStateOf(false) }
+
+    val notificationPermissionLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.RequestPermission(),
+    ) {
+        // Proceed enabling background playback cleanly even if notifications were declined on pre-Android 14 policies
+        vm.setBackgroundPlaybackEnabled(!uiState.backgroundPlaybackActive)
+    }
+
+    fun toggleBackgroundAudioWithPermission() {
+        val enabling = !uiState.backgroundPlaybackActive
+        if (enabling && Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU && !isRobolectric) {
+            val granted = ContextCompat.checkSelfPermission(
+                context,
+                Manifest.permission.POST_NOTIFICATIONS,
+            ) == PackageManager.PERMISSION_GRANTED
+            if (!granted) {
+                notificationPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+                return
+            }
+        }
+        vm.setBackgroundPlaybackEnabled(enabling)
+    }
 
     val hasConfiguredApi = remember(customProviders, uiState.geminiDirectKeyConfigured) {
         uiState.geminiDirectKeyConfigured || customProviders.any { it.enabled }
@@ -460,6 +492,16 @@ private fun MelodyLabRootApp(
         )
     }
 
+    if (showGlobalUndoHistory) {
+        UndoHistoryBottomSheet(
+            undoLabels = uiState.undoHistoryLabels,
+            redoLabels = uiState.redoHistoryLabels,
+            onUndoSteps = vm::undoSteps,
+            onRedoSteps = vm::redoSteps,
+            onDismiss = { showGlobalUndoHistory = false },
+        )
+    }
+
     if (!showSplash && !prefs.hasCompletedOnboarding && !isRobolectric) {
         FirstLaunchOnboardingDialog(
             onComplete = vm::completeOnboarding,
@@ -513,29 +555,54 @@ private fun MelodyLabRootApp(
                     }
                 },
                 bottomBar = {
-                    if (!useRail) {
-                        NavigationBar(windowInsets = WindowInsets.navigationBars) {
-                            StudioDestination.entries.forEach { dest ->
-                                val selected = currentRoute == dest.route
-                                val localizedLabel = when (dest) {
-                                    StudioDestination.HOME -> StudioStrings.navHome(prefs.appLanguage)
-                                    StudioDestination.DIRECTOR -> StudioStrings.navDirector(prefs.appLanguage)
-                                    StudioDestination.WORKSPACE -> StudioStrings.navStudio(prefs.appLanguage)
-                                    StudioDestination.CREATE -> StudioStrings.navCreate(prefs.appLanguage)
-                                    StudioDestination.SETTINGS -> StudioStrings.navSettings(prefs.appLanguage)
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .let { if (useRail) it.navigationBarsPadding() else it },
+                    ) {
+                        PersistentMiniTransportBar(
+                            project = uiState.currentProject,
+                            isPlaying = isPlaying,
+                            currentStep = currentStep,
+                            activeChainSlot = activeChainSlot,
+                            peakLevel = peakLevel,
+                            isClipping = isClipping,
+                            canUndo = uiState.canUndo,
+                            canRedo = uiState.canRedo,
+                            undoCount = uiState.undoHistoryLabels.size,
+                            backgroundPlaybackActive = uiState.backgroundPlaybackActive,
+                            onTogglePlay = vm::togglePlayback,
+                            onBpmChange = vm::updateBpm,
+                            onUndo = vm::undo,
+                            onRedo = vm::redo,
+                            onOpenUndoHistory = { showGlobalUndoHistory = true },
+                            onToggleBackgroundPlayback = ::toggleBackgroundAudioWithPermission,
+                            onOpenStudio = { navigateTo(StudioDestination.WORKSPACE) },
+                        )
+                        if (!useRail) {
+                            NavigationBar(windowInsets = WindowInsets.navigationBars) {
+                                StudioDestination.entries.forEach { dest ->
+                                    val selected = currentRoute == dest.route
+                                    val localizedLabel = when (dest) {
+                                        StudioDestination.HOME -> StudioStrings.navHome(prefs.appLanguage)
+                                        StudioDestination.DIRECTOR -> StudioStrings.navDirector(prefs.appLanguage)
+                                        StudioDestination.WORKSPACE -> StudioStrings.navStudio(prefs.appLanguage)
+                                        StudioDestination.CREATE -> StudioStrings.navCreate(prefs.appLanguage)
+                                        StudioDestination.SETTINGS -> StudioStrings.navSettings(prefs.appLanguage)
+                                    }
+                                    NavigationBarItem(
+                                        selected = selected,
+                                        onClick = { navigateTo(dest) },
+                                        icon = {
+                                            Icon(
+                                                imageVector = if (selected) dest.selectedIcon else dest.unselectedIcon,
+                                                contentDescription = localizedLabel,
+                                            )
+                                        },
+                                        label = { Text(localizedLabel, maxLines = 1) },
+                                        modifier = Modifier.testTag("nav_${dest.route}"),
+                                    )
                                 }
-                                NavigationBarItem(
-                                    selected = selected,
-                                    onClick = { navigateTo(dest) },
-                                    icon = {
-                                        Icon(
-                                            imageVector = if (selected) dest.selectedIcon else dest.unselectedIcon,
-                                            contentDescription = localizedLabel,
-                                        )
-                                    },
-                                    label = { Text(localizedLabel, maxLines = 1) },
-                                    modifier = Modifier.testTag("nav_${dest.route}"),
-                                )
                             }
                         }
                     }
@@ -582,7 +649,7 @@ private fun MelodyLabRootApp(
                             startDestination = StudioDestination.HOME.route,
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .widthIn(max = 900.dp),
+                                .widthIn(max = 1320.dp),
                         ) {
                             composable(StudioDestination.HOME.route) {
                                 HomeScreen(
@@ -661,6 +728,8 @@ private fun MelodyLabRootApp(
                                     onApplyAllSafeCritiqueFixes = { vm.applyAllSafeCritiqueFixes(critiqueProfile) },
                                     critiqueProfile = critiqueProfile,
                                     onSelectCritiqueProfile = vm::setCritiqueProfile,
+                                    onGenerateAiSection = vm::generateAiSection,
+                                    onGenerateFullSongArc = vm::generateFullAiSongArc,
                                 )
                             }
 
@@ -813,6 +882,17 @@ private fun MelodyLabRootApp(
                                     onStartMicRecording = vm::startMicRecording,
                                     onStopMicRecording = vm::stopMicRecording,
                                     onImportMidiBytes = vm::importMidiBytes,
+                                    onUndoSteps = vm::undoSteps,
+                                    onRedoSteps = vm::redoSteps,
+                                    onUpdateFmAndWavetable = vm::updateTrackFmAndWavetable,
+                                    onUpdateModMatrix = vm::updateTrackModMatrix,
+                                    onSliceSample = vm::sliceAudioSample,
+                                    onSliceDemoBreak = vm::sliceBuiltInBreakLoop,
+                                    onAuditionSlice = vm::auditionAudioSlice,
+                                    onAssignSliceToPad = vm::assignSliceToPad,
+                                    onAutoMapSlices = vm::autoMapSlicesToPads,
+                                    onGenerateAiSection = vm::generateAiSection,
+                                    onGenerateFullSongArc = vm::generateFullAiSongArc,
                                     onNotify = { msg -> vm.showBanner(msg) },
                                 )
                             }

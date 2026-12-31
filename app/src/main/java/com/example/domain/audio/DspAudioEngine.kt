@@ -10,6 +10,8 @@ import com.example.domain.model.ArrangementSection
 import com.example.domain.model.DrumStepDetail
 import com.example.domain.model.DrumVoice
 import com.example.domain.model.FilterType
+import com.example.domain.model.ModSource
+import com.example.domain.model.ModTarget
 import com.example.domain.model.MusicProject
 import com.example.domain.model.NoteEvent
 import com.example.domain.model.OscillatorWaveform
@@ -229,6 +231,8 @@ class DspAudioEngine {
     private data class VoiceState(
         var phase1: Double = 0.0,
         var phase2: Double = 0.25,
+        var fmModPhase1: Double = 0.0,
+        var fmModPhase2: Double = 0.125,
         var svfLow: Float = 0f,
         var svfBand: Float = 0f,
         var lastStep: Int = -1,
@@ -623,6 +627,28 @@ class DspAudioEngine {
         }
     }
 
+    fun auditionPcmMono(pcmMono: ShortArray, sampleRate: Int = SAMPLE_RATE, gain: Float = 0.85f) {
+        if (pcmMono.isEmpty()) return
+        activeAuditionJob?.cancel()
+        activeAuditionJob = scope.launch {
+            val ratio = sampleRate.coerceIn(8000, 192000).toDouble() / SAMPLE_RATE.toDouble()
+            val outFrames = ((pcmMono.size / ratio).toInt()).coerceIn(256, SAMPLE_RATE * 4)
+            val stereo = ShortArray(outFrames * 2)
+            for (i in 0 until outFrames) {
+                val srcPos = i * ratio
+                val i0 = srcPos.toInt().coerceIn(0, pcmMono.lastIndex)
+                val i1 = (i0 + 1).coerceIn(0, pcmMono.lastIndex)
+                val frac = (srcPos - i0).toFloat()
+                val raw = pcmMono[i0] + (pcmMono[i1] - pcmMono[i0]) * frac
+                val s = (raw * gain).toInt().coerceIn(-32767, 32767).toShort()
+                stereo[i * 2] = s
+                stereo[i * 2 + 1] = s
+            }
+            val durationMs = ((outFrames * 1000L) / SAMPLE_RATE).toInt().coerceIn(80, 4000)
+            playOneShotStereo(stereo, durationMs)
+        }
+    }
+
     private suspend fun playOneShotStereo(stereoPcm: ShortArray, durationMs: Int) {
         val frames = (stereoPcm.size / 2).coerceAtLeast(1)
         val wave = FloatArray(64) { idx ->
@@ -855,9 +881,12 @@ class DspAudioEngine {
                 val drumDelMul = track.delaySendAutomation.takeIf { it.isNotEmpty() }?.let { auto ->
                     auto[melodicStep % auto.size].coerceIn(0f, 1.25f)
                 } ?: 1.0f
+                val drumEqActive = abs(track.eqLowDb) >= 0.1f || abs(track.eqMidDb) >= 0.1f || abs(track.eqHighDb) >= 0.1f
+                val drumEqL = trackEqFiltersL[track.type.ordinal]
+                val drumEqR = trackEqFiltersR[track.type.ordinal]
                 for (i in 0 until sampleCount) {
-                    val dl = trackLeft[i]
-                    val dr = trackRight[i]
+                    val dl = if (drumEqActive) drumEqL.process(trackLeft[i], track.eqLowDb, track.eqMidDb, track.eqHighDb) else trackLeft[i]
+                    val dr = if (drumEqActive) drumEqR.process(trackRight[i], track.eqLowDb, track.eqMidDb, track.eqHighDb) else trackRight[i]
                     val pk = max(abs(dl), abs(dr))
                     if (pk > drumPeak) drumPeak = pk
                     left[i] += dl
@@ -904,10 +933,10 @@ class DspAudioEngine {
                     } else {
                         1.0f
                     }
-                    val cutoffHz = (track.preset.filterCutoffHz * autoMult * sectionSweepMult)
+                    val baseCutoffHz = (track.preset.filterCutoffHz * autoMult * sectionSweepMult)
                         .coerceIn(80f, (SAMPLE_RATE * 0.42f)).toDouble()
                     // 2x oversampled SVF coefficient (warm & unconditionally stable across full cutoff range)
-                    val svfF = (2.0 * sin(PI * cutoffHz / (SAMPLE_RATE * 2.0))).coerceIn(0.008, 0.85).toFloat()
+                    val baseSvfF = (2.0 * sin(PI * baseCutoffHz / (SAMPLE_RATE * 2.0))).coerceIn(0.008, 0.85).toFloat()
                     val resQ = (1.0f - track.preset.resonance.coerceIn(0f, 0.86f) * 0.84f).coerceIn(0.16f, 1.0f)
                     val filterType = track.preset.filterType
                     val attackSec = (track.preset.attackMs.coerceIn(4, 2000) / 1000.0)
@@ -919,6 +948,13 @@ class DspAudioEngine {
                     val unison = track.preset.unisonVoices.coerceIn(1, 2)
                     val lfoRate = track.preset.lfoRateHz.coerceIn(0f, 16f).toDouble()
                     val lfoDepth = track.preset.lfoDepth.coerceIn(0f, 1f).toDouble()
+                    val baseWtPos = track.preset.wavetablePos.coerceIn(0f, 1f).toDouble()
+                    val baseFmRatio = track.preset.fmRatio.coerceIn(0.25f, 8.0f).toDouble()
+                    val baseFmIndex = track.preset.fmIndex.coerceIn(0f, 6.0f).toDouble()
+                    val modMatrix = track.preset.modMatrix
+                    val hasModMatrix = modMatrix.isNotEmpty()
+                    val matrixUsesLfo = hasModMatrix && modMatrix.any { it.source == ModSource.LFO }
+                    val effLfoRate = if (lfoRate > 0.05) lfoRate else if (matrixUsesLfo) 1.8 else 0.0
 
                     val applySidechain = scDepth > 0.01f && minCurveGain < 0.995f && track.type in SIDECHAIN_TARGET_TYPES
                     if (applySidechain) {
@@ -948,6 +984,9 @@ class DspAudioEngine {
                         var svfBand = if (isContinuation) vState.svfBand else 0f
                         var phase1 = if (isContinuation) vState.phase1 else 0.0
                         var phase2 = if (isContinuation) vState.phase2 else 0.25
+                        var fmModPhase1 = if (isContinuation) vState.fmModPhase1 else 0.0
+                        var fmModPhase2 = if (isContinuation) vState.fmModPhase2 else 0.125
+                        val stepRandMod = (rng.nextDouble() * 2.0) - 1.0
                         for (i in strumOffset until sampleCount) {
                             if (track.arp.enabled && i >= gateLimit) break
                             val localT = (i - strumOffset).toDouble() / SAMPLE_RATE
@@ -965,21 +1004,58 @@ class DspAudioEngine {
                                     sustainLvl * (1.0 - r)
                                 }
                             }.coerceIn(0.0, 1.0)
-                            val lfo = if (lfoRate > 0.05 && lfoDepth > 0.005) sin(2.0 * PI * lfoRate * noteT) else 0.0
-                            val vibratoRatio = 1.0 + lfo * lfoDepth * 0.015
-                            val tremolo = 1.0 - (0.5 - 0.5 * lfo) * lfoDepth * 0.22
+                            val lfo = if (effLfoRate > 0.05 && (lfoDepth > 0.005 || matrixUsesLfo)) sin(2.0 * PI * effLfoRate * noteT) else 0.0
+
+                            var cutoffMod = 0.0
+                            var fmIndexDelta = 0.0
+                            var wtPosDelta = 0.0
+                            var pitchDelta = 0.0
+                            var ampModDelta = 0.0
+                            var panModDelta = 0.0
+                            if (hasModMatrix) {
+                                for (rIdx in modMatrix.indices) {
+                                    val route = modMatrix[rIdx]
+                                    val srcVal = when (route.source) {
+                                        ModSource.LFO -> lfo
+                                        ModSource.ENV_ADSR -> adsr
+                                        ModSource.VELOCITY -> note.velocity.toDouble()
+                                        ModSource.RANDOM_STEP -> stepRandMod
+                                    }
+                                    val scaled = srcVal * route.amount.coerceIn(-1f, 1f).toDouble()
+                                    when (route.target) {
+                                        ModTarget.FILTER_CUTOFF -> cutoffMod += scaled
+                                        ModTarget.FM_INDEX -> fmIndexDelta += scaled
+                                        ModTarget.WAVETABLE_POS -> wtPosDelta += scaled
+                                        ModTarget.PITCH_CENTS -> pitchDelta += scaled
+                                        ModTarget.AMP_TREMOLO -> ampModDelta += scaled
+                                        ModTarget.PAN -> panModDelta += scaled
+                                    }
+                                }
+                            }
+
+                            val vibratoRatio = (1.0 + lfo * lfoDepth * 0.015) *
+                                (if (pitchDelta != 0.0) 2.0.pow((pitchDelta * 100.0) / 1200.0) else 1.0)
+                            val tremolo = (1.0 - (0.5 - 0.5 * lfo) * lfoDepth * 0.22) *
+                                (1.0 + ampModDelta * 0.45).coerceIn(0.2, 1.45)
+
+                            val effWtPos = (baseWtPos + wtPosDelta * 0.85).coerceIn(0.0, 1.0)
+                            val effFmIndex = (baseFmIndex + fmIndexDelta * 3.8).coerceIn(0.0, 7.5)
 
                             val f1 = freq * vibratoRatio
                             val dt1 = f1 / SAMPLE_RATE
                             phase1 += dt1
                             if (phase1 >= 1.0) phase1 -= kotlin.math.floor(phase1)
-                            val osc1 = sampleOsc(track.preset.waveform, phase1, dt1)
+                            fmModPhase1 += dt1 * baseFmRatio
+                            if (fmModPhase1 >= 1.0) fmModPhase1 -= kotlin.math.floor(fmModPhase1)
+                            val osc1 = sampleOsc(track.preset.waveform, phase1, dt1, effWtPos, fmModPhase1, effFmIndex)
                             val oscMixed = if (unison >= 2) {
                                 val f2 = freq * detuneRatio * vibratoRatio
                                 val dt2 = f2 / SAMPLE_RATE
                                 phase2 += dt2
                                 if (phase2 >= 1.0) phase2 -= kotlin.math.floor(phase2)
-                                (osc1 + sampleOsc(track.preset.waveform, phase2, dt2)) * 0.55
+                                fmModPhase2 += dt2 * baseFmRatio
+                                if (fmModPhase2 >= 1.0) fmModPhase2 -= kotlin.math.floor(fmModPhase2)
+                                (osc1 + sampleOsc(track.preset.waveform, phase2, dt2, effWtPos, fmModPhase2, effFmIndex)) * 0.55
                             } else {
                                 osc1
                             }
@@ -987,12 +1063,19 @@ class DspAudioEngine {
                             val scEnv = if (applySidechain) scCurve[i] else 1.0f
                             val rawSample = (oscMixed * adsr * tremolo * note.velocity * note.expression * perNoteGain * scEnv).toFloat()
 
+                            val effSvfF = if (abs(cutoffMod) > 0.005) {
+                                val modHz = (baseCutoffHz * 2.0.pow(cutoffMod * 2.2)).coerceIn(80.0, SAMPLE_RATE * 0.42)
+                                (2.0 * sin(PI * modHz / (SAMPLE_RATE * 2.0))).coerceIn(0.008, 0.85).toFloat()
+                            } else {
+                                baseSvfF
+                            }
+
                             // 2x Oversampled Chamberlin SVF (warm, smooth, alias-resistant)
                             var svfHigh = 0f
                             for (os in 0 until 2) {
-                                svfLow += svfF * svfBand
+                                svfLow += effSvfF * svfBand
                                 svfHigh = rawSample - svfLow - resQ * svfBand
-                                svfBand += svfF * svfHigh
+                                svfBand += effSvfF * svfHigh
                                 svfLow = svfLow.coerceIn(-3f, 3f)
                                 svfBand = svfBand.coerceIn(-3f, 3f)
                             }
@@ -1002,11 +1085,19 @@ class DspAudioEngine {
                                 FilterType.HIGH_PASS -> svfHigh
                                 FilterType.BAND_PASS -> svfBand
                             }
-                            trackLeft[i] += filtered * trkLeftGain
-                            trackRight[i] += filtered * trkRightGain
+                            if (abs(panModDelta) > 0.01) {
+                                val (modL, modR) = equalPowerGains((track.pan + panModDelta.toFloat()).coerceIn(-1f, 1f))
+                                trackLeft[i] += filtered * modL
+                                trackRight[i] += filtered * modR
+                            } else {
+                                trackLeft[i] += filtered * trkLeftGain
+                                trackRight[i] += filtered * trkRightGain
+                            }
                         }
                         vState.phase1 = phase1
                         vState.phase2 = phase2
+                        vState.fmModPhase1 = fmModPhase1
+                        vState.fmModPhase2 = fmModPhase2
                         vState.svfLow = svfLow
                         vState.svfBand = svfBand
                         vState.lastStep = melodicStep
@@ -1566,7 +1657,33 @@ class DspAudioEngine {
         }
     }
 
-    private fun sampleOsc(waveform: OscillatorWaveform, cycles: Double, dt: Double = 0.0): Double {
+    private fun sampleWavetable(phase: Double, wtPos: Double, dt: Double): Double {
+        val scaled = wtPos.coerceIn(0.0, 1.0) * 3.0
+        val idx = scaled.toInt().coerceIn(0, 2)
+        val frac = (scaled - idx).coerceIn(0.0, 1.0)
+        val f0 = wavetableFrame(idx, phase, dt)
+        val f1 = wavetableFrame(idx + 1, phase, dt)
+        return f0 + (f1 - f0) * frac
+    }
+
+    private fun wavetableFrame(frame: Int, phase: Double, dt: Double): Double {
+        val th = 2.0 * PI * phase
+        return when (frame) {
+            0 -> 0.85 * sin(th) + 0.22 * sin(2.0 * th)
+            1 -> 0.72 * sin(th) + 0.34 * sin(3.0 * th) + 0.16 * sin(5.0 * th)
+            2 -> 0.48 * sin(th) + 0.38 * sin(2.0 * th) + 0.32 * sin(4.0 * th) + 0.20 * sin(6.0 * th)
+            else -> (2.0 * phase - 1.0) - polyBlep(phase, dt)
+        }
+    }
+
+    private fun sampleOsc(
+        waveform: OscillatorWaveform,
+        cycles: Double,
+        dt: Double = 0.0,
+        wavetablePos: Double = 0.5,
+        fmModCycles: Double? = null,
+        fmIndex: Double = 2.2,
+    ): Double {
         val phase = cycles - kotlin.math.floor(cycles)
         return when (waveform) {
             OscillatorWaveform.SINE -> sin(2.0 * PI * phase)
@@ -1588,6 +1705,13 @@ class DspAudioEngine {
                 z = z * -4658895280553007687L
                 z = z xor (z ushr 33)
                 ((z and 0xFFFFFFL).toDouble() / 8388608.0) - 1.0
+            }
+            OscillatorWaveform.WAVETABLE -> sampleWavetable(phase, wavetablePos, dt)
+            OscillatorWaveform.FM -> {
+                val mCycles = fmModCycles ?: (cycles * 2.0)
+                val modPhase = mCycles - kotlin.math.floor(mCycles)
+                val modSig = sin(2.0 * PI * modPhase)
+                sin(2.0 * PI * phase + fmIndex * modSig)
             }
         }
     }

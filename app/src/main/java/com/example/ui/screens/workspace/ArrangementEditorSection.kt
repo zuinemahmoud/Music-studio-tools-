@@ -19,6 +19,9 @@ import androidx.compose.material.icons.rounded.DeleteOutline
 import androidx.compose.material.icons.rounded.Remove
 import androidx.compose.material.icons.rounded.ViewTimeline
 import androidx.compose.material.icons.rounded.Waves
+import androidx.compose.material.icons.rounded.AutoAwesome
+import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.ElevatedCard
 import androidx.compose.material3.FilterChip
@@ -53,6 +56,8 @@ fun ArrangementEditorSection(
     onUpdateEnergy: (String, Float) -> Unit,
     onToggleTrack: (String, TrackType) -> Unit,
     onToggleFilterSweep: (String) -> Unit,
+    onGenerateAiSection: (SectionType) -> Unit = {},
+    onGenerateFullSongArc: () -> Unit = {},
     modifier: Modifier = Modifier,
 ) {
     val lang = LocalAppLanguage.current
@@ -102,6 +107,49 @@ fun ArrangementEditorSection(
                         fontWeight = FontWeight.Bold,
                         color = MaterialTheme.colorScheme.onPrimaryContainer,
                     )
+                }
+            }
+
+            // AI Section Generator row (Intro, Build-Up, Drop, Bridge, Full Arc)
+            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                Text(
+                    text = StudioStrings.aiSectionGenTitle(lang),
+                    style = MaterialTheme.typography.labelMedium,
+                    color = MaterialTheme.colorScheme.primary,
+                    fontWeight = FontWeight.SemiBold,
+                )
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .horizontalScroll(rememberScrollState()),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    FilledTonalButton(
+                        onClick = onGenerateFullSongArc,
+                        modifier = Modifier
+                            .heightIn(min = 48.dp)
+                            .testTag("arrange_ai_full_arc_btn"),
+                    ) {
+                        Icon(Icons.Rounded.AutoAwesome, contentDescription = null, modifier = Modifier.size(16.dp))
+                        Text(" " + if (lang == com.example.data.preferences.AppLanguage.FR) "Arc Complet IA" else "AI Full Arc")
+                    }
+                    listOf(
+                        SectionType.INTRO to "+ IA Intro",
+                        SectionType.BUILD_UP to "+ IA Build",
+                        SectionType.DROP to "+ IA Drop",
+                        SectionType.BREAKDOWN to "+ IA Bridge",
+                        SectionType.OUTRO to "+ IA Outro",
+                    ).forEach { (secType, label) ->
+                        FilterChip(
+                            selected = false,
+                            onClick = { onGenerateAiSection(secType) },
+                            label = { Text(label) },
+                            modifier = Modifier
+                                .heightIn(min = 48.dp)
+                                .testTag("arrange_ai_${secType.name.lowercase()}"),
+                        )
+                    }
                 }
             }
 

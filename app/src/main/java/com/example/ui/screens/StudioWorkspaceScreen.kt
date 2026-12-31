@@ -11,13 +11,16 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -25,6 +28,7 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.Redo
 import androidx.compose.material.icons.automirrored.rounded.Undo
@@ -36,6 +40,7 @@ import androidx.compose.material.icons.rounded.ContentCopy
 import androidx.compose.material.icons.rounded.DeleteOutline
 import androidx.compose.material.icons.rounded.Download
 import androidx.compose.material.icons.rounded.FolderOpen
+import androidx.compose.material.icons.rounded.History
 import androidx.compose.material.icons.rounded.Lock
 import androidx.compose.material.icons.rounded.LockOpen
 import androidx.compose.material.icons.rounded.Palette
@@ -73,11 +78,14 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import com.example.data.preferences.AppLanguage
+import com.example.domain.audio.AudioSlice
 import com.example.domain.audio.FreesoundSampleResult
 import com.example.domain.model.AudioSampleItem
 import com.example.domain.model.DrumStepDetail
 import com.example.domain.model.DrumVoice
 import com.example.domain.model.FilterType
+import com.example.domain.model.ModMatrixRoute
 import com.example.domain.model.OscillatorWaveform
 import com.example.domain.model.PatternSlot
 import com.example.domain.model.SynthPreset
@@ -86,6 +94,7 @@ import com.example.domain.music.MusicTheory
 import com.example.domain.music.SynthPresetLibrary
 import com.example.ui.StudioUiState
 import com.example.ui.components.CompactTransportBar
+import com.example.ui.components.UndoHistoryBottomSheet
 import com.example.ui.screens.workspace.DrumSequencerV2Section
 import com.example.domain.model.ChordEvent
 import com.example.ui.i18n.LocalAppLanguage
@@ -96,6 +105,7 @@ import com.example.ui.screens.workspace.ArpAndStrumCard
 import com.example.ui.screens.workspace.ArrangementEditorSection
 import com.example.ui.screens.workspace.BpmStereoDelayCard
 import com.example.ui.screens.workspace.ExtraDspFxCard
+import com.example.ui.screens.workspace.FmWavetableModMatrixCard
 import com.example.ui.screens.workspace.LiveKeyboardAndChordsSection
 import com.example.ui.screens.workspace.LivePerformAndXyPadSection
 import com.example.ui.screens.workspace.LiveSpectrumAndStereoMeterCard
@@ -108,6 +118,7 @@ import com.example.ui.screens.workspace.PianoRollV2Section
 import com.example.domain.music.SoundPresetBundle
 import com.example.domain.music.SoundPresetKind
 import com.example.ui.screens.workspace.SampleLibrarySection
+import com.example.ui.screens.workspace.SampleSlicerCard
 import com.example.ui.screens.workspace.SoundPresetManagerSection
 
 private enum class WorkspaceTab(val label: String) {
@@ -274,6 +285,17 @@ fun StudioWorkspaceScreen(
     onStartMicRecording: (DrumVoice) -> Unit = {},
     onStopMicRecording: () -> Unit = {},
     onImportMidiBytes: (TrackType, ByteArray, Boolean) -> Unit = { _, _, _ -> },
+    onUndoSteps: (Int) -> Unit = {},
+    onRedoSteps: (Int) -> Unit = {},
+    onUpdateFmAndWavetable: (TrackType, Float, Float, Float) -> Unit = { _, _, _, _ -> },
+    onUpdateModMatrix: (TrackType, List<ModMatrixRoute>) -> Unit = { _, _ -> },
+    onSliceSample: (AudioSampleItem, Float, Int, Boolean) -> Unit = { _, _, _, _ -> },
+    onSliceDemoBreak: (Float, Int, Boolean) -> Unit = { _, _, _ -> },
+    onAuditionSlice: (AudioSlice) -> Unit = {},
+    onAssignSliceToPad: (AudioSlice, DrumVoice) -> Unit = { _, _ -> },
+    onAutoMapSlices: (Boolean) -> Unit = {},
+    onGenerateAiSection: (SectionType) -> Unit = {},
+    onGenerateFullSongArc: () -> Unit = {},
     onNotify: (String) -> Unit = {},
     modifier: Modifier = Modifier,
 ) {
@@ -298,13 +320,30 @@ fun StudioWorkspaceScreen(
     var showSavePresetDialog by remember { mutableStateOf(false) }
     var presetNameDraft by remember { mutableStateOf("") }
     var showMixConsoleMode by remember { mutableStateOf(true) }
+    var showUndoHistorySheet by remember { mutableStateOf(false) }
+    var companionTabIdx by remember { mutableStateOf(0) }
     val appLang = LocalAppLanguage.current
 
-    LazyColumn(
-        modifier = modifier.fillMaxSize(),
-        contentPadding = PaddingValues(horizontal = 16.dp, vertical = 14.dp),
-        verticalArrangement = Arrangement.spacedBy(12.dp),
-    ) {
+    if (showUndoHistorySheet) {
+        UndoHistoryBottomSheet(
+            undoLabels = uiState.undoHistoryLabels,
+            redoLabels = uiState.redoHistoryLabels,
+            onUndoSteps = onUndoSteps,
+            onRedoSteps = onRedoSteps,
+            onDismiss = { showUndoHistorySheet = false },
+        )
+    }
+
+    BoxWithConstraints(modifier = modifier.fillMaxSize()) {
+        val isSplitPane = maxWidth >= 840.dp
+
+        Row(modifier = Modifier.fillMaxSize()) {
+            LazyColumn(
+                modifier = (if (isSplitPane) Modifier.weight(0.62f).fillMaxHeight() else Modifier.fillMaxSize())
+                    .testTag("workspace_lazy_list"),
+                contentPadding = PaddingValues(horizontal = 16.dp, vertical = 14.dp),
+                verticalArrangement = Arrangement.spacedBy(12.dp),
+            ) {
         item {
             CompactTransportBar(
                 project = project,
@@ -341,6 +380,12 @@ fun StudioWorkspaceScreen(
                             modifier = Modifier.testTag("workspace_redo_btn"),
                         ) {
                             Icon(Icons.AutoMirrored.Rounded.Redo, contentDescription = "Redo")
+                        }
+                        IconButton(
+                            onClick = { showUndoHistorySheet = true },
+                            modifier = Modifier.testTag("workspace_undo_history_btn"),
+                        ) {
+                            Icon(Icons.Rounded.History, contentDescription = StudioStrings.undoHistoryTitle(appLang))
                         }
                         IconButton(
                             onClick = onDuplicateProject,
@@ -1000,6 +1045,13 @@ fun StudioWorkspaceScreen(
                                     )
                                 }
                             }
+                            FmWavetableModMatrixCard(
+                                trackType = track.type,
+                                preset = track.preset,
+                                onSelectWaveform = onUpdateWaveform,
+                                onUpdateFmAndWavetable = onUpdateFmAndWavetable,
+                                onUpdateModMatrix = onUpdateModMatrix,
+                            )
                             ArpAndStrumCard(
                                 trackType = track.type,
                                 arp = track.arp,
@@ -1075,6 +1127,8 @@ fun StudioWorkspaceScreen(
                                 onUpdateEnergy = onUpdateArrangementSectionEnergy,
                                 onToggleTrack = onToggleArrangementSectionTrack,
                                 onToggleFilterSweep = onToggleSectionFilterSweep,
+                                onGenerateAiSection = onGenerateAiSection,
+                                onGenerateFullSongArc = onGenerateFullSongArc,
                             )
                         }
                     }
@@ -1116,6 +1170,8 @@ fun StudioWorkspaceScreen(
                             onToggleSolo = onToggleTrackSolo,
                             onToggleLock = onToggleTrackLock,
                             onMasterGainChange = onSetMasterGain,
+                            onPanChange = onUpdateTrackPan,
+                            onEqChange = onUpdateTrackEq,
                         )
                     }
                 } else {
@@ -1513,6 +1569,20 @@ fun StudioWorkspaceScreen(
 
             WorkspaceTab.SAMPLES -> {
                 item {
+                    SampleSlicerCard(
+                        samples = samples,
+                        slicedAudioName = uiState.slicedAudioName,
+                        audioSlices = uiState.audioSlices,
+                        waveformPeaks = uiState.slicedWaveformPeaks,
+                        isSlicing = uiState.isSlicingAudio,
+                        onSliceSample = onSliceSample,
+                        onSliceDemoBreak = onSliceDemoBreak,
+                        onAuditionSlice = onAuditionSlice,
+                        onAssignSliceToPad = onAssignSliceToPad,
+                        onAutoMapSlices = onAutoMapSlices,
+                    )
+                }
+                item {
                     MicSampleRecorderCard(
                         isRecording = micIsRecording,
                         inputLevel = micInputLevel,
@@ -1545,5 +1615,106 @@ fun StudioWorkspaceScreen(
         }
 
         item { Spacer(Modifier.height(76.dp)) }
+            }
+
+            if (isSplitPane) {
+                Column(
+                    modifier = Modifier
+                        .weight(0.38f)
+                        .fillMaxHeight()
+                        .verticalScroll(rememberScrollState())
+                        .padding(top = 14.dp, end = 16.dp, bottom = 76.dp)
+                        .testTag("studio_split_companion_pane"),
+                    verticalArrangement = Arrangement.spacedBy(12.dp),
+                ) {
+                    Surface(
+                        shape = RoundedCornerShape(16.dp),
+                        color = MaterialTheme.colorScheme.surfaceContainerLow,
+                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+                    ) {
+                        Column(
+                            modifier = Modifier.padding(12.dp),
+                            verticalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            Text(
+                                text = StudioStrings.companionPaneTitle(appLang),
+                                style = MaterialTheme.typography.titleSmall,
+                                fontWeight = FontWeight.SemiBold,
+                            )
+                            Row(
+                                modifier = Modifier.horizontalScroll(rememberScrollState()),
+                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            ) {
+                                listOf(
+                                    if (appLang == AppLanguage.FR) "Console & EQ" else "Console & EQ",
+                                    if (appLang == AppLanguage.FR) "Spectre & Master" else "Meters & Master",
+                                    if (appLang == AppLanguage.FR) "Arrange IA" else "AI Arrange",
+                                ).forEachIndexed { idx, label ->
+                                    FilterChip(
+                                        selected = companionTabIdx == idx,
+                                        onClick = { companionTabIdx = idx },
+                                        label = { Text(label) },
+                                        modifier = Modifier
+                                            .heightIn(min = 48.dp)
+                                            .testTag("companion_pane_tab_$idx"),
+                                    )
+                                }
+                            }
+                        }
+                    }
+
+                    when (companionTabIdx) {
+                        0 -> {
+                            MixConsoleSection(
+                                tracks = project.tracks,
+                                trackPeakLevels = trackPeakLevels,
+                                masterGain = project.masterGain,
+                                masterPeak = peakLevel,
+                                isClipping = isClipping,
+                                onVolumeChange = onUpdateTrackVolume,
+                                onToggleMute = onToggleTrackMute,
+                                onToggleSolo = onToggleTrackSolo,
+                                onToggleLock = onToggleTrackLock,
+                                onMasterGainChange = onSetMasterGain,
+                                onPanChange = onUpdateTrackPan,
+                                onEqChange = onUpdateTrackEq,
+                            )
+                        }
+                        1 -> {
+                            LiveSpectrumAndStereoMeterCard(
+                                bands = spectrumBands,
+                                stereoCorrelation = stereoCorrelation,
+                                lufsEstimate = lufsEstimate,
+                            )
+                            MasterCompressorLimiterCard(
+                                mix = project.mix,
+                                compGainReductionDb = compGainReductionDb,
+                                onUpdateCompressor = onUpdateMixCompressor,
+                            )
+                            MasterEqVisualCard(
+                                mix = project.mix,
+                                onUpdateMasterEq = onUpdateMasterEq,
+                            )
+                        }
+                        else -> {
+                            ArrangementEditorSection(
+                                sections = project.arrangement,
+                                availableTrackTypes = project.tracks.map { it.type }.distinct(),
+                                onAddSection = onAddArrangementSection,
+                                onDuplicateSection = onDuplicateArrangementSection,
+                                onDeleteSection = onDeleteArrangementSection,
+                                onMoveSection = onMoveArrangementSection,
+                                onUpdateBars = onUpdateArrangementSectionBars,
+                                onUpdateEnergy = onUpdateArrangementSectionEnergy,
+                                onToggleTrack = onToggleArrangementSectionTrack,
+                                onToggleFilterSweep = onToggleSectionFilterSweep,
+                                onGenerateAiSection = onGenerateAiSection,
+                                onGenerateFullSongArc = onGenerateFullSongArc,
+                            )
+                        }
+                    }
+                }
+            }
+        }
     }
 }

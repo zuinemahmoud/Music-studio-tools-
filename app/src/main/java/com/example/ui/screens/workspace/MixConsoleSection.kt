@@ -90,6 +90,8 @@ fun MixConsoleSection(
     onToggleSolo: (String) -> Unit,
     onToggleLock: (String) -> Unit,
     onMasterGainChange: (Float) -> Unit,
+    onPanChange: (String, Float) -> Unit = { _, _ -> },
+    onEqChange: (String, Float, Float, Float) -> Unit = { _, _, _, _ -> },
     modifier: Modifier = Modifier,
 ) {
     val lang = LocalAppLanguage.current
@@ -131,12 +133,17 @@ fun MixConsoleSection(
                         volume = track.volume,
                         peakLevel = rawPeak,
                         pan = track.pan,
+                        eqLowDb = track.eqLowDb,
+                        eqMidDb = track.eqMidDb,
+                        eqHighDb = track.eqHighDb,
                         muted = track.muted,
                         solo = track.solo,
                         locked = track.locked,
                         isMaster = false,
                         isClipping = false,
                         onVolumeChange = { onVolumeChange(track.id, it) },
+                        onPanChange = { onPanChange(track.id, it) },
+                        onEqChange = { low, mid, high -> onEqChange(track.id, low, mid, high) },
                         onToggleMute = { onToggleMute(track.id) },
                         onToggleSolo = { onToggleSolo(track.id) },
                         onToggleLock = { onToggleLock(track.id) },
@@ -149,12 +156,17 @@ fun MixConsoleSection(
                     volume = (masterGain / 1.5f).coerceIn(0f, 1f),
                     peakLevel = masterPeak.coerceIn(0f, 1f),
                     pan = 0f,
+                    eqLowDb = 0f,
+                    eqMidDb = 0f,
+                    eqHighDb = 0f,
                     muted = false,
                     solo = false,
                     locked = false,
                     isMaster = true,
                     isClipping = isClipping,
                     onVolumeChange = { onMasterGainChange((it * 1.5f).coerceIn(0f, 1.5f)) },
+                    onPanChange = {},
+                    onEqChange = { _, _, _ -> },
                     onToggleMute = {},
                     onToggleSolo = {},
                     onToggleLock = {},
@@ -171,17 +183,25 @@ private fun ConsoleChannelStrip(
     volume: Float,
     peakLevel: Float,
     pan: Float,
+    eqLowDb: Float,
+    eqMidDb: Float,
+    eqHighDb: Float,
     muted: Boolean,
     solo: Boolean,
     locked: Boolean,
     isMaster: Boolean,
     isClipping: Boolean,
     onVolumeChange: (Float) -> Unit,
+    onPanChange: (Float) -> Unit,
+    onEqChange: (Float, Float, Float) -> Unit,
     onToggleMute: () -> Unit,
     onToggleSolo: () -> Unit,
     onToggleLock: () -> Unit,
     testTagPrefix: String,
 ) {
+    val lang = LocalAppLanguage.current
+    var eqExpanded by remember { mutableStateOf(false) }
+    val hasActiveEq = abs(eqLowDb) >= 0.4f || abs(eqMidDb) >= 0.4f || abs(eqHighDb) >= 0.4f
     val animatedPeak by animateFloatAsState(
         targetValue = peakLevel.coerceIn(0f, 1f),
         animationSpec = tween(durationMillis = 90),
@@ -205,13 +225,13 @@ private fun ConsoleChannelStrip(
         color = bgColor,
         border = BorderStroke(if (isMaster) 1.5.dp else 1.dp, borderColor),
         modifier = Modifier
-            .width(86.dp)
+            .width(if (eqExpanded && !isMaster) 138.dp else 94.dp)
             .testTag(testTagPrefix),
     ) {
         Column(
             modifier = Modifier.padding(horizontal = 6.dp, vertical = 10.dp),
             horizontalAlignment = Alignment.CenterHorizontally,
-            verticalArrangement = Arrangement.spacedBy(6.dp),
+            verticalArrangement = Arrangement.spacedBy(5.dp),
         ) {
             Text(
                 text = label,
@@ -222,24 +242,52 @@ private fun ConsoleChannelStrip(
                 color = if (isMaster) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface,
             )
 
-            // Pan / Peak readout
+            // Pan / Peak readout (tap to reset Pan to Center)
             val panText = when {
                 isMaster -> if (isClipping) "CLIP!" else "${(animatedPeak * 100).toInt()}%"
                 abs(pan) < 0.04f -> "C"
                 pan < 0f -> "L${(-pan * 100).toInt()}"
                 else -> "R${(pan * 100).toInt()}"
             }
-            Text(
-                text = panText,
-                style = MaterialTheme.typography.labelSmall,
-                color = if (isClipping) StatusErrorDark else MaterialTheme.colorScheme.onSurfaceVariant,
-            )
+            if (!isMaster) {
+                Surface(
+                    onClick = { onPanChange(0f) },
+                    shape = RoundedCornerShape(6.dp),
+                    color = MaterialTheme.colorScheme.surfaceContainerHighest,
+                    modifier = Modifier
+                        .minimumInteractiveComponentSize()
+                        .testTag("${testTagPrefix}_pan_reset"),
+                ) {
+                    Text(
+                        text = panText,
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp),
+                    )
+                }
+                Slider(
+                    value = pan.coerceIn(-1f, 1f),
+                    onValueChange = onPanChange,
+                    valueRange = -1f..1f,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(24.dp)
+                        .testTag("${testTagPrefix}_pan"),
+                )
+            } else {
+                Text(
+                    text = panText,
+                    style = MaterialTheme.typography.labelSmall,
+                    color = if (isClipping) StatusErrorDark else MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+                Spacer(modifier = Modifier.height(24.dp))
+            }
 
             // Vertical VU-Meter + Vertical Fader side by side
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .height(148.dp),
+                    .height(142.dp),
                 horizontalArrangement = Arrangement.SpaceEvenly,
                 verticalAlignment = Alignment.CenterVertically,
             ) {
@@ -255,7 +303,7 @@ private fun ConsoleChannelStrip(
                     onValueChange = onVolumeChange,
                     modifier = Modifier
                         .width(42.dp)
-                        .height(140.dp)
+                        .height(136.dp)
                         .testTag("${testTagPrefix}_fader"),
                 )
             }
@@ -287,19 +335,78 @@ private fun ConsoleChannelStrip(
                         tag = "${testTagPrefix}_solo",
                     )
                 }
-                IconButton(
-                    onClick = onToggleLock,
-                    modifier = Modifier.testTag("${testTagPrefix}_lock"),
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceEvenly,
+                    verticalAlignment = Alignment.CenterVertically,
                 ) {
-                    Icon(
-                        imageVector = if (locked) Icons.Rounded.Lock else Icons.Rounded.LockOpen,
-                        contentDescription = if (locked) "Unlock" else "Lock",
-                        tint = if (locked) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
-                        modifier = Modifier.size(18.dp),
+                    StripBadgeButton(
+                        text = "EQ",
+                        active = eqExpanded || hasActiveEq,
+                        activeColor = MaterialTheme.colorScheme.primary,
+                        onClick = { eqExpanded = !eqExpanded },
+                        tag = "${testTagPrefix}_eq_toggle",
                     )
+                    IconButton(
+                        onClick = onToggleLock,
+                        modifier = Modifier.testTag("${testTagPrefix}_lock"),
+                    ) {
+                        Icon(
+                            imageVector = if (locked) Icons.Rounded.Lock else Icons.Rounded.LockOpen,
+                            contentDescription = if (locked) "Unlock" else "Lock",
+                            tint = if (locked) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.size(18.dp),
+                        )
+                    }
+                }
+                if (eqExpanded) {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(10.dp))
+                            .background(MaterialTheme.colorScheme.surfaceContainerHighest.copy(alpha = 0.7f))
+                            .padding(horizontal = 6.dp, vertical = 6.dp)
+                            .testTag("${testTagPrefix}_eq_drawer"),
+                        verticalArrangement = Arrangement.spacedBy(2.dp),
+                    ) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Text("EQ 3B", style = MaterialTheme.typography.labelSmall, fontWeight = FontWeight.Bold)
+                            TextButton(
+                                onClick = { onEqChange(0f, 0f, 0f) },
+                                modifier = Modifier.testTag("${testTagPrefix}_eq_reset"),
+                            ) {
+                                Text(StudioStrings.reset(lang), style = MaterialTheme.typography.labelSmall)
+                            }
+                        }
+                        Text("L ${eqLowDb.toInt()}dB", style = MaterialTheme.typography.labelSmall)
+                        Slider(
+                            value = eqLowDb.coerceIn(-12f, 12f),
+                            onValueChange = { onEqChange(it, eqMidDb, eqHighDb) },
+                            valueRange = -12f..12f,
+                            modifier = Modifier.height(22.dp).testTag("${testTagPrefix}_eq_low"),
+                        )
+                        Text("M ${eqMidDb.toInt()}dB", style = MaterialTheme.typography.labelSmall)
+                        Slider(
+                            value = eqMidDb.coerceIn(-12f, 12f),
+                            onValueChange = { onEqChange(eqLowDb, it, eqHighDb) },
+                            valueRange = -12f..12f,
+                            modifier = Modifier.height(22.dp).testTag("${testTagPrefix}_eq_mid"),
+                        )
+                        Text("H ${eqHighDb.toInt()}dB", style = MaterialTheme.typography.labelSmall)
+                        Slider(
+                            value = eqHighDb.coerceIn(-12f, 12f),
+                            onValueChange = { onEqChange(eqLowDb, eqMidDb, it) },
+                            valueRange = -12f..12f,
+                            modifier = Modifier.height(22.dp).testTag("${testTagPrefix}_eq_high"),
+                        )
+                    }
                 }
             } else {
-                Spacer(modifier = Modifier.height(54.dp))
+                Spacer(modifier = Modifier.height(74.dp))
                 Text(
                     text = if (isClipping) "0dB!" else "OK",
                     style = MaterialTheme.typography.labelSmall,

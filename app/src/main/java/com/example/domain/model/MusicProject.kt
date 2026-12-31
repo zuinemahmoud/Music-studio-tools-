@@ -88,6 +88,8 @@ enum class OscillatorWaveform(val label: String) {
     SQUARE("Square"),
     PULSE("Pulse"),
     NOISE("Noise"),
+    WAVETABLE("Wavetable"),
+    FM("FM 2-Op"),
 }
 
 enum class FilterType(val label: String) {
@@ -164,6 +166,29 @@ data class DrumStepDetail(
     val pan: Float = 0f, // -1..+1
 )
 
+enum class ModSource(val label: String, val labelFr: String) {
+    LFO("LFO", "LFO"),
+    ENV_ADSR("ADSR Env", "Enveloppe"),
+    VELOCITY("Velocity", "Vélocité"),
+    RANDOM_STEP("Step Rand", "Aléat. Step"),
+}
+
+enum class ModTarget(val label: String, val labelFr: String) {
+    FILTER_CUTOFF("Cutoff", "Coupure"),
+    FM_INDEX("FM Index", "Index FM"),
+    WAVETABLE_POS("WT Morph", "Morph WT"),
+    PITCH_CENTS("Pitch", "Pitch"),
+    AMP_TREMOLO("Amp", "Amplitude"),
+    PAN("Pan", "Panoramique"),
+}
+
+@JsonClass(generateAdapter = true)
+data class ModMatrixRoute(
+    val source: ModSource,
+    val target: ModTarget,
+    val amount: Float = 0.5f, // -1f..1f
+)
+
 @JsonClass(generateAdapter = true)
 data class SynthPreset(
     val id: String,
@@ -180,6 +205,10 @@ data class SynthPreset(
     val lfoDepth: Float = 0f,
     val filterType: FilterType = FilterType.LOW_PASS,
     val unisonVoices: Int = 1,
+    val wavetablePos: Float = 0f,
+    val fmRatio: Float = 2.0f,
+    val fmIndex: Float = 0f,
+    val modMatrix: List<ModMatrixRoute> = emptyList(),
 )
 
 @JsonClass(generateAdapter = true)

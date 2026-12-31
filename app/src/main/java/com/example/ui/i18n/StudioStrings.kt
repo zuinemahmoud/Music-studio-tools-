@@ -195,4 +195,24 @@ object StudioStrings {
         "SAMPLES" -> if (lang == AppLanguage.FR) "Échantillons" else "Samples"
         else -> raw
     }
+
+    // V2.6 Studio Ergonomics, FM/Wavetable, Slicer, Background Media & AI Sections
+    fun undoHistoryTitle(lang: AppLanguage) = if (lang == AppLanguage.FR) "Historique Annuler / Rétablir" else "Undo / Redo History"
+    fun undoHistoryEmpty(lang: AppLanguage) = if (lang == AppLanguage.FR) "Aucune édition enregistrée pour le moment." else "No edits recorded yet."
+    fun backgroundAudioLabel(lang: AppLanguage) = if (lang == AppLanguage.FR) "Lecture arrière-plan & verrouillé" else "Background & Lockscreen Audio"
+    fun fmWavetableTitle(lang: AppLanguage) = if (lang == AppLanguage.FR) "Moteur FM & Wavetable + Matrice Mod" else "FM & Wavetable Engine + Mod Matrix"
+    fun modMatrixTitle(lang: AppLanguage) = if (lang == AppLanguage.FR) "Matrice de modulation (4 emplacements)" else "Modulation Matrix (4 Slots)"
+    fun slicerTitle(lang: AppLanguage) = if (lang == AppLanguage.FR) "Découpeur de transitoires (Sample Slicer)" else "Transient Audio Slicer"
+    fun slicerSubtitle(lang: AppLanguage) = if (lang == AppLanguage.FR) {
+        "Découpez un sample ou une boucle en tranches et envoyez-les sur les pads batterie."
+    } else {
+        "Chop any sample or loop into transient slices and map them across drum pads."
+    }
+    fun companionPaneTitle(lang: AppLanguage) = if (lang == AppLanguage.FR) "Panneau Studio Compagnon" else "Studio Companion Rack"
+    fun aiSectionGenTitle(lang: AppLanguage) = if (lang == AppLanguage.FR) "Générateur IA de Sections Musicales" else "AI Song Section Generator"
+    fun aiSectionGenSubtitle(lang: AppLanguage) = if (lang == AppLanguage.FR) {
+        "Crée Intro, Build-Up, Drop, Bridge/Break et Outro adaptés au BPM et à la gamme."
+    } else {
+        "Generate cohesive Intro, Build-Up, Drop, Bridge/Break, and Outro tuned to BPM & key."
+    }
 }

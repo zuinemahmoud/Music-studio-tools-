@@ -21,6 +21,8 @@ sealed interface SmartAction {
     data object OpenScriptPreview : SmartAction
     data object OpenThemes : SmartAction
     data object OpenQuickHub : SmartAction
+    data object GenerateTransitions : SmartAction
+    data object GenerateFullSongArc : SmartAction
 }
 
 data class SmartRecommendation(
@@ -162,6 +164,16 @@ object SmartContextAdvisor {
                         severity = SmartSeverity.RECOMMENDED,
                         actionLabel = "Master Club",
                         action = SmartAction.ApplyDirective("MASTER_CLUB", "Master Club"),
+                    )
+                }
+                if (project.arrangement.size >= 2 && project.arrangement.none { it.filterSweep }) {
+                    recs += SmartRecommendation(
+                        id = "add_ai_transitions",
+                        title = "Transitions & Fills IA manquants",
+                        reason = "Ajoutez des risers FX, breaks batterie et sweeps automatiques entre vos sections.",
+                        severity = SmartSeverity.RECOMMENDED,
+                        actionLabel = "Générer",
+                        action = SmartAction.GenerateTransitions,
                     )
                 }
                 if (project.tracks.none { it.locked }) {

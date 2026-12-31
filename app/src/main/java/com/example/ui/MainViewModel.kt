@@ -16,6 +16,7 @@ import com.example.domain.ai.AiChatMessage
 import com.example.domain.ai.AiCriteriaSpec
 import com.example.domain.ai.AiMixCritiqueEngine
 import com.example.domain.ai.AiMusicDirector
+import com.example.domain.ai.AiSectionGenerator
 import com.example.domain.ai.AiTextQuickAction
 import com.example.domain.ai.BriefParser
 import com.example.domain.ai.CritiqueFixId
@@ -31,6 +32,7 @@ import com.example.domain.audio.AudioAnalysisReport
 import com.example.domain.audio.AudioAndMidiExporter
 import com.example.domain.audio.AudioFileDecoder
 import com.example.domain.audio.AudioFocusBridge
+import com.example.domain.audio.AudioSlice
 import com.example.domain.audio.AudioToMidiAnalyzer
 import com.example.domain.audio.DspAudioEngine
 import com.example.domain.audio.ExportArtifact
@@ -38,6 +40,8 @@ import com.example.domain.audio.FreesoundCatalogClient
 import com.example.domain.audio.FreesoundSampleResult
 import com.example.domain.audio.MicRecorderManager
 import com.example.domain.audio.MidiFileImporter
+import com.example.domain.audio.StudioPlaybackCoordinator
+import com.example.domain.audio.TransientAudioSlicer
 import com.example.domain.creative.LyricsGenerator
 import com.example.domain.creative.MusicScriptGenerator
 import com.example.domain.creative.SvgCoverGenerator
@@ -65,6 +69,7 @@ import com.example.domain.model.FreeProviderTemplate
 import com.example.domain.model.IntelligenceMode
 import com.example.domain.model.LocalModelRuntimeState
 import com.example.domain.model.LyricsDocument
+import com.example.domain.model.ModMatrixRoute
 import com.example.domain.model.MusicProject
 import com.example.domain.model.MusicScriptBundle
 import com.example.domain.model.NoteEvent
@@ -170,6 +175,15 @@ data class StudioUiState(
     val criteriaSpec: AiCriteriaSpec = AiCriteriaSpec(),
     val aiQuickIdeas: List<String> = emptyList(),
     val aiSuggestedActions: List<String> = emptyList(),
+    // V2.6 Multi-step Undo Stack, Transient Audio Slicer & Background Media Service
+    val undoHistoryLabels: List<String> = emptyList(),
+    val redoHistoryLabels: List<String> = emptyList(),
+    val slicedAudioName: String? = null,
+    val slicedAudioRate: Int = DspAudioEngine.SAMPLE_RATE,
+    val audioSlices: List<AudioSlice> = emptyList(),
+    val slicedWaveformPeaks: List<Float> = emptyList(),
+    val isSlicingAudio: Boolean = false,
+    val backgroundPlaybackActive: Boolean = false,
 )
 
 @OptIn(ExperimentalCoroutinesApi::class)
@@ -204,9 +218,16 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         const val FREESOUND_KEY_ALIAS = "freesound_api_token"
     }
 
-    private val undoStack = ArrayDeque<MusicProject>()
-    private val redoStack = ArrayDeque<MusicProject>()
-    private val maxUndoDepth = 25
+    private data class UndoRecord(
+        val label: String,
+        val project: MusicProject,
+        val timestampMs: Long = System.currentTimeMillis(),
+        val coalesceKey: String? = null,
+    )
+
+    private val undoStack = ArrayDeque<UndoRecord>()
+    private val redoStack = ArrayDeque<UndoRecord>()
+    private val maxUndoDepth = 40
     private var autoSaveJob: Job? = null
     private var lastPersistedProjectId: String? = null
     private val tapTempoTimestamps = ArrayDeque<Long>()
@@ -410,8 +431,44 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 _uiState.update { it.copy(aiStatus = effectiveStatus, intelligenceMode = p.intelligenceMode) }
             }
         }
+        StudioPlaybackCoordinator.callbacks = object : StudioPlaybackCoordinator.TransportCallbacks {
+            override fun onMediaPlay() {
+                if (!audioEngine.isPlaying.value) togglePlayback()
+            }
+
+            override fun onMediaPause() {
+                if (audioEngine.isPlaying.value) togglePlayback()
+            }
+
+            override fun onMediaStop() {
+                audioEngine.stop()
+                audioFocusBridge.abandonFocusAndUnregister()
+                _uiState.update { it.copy(backgroundPlaybackActive = false) }
+            }
+
+            override fun onMediaNextPattern() {
+                val slots = PatternSlot.entries
+                val nextIdx = (slots.indexOf(_uiState.value.currentProject.activePatternSlot) + 1) % slots.size
+                selectPatternSlot(slots[nextIdx])
+            }
+
+            override fun onMediaPrevPattern() {
+                val slots = PatternSlot.entries
+                val curIdx = slots.indexOf(_uiState.value.currentProject.activePatternSlot).coerceAtLeast(0)
+                val prevIdx = (curIdx - 1 + slots.size) % slots.size
+                selectPatternSlot(slots[prevIdx])
+            }
+        }
         viewModelScope.launch {
             audioEngine.isPlaying.collect { playing ->
+                val proj = _uiState.value.currentProject
+                StudioPlaybackCoordinator.updateMetadata(
+                    title = proj.title,
+                    genre = proj.genre,
+                    bpm = proj.bpm,
+                    slotLabel = audioEngine.activeChainSlot.value.label,
+                    isPlaying = playing,
+                )
                 if (!playing) audioFocusBridge.abandonFocusAndUnregister()
             }
         }
@@ -442,64 +499,143 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         _uiState.update { it.copy(bannerMessage = null, isErrorBanner = false) }
     }
 
-    // --- Undo / Redo ---
-    private fun pushUndo(snapshot: MusicProject) {
+    // --- Multi-Step Coalescing Undo / Redo ---
+    private fun currentUndoLabels(): List<String> = undoStack.toList().asReversed().map { it.label }
+    private fun currentRedoLabels(): List<String> = redoStack.toList().asReversed().map { it.label }
+
+    private fun pushUndo(
+        snapshot: MusicProject,
+        label: String = "Édition Studio",
+        coalesceKey: String? = null,
+    ) {
+        val now = System.currentTimeMillis()
+        if (coalesceKey != null && undoStack.isNotEmpty()) {
+            val top = undoStack.last()
+            if (top.coalesceKey == coalesceKey && (now - top.timestampMs) < 650L) {
+                // Keep original pre-drag snapshot, refresh timestamp and label cleanly
+                undoStack.removeLast()
+                undoStack.addLast(top.copy(label = label, timestampMs = now))
+                redoStack.clear()
+                return
+            }
+        }
         if (undoStack.size >= maxUndoDepth) undoStack.removeFirst()
-        undoStack.addLast(snapshot)
+        undoStack.addLast(UndoRecord(label = label, project = snapshot, timestampMs = now, coalesceKey = coalesceKey))
         redoStack.clear()
     }
 
-    fun undo() {
-        if (undoStack.isEmpty()) return
-        val current = _uiState.value.currentProject
-        redoStack.addLast(current)
-        val prev = undoStack.removeLast()
-        audioEngine.updateProject(prev)
+    fun undo() = undoSteps(1)
+
+    fun undoSteps(steps: Int) {
+        if (undoStack.isEmpty() || steps <= 0) return
+        val count = steps.coerceAtMost(undoStack.size)
+        var target = _uiState.value.currentProject
+        var lastLabel = ""
+        repeat(count) {
+            val popped = undoStack.removeLast()
+            redoStack.addLast(UndoRecord(label = popped.label, project = target))
+            target = popped.project
+            lastLabel = popped.label
+        }
+        audioEngine.updateProject(target)
+        val lang = prefsState.value.appLanguage
         _uiState.update {
             it.copy(
-                currentProject = prev,
+                currentProject = target,
                 canUndo = undoStack.isNotEmpty(),
                 canRedo = redoStack.isNotEmpty(),
-                scriptBundle = MusicScriptGenerator.buildBundle(prev),
-                harmonicReport = MusicTheory.validateHarmonicCoherence(prev),
-                copilotSuggestions = director.generateCopilotSuggestions(prev, samples.value),
-                bannerMessage = "Undid last edit.",
+                undoHistoryLabels = currentUndoLabels(),
+                redoHistoryLabels = currentRedoLabels(),
+                scriptBundle = MusicScriptGenerator.buildBundle(target),
+                harmonicReport = MusicTheory.validateHarmonicCoherence(target),
+                copilotSuggestions = director.generateCopilotSuggestions(target, samples.value),
+                bannerMessage = if (count > 1) {
+                    if (lang == AppLanguage.FR) "$count étapes annulées ($lastLabel)" else "Undid $count steps ($lastLabel)"
+                } else {
+                    if (lang == AppLanguage.FR) "Annulé : $lastLabel" else "Undid: $lastLabel"
+                },
                 isErrorBanner = false,
             )
         }
-        viewModelScope.launch { repository.saveProject(prev) }
+        viewModelScope.launch { repository.saveProject(target) }
     }
 
-    fun redo() {
-        if (redoStack.isEmpty()) return
-        val current = _uiState.value.currentProject
-        undoStack.addLast(current)
-        val next = redoStack.removeLast()
-        audioEngine.updateProject(next)
+    fun redo() = redoSteps(1)
+
+    fun redoSteps(steps: Int) {
+        if (redoStack.isEmpty() || steps <= 0) return
+        val count = steps.coerceAtMost(redoStack.size)
+        var target = _uiState.value.currentProject
+        var lastLabel = ""
+        repeat(count) {
+            val popped = redoStack.removeLast()
+            undoStack.addLast(UndoRecord(label = popped.label, project = target))
+            target = popped.project
+            lastLabel = popped.label
+        }
+        audioEngine.updateProject(target)
+        val lang = prefsState.value.appLanguage
         _uiState.update {
             it.copy(
-                currentProject = next,
+                currentProject = target,
                 canUndo = undoStack.isNotEmpty(),
                 canRedo = redoStack.isNotEmpty(),
-                scriptBundle = MusicScriptGenerator.buildBundle(next),
-                harmonicReport = MusicTheory.validateHarmonicCoherence(next),
-                copilotSuggestions = director.generateCopilotSuggestions(next, samples.value),
-                bannerMessage = "Redid edit.",
+                undoHistoryLabels = currentUndoLabels(),
+                redoHistoryLabels = currentRedoLabels(),
+                scriptBundle = MusicScriptGenerator.buildBundle(target),
+                harmonicReport = MusicTheory.validateHarmonicCoherence(target),
+                copilotSuggestions = director.generateCopilotSuggestions(target, samples.value),
+                bannerMessage = if (count > 1) {
+                    if (lang == AppLanguage.FR) "$count étapes rétablies ($lastLabel)" else "Redid $count steps ($lastLabel)"
+                } else {
+                    if (lang == AppLanguage.FR) "Rétabli : $lastLabel" else "Redid: $lastLabel"
+                },
                 isErrorBanner = false,
             )
         }
-        viewModelScope.launch { repository.saveProject(next) }
+        viewModelScope.launch { repository.saveProject(target) }
     }
 
-    // --- Transport & DSP Audio ---
+    // --- Transport & DSP Audio + Background Lockscreen Service ---
     fun togglePlayback() {
+        val proj = _uiState.value.currentProject
         if (audioEngine.isPlaying.value) {
             audioEngine.stop()
             audioFocusBridge.abandonFocusAndUnregister()
+            StudioPlaybackCoordinator.updateMetadata(proj.title, proj.genre, proj.bpm, proj.activePatternSlot.label, false)
+            if (_uiState.value.backgroundPlaybackActive) {
+                StudioPlaybackCoordinator.startOrUpdateForeground(context)
+            }
         } else {
             audioEngine.economyMode = prefsState.value.economyMode
             audioFocusBridge.requestFocusAndRegister()
-            audioEngine.start(_uiState.value.currentProject)
+            audioEngine.start(proj)
+            StudioPlaybackCoordinator.updateMetadata(proj.title, proj.genre, proj.bpm, proj.activePatternSlot.label, true)
+            if (_uiState.value.backgroundPlaybackActive) {
+                StudioPlaybackCoordinator.startOrUpdateForeground(context)
+            }
+        }
+    }
+
+    fun setBackgroundPlaybackEnabled(enabled: Boolean) {
+        val proj = _uiState.value.currentProject
+        _uiState.update { it.copy(backgroundPlaybackActive = enabled) }
+        StudioPlaybackCoordinator.updateMetadata(
+            title = proj.title,
+            genre = proj.genre,
+            bpm = proj.bpm,
+            slotLabel = proj.activePatternSlot.label,
+            isPlaying = audioEngine.isPlaying.value,
+        )
+        if (enabled) {
+            StudioPlaybackCoordinator.startOrUpdateForeground(context)
+            val lang = prefsState.value.appLanguage
+            showBanner(
+                if (lang == AppLanguage.FR) "Contrôles écran verrouillé & lecture arrière-plan activés."
+                else "Background & lockscreen media controls active."
+            )
+        } else {
+            StudioPlaybackCoordinator.stopForeground(context)
         }
     }
 
@@ -517,7 +653,12 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     fun updateBpm(bpm: Int) {
         val safe = bpm.coerceIn(MusicProject.MIN_BPM, MusicProject.MAX_BPM)
-        mutateProject(saveSnapshot = false, recordUndo = false) { p ->
+        mutateProject(
+            saveSnapshot = false,
+            recordUndo = true,
+            undoLabel = "BPM -> $safe",
+            coalesceKey = "bpm",
+        ) { p ->
             val updated = p.copy(bpm = safe)
             updated.copy(script = AlgorithmicMusicEngine.generateMusicScript(updated))
         }
@@ -623,7 +764,12 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun updateStepDetail(voice: DrumVoice, stepIndex: Int, detail: DrumStepDetail) {
-        mutateProject(saveSnapshot = false, recordUndo = false) { p ->
+        mutateProject(
+            saveSnapshot = false,
+            recordUndo = true,
+            undoLabel = "Step ${voice.label} #${stepIndex + 1}",
+            coalesceKey = "step_${voice.name}_$stepIndex",
+        ) { p ->
             val bank = ensureBank(p)
             val nextRows = bank.rows.map { row ->
                 if (row.voice != voice || row.locked) row
@@ -750,7 +896,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun setLoopRegion(startStep: Int, endStep: Int) {
-        mutateProject(saveSnapshot = false, recordUndo = false) { p ->
+        mutateProject(saveSnapshot = false, recordUndo = true, undoLabel = "Zone boucle", coalesceKey = "loop_region") { p ->
             val maxSteps = p.sequencerStepCount.coerceIn(16, 64)
             val s = startStep.coerceIn(0, maxSteps - 1)
             val e = endStep.coerceIn(s + 1, maxSteps)
@@ -810,7 +956,12 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     fun updateNoteVelocityAtStep(trackType: TrackType, step: Int, velocity: Float) {
         val v = velocity.coerceIn(0.15f, 1f)
-        mutateProject(saveSnapshot = false, recordUndo = false) { p ->
+        mutateProject(
+            saveSnapshot = false,
+            recordUndo = true,
+            undoLabel = "Vélocité ${trackType.shortName}",
+            coalesceKey = "vel_${trackType.name}_$step",
+        ) { p ->
             p.copy(
                 tracks = p.tracks.map { t ->
                     if (t.type != trackType) t
@@ -941,25 +1092,25 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     // --- Mixer / Synth / Mastering ---
     fun updateTrackVolume(trackId: String, volume: Float) {
-        mutateProject(saveSnapshot = false, recordUndo = false) { p ->
+        mutateProject(saveSnapshot = false, recordUndo = true, undoLabel = "Volume $trackId", coalesceKey = "vol_$trackId") { p ->
             p.copy(tracks = p.tracks.map { if (it.id == trackId) it.copy(volume = volume.coerceIn(0f, 1f)) else it })
         }
     }
 
     fun updateTrackPan(trackId: String, pan: Float) {
-        mutateProject(saveSnapshot = false, recordUndo = false) { p ->
+        mutateProject(saveSnapshot = false, recordUndo = true, undoLabel = "Pan $trackId", coalesceKey = "pan_$trackId") { p ->
             p.copy(tracks = p.tracks.map { if (it.id == trackId) it.copy(pan = pan.coerceIn(-1f, 1f)) else it })
         }
     }
 
     fun toggleTrackMute(trackId: String) {
-        mutateProject(saveSnapshot = false, recordUndo = false) { p ->
+        mutateProject(saveSnapshot = false, recordUndo = true, undoLabel = "Mute $trackId") { p ->
             p.copy(tracks = p.tracks.map { if (it.id == trackId) it.copy(muted = !it.muted) else it })
         }
     }
 
     fun toggleTrackSolo(trackId: String) {
-        mutateProject(saveSnapshot = false, recordUndo = false) { p ->
+        mutateProject(saveSnapshot = false, recordUndo = true, undoLabel = "Solo $trackId") { p ->
             p.copy(tracks = p.tracks.map { if (it.id == trackId) it.copy(solo = !it.solo) else it })
         }
     }
@@ -971,7 +1122,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun updateTrackWaveform(trackType: TrackType, waveform: OscillatorWaveform) {
-        mutateProject(saveSnapshot = false) { p ->
+        mutateProject(saveSnapshot = false, recordUndo = true, undoLabel = "Onde ${trackType.shortName}") { p ->
             p.copy(
                 tracks = p.tracks.map {
                     if (it.type == trackType) it.copy(preset = it.preset.copy(waveform = waveform)) else it
@@ -981,7 +1132,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun updateTrackCutoff(trackType: TrackType, cutoffHz: Float) {
-        mutateProject(saveSnapshot = false, recordUndo = false) { p ->
+        mutateProject(saveSnapshot = false, recordUndo = true, undoLabel = "Cutoff ${trackType.shortName}", coalesceKey = "cut_${trackType.name}") { p ->
             p.copy(
                 tracks = p.tracks.map {
                     if (it.type == trackType) it.copy(preset = it.preset.copy(filterCutoffHz = cutoffHz.coerceIn(80f, 8500f))) else it
@@ -991,7 +1142,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun applySynthPreset(trackType: TrackType, preset: SynthPreset) {
-        mutateProject(saveSnapshot = false) { p ->
+        mutateProject(saveSnapshot = false, recordUndo = true, undoLabel = "Preset ${preset.name}") { p ->
             p.copy(
                 tracks = p.tracks.map {
                     if (it.type == trackType) it.copy(preset = preset) else it
@@ -1002,19 +1153,19 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun updateTrackFilterType(trackType: TrackType, filterType: FilterType) {
-        mutateProject(saveSnapshot = false, recordUndo = false) { p ->
+        mutateProject(saveSnapshot = false, recordUndo = true, undoLabel = "Filtre ${filterType.label}") { p ->
             p.copy(tracks = p.tracks.map { if (it.type == trackType) it.copy(preset = it.preset.copy(filterType = filterType)) else it })
         }
     }
 
     fun updateTrackResonance(trackType: TrackType, resonance: Float) {
-        mutateProject(saveSnapshot = false, recordUndo = false) { p ->
+        mutateProject(saveSnapshot = false, recordUndo = true, undoLabel = "Résonance ${trackType.shortName}", coalesceKey = "res_${trackType.name}") { p ->
             p.copy(tracks = p.tracks.map { if (it.type == trackType) it.copy(preset = it.preset.copy(resonance = resonance.coerceIn(0f, 0.88f))) else it })
         }
     }
 
     fun updateTrackDetune(trackType: TrackType, detuneCents: Float, unisonVoices: Int) {
-        mutateProject(saveSnapshot = false, recordUndo = false) { p ->
+        mutateProject(saveSnapshot = false, recordUndo = true, undoLabel = "Detune ${trackType.shortName}", coalesceKey = "det_${trackType.name}") { p ->
             p.copy(
                 tracks = p.tracks.map {
                     if (it.type == trackType) it.copy(
@@ -1029,7 +1180,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun updateTrackLfo(trackType: TrackType, rateHz: Float, depth: Float) {
-        mutateProject(saveSnapshot = false, recordUndo = false) { p ->
+        mutateProject(saveSnapshot = false, recordUndo = true, undoLabel = "LFO ${trackType.shortName}", coalesceKey = "lfo_${trackType.name}") { p ->
             p.copy(
                 tracks = p.tracks.map {
                     if (it.type == trackType) it.copy(
@@ -1044,7 +1195,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun updateTrackAdsr(trackType: TrackType, attackMs: Int, decayMs: Int, sustain: Float, releaseMs: Int) {
-        mutateProject(saveSnapshot = false, recordUndo = false) { p ->
+        mutateProject(saveSnapshot = false, recordUndo = true, undoLabel = "ADSR ${trackType.shortName}", coalesceKey = "adsr_${trackType.name}") { p ->
             p.copy(
                 tracks = p.tracks.map {
                     if (it.type == trackType) it.copy(
@@ -1063,7 +1214,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     fun updateTrackCutoffAutomationStep(trackType: TrackType, stepIndex: Int, multiplier: Float) {
         val safeIdx = stepIndex.coerceIn(0, 15)
         val safeVal = multiplier.coerceIn(0.25f, 2.0f)
-        mutateProject(saveSnapshot = false, recordUndo = false) { p ->
+        mutateProject(saveSnapshot = false, recordUndo = true, undoLabel = "Auto Cutoff", coalesceKey = "autocut_${trackType.name}_$safeIdx") { p ->
             p.copy(
                 tracks = p.tracks.map { trk ->
                     if (trk.type == trackType) {
@@ -1210,23 +1361,23 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun updateMixSidechain(value: Float) {
-        mutateProject(saveSnapshot = false, recordUndo = false) { p -> p.copy(mix = p.mix.copy(sidechainAmount = value.coerceIn(0f, 0.9f))) }
+        mutateProject(saveSnapshot = false, recordUndo = true, undoLabel = "Sidechain", coalesceKey = "mix_sc") { p -> p.copy(mix = p.mix.copy(sidechainAmount = value.coerceIn(0f, 0.9f))) }
     }
 
     fun updateMixReverb(value: Float) {
-        mutateProject(saveSnapshot = false, recordUndo = false) { p -> p.copy(mix = p.mix.copy(reverbMix = value.coerceIn(0.05f, 0.75f))) }
+        mutateProject(saveSnapshot = false, recordUndo = true, undoLabel = "Reverb", coalesceKey = "mix_rev") { p -> p.copy(mix = p.mix.copy(reverbMix = value.coerceIn(0.05f, 0.75f))) }
     }
 
     fun updateMixChorus(value: Float) {
-        mutateProject(saveSnapshot = false, recordUndo = false) { p -> p.copy(mix = p.mix.copy(chorusDepth = value.coerceIn(0f, 1f))) }
+        mutateProject(saveSnapshot = false, recordUndo = true, undoLabel = "Chorus", coalesceKey = "mix_chorus") { p -> p.copy(mix = p.mix.copy(chorusDepth = value.coerceIn(0f, 1f))) }
     }
 
     fun updateMixDistortion(value: Float) {
-        mutateProject(saveSnapshot = false, recordUndo = false) { p -> p.copy(mix = p.mix.copy(distortionDrive = value.coerceIn(0f, 1f))) }
+        mutateProject(saveSnapshot = false, recordUndo = true, undoLabel = "Satur. Drive", coalesceKey = "mix_drive") { p -> p.copy(mix = p.mix.copy(distortionDrive = value.coerceIn(0f, 1f))) }
     }
 
     fun updateMixStereoWidth(value: Float) {
-        mutateProject(saveSnapshot = false, recordUndo = false) { p -> p.copy(mix = p.mix.copy(stereoWidth = value.coerceIn(0f, 1.2f))) }
+        mutateProject(saveSnapshot = false, recordUndo = true, undoLabel = "Largeur Stéréo", coalesceKey = "mix_width") { p -> p.copy(mix = p.mix.copy(stereoWidth = value.coerceIn(0f, 1.2f))) }
     }
 
     fun updateMixDelay(mix: Float, feedback: Float, division: String) {
@@ -1234,7 +1385,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             "1/4", "1/8", "1/8D", "1/16" -> division.uppercase()
             else -> "1/8D"
         }
-        mutateProject(saveSnapshot = false, recordUndo = false) { p ->
+        mutateProject(saveSnapshot = false, recordUndo = true, undoLabel = "Delay $safeDiv", coalesceKey = "mix_delay") { p ->
             p.copy(
                 mix = p.mix.copy(
                     delayMix = mix.coerceIn(0f, 0.75f),
@@ -1246,7 +1397,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun updateMasterEq(lowDb: Float, midDb: Float, highDb: Float) {
-        mutateProject(saveSnapshot = false, recordUndo = false) { p ->
+        mutateProject(saveSnapshot = false, recordUndo = true, undoLabel = "Master EQ", coalesceKey = "mix_eq") { p ->
             p.copy(
                 mix = p.mix.copy(
                     masterEqLowDb = lowDb.coerceIn(-12f, 12f),
@@ -1463,20 +1614,20 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     fun updateArrangementSectionBars(sectionId: String, bars: Int) {
         val safeBars = bars.coerceIn(2, 32)
-        mutateProject(saveSnapshot = false, recordUndo = false) { p ->
+        mutateProject(saveSnapshot = false, recordUndo = true, undoLabel = "Mesures section", coalesceKey = "sec_bars_$sectionId") { p ->
             p.copy(arrangement = p.arrangement.map { if (it.id == sectionId) it.copy(bars = safeBars) else it })
         }
     }
 
     fun updateArrangementSectionEnergy(sectionId: String, energy: Float) {
         val safeEnergy = energy.coerceIn(0.15f, 1.0f)
-        mutateProject(saveSnapshot = false, recordUndo = false) { p ->
+        mutateProject(saveSnapshot = false, recordUndo = true, undoLabel = "Énergie section", coalesceKey = "sec_energy_$sectionId") { p ->
             p.copy(arrangement = p.arrangement.map { if (it.id == sectionId) it.copy(energy = safeEnergy) else it })
         }
     }
 
     fun toggleArrangementSectionTrack(sectionId: String, trackType: TrackType) {
-        mutateProject(saveSnapshot = false, recordUndo = false) { p ->
+        mutateProject(saveSnapshot = false, recordUndo = true, undoLabel = "Piste section ${trackType.shortName}") { p ->
             p.copy(
                 arrangement = p.arrangement.map { sec ->
                     if (sec.id != sectionId) sec
@@ -1496,7 +1647,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             gate = arp.gate.coerceIn(0.15f, 1.0f),
             strumMs = arp.strumMs.coerceIn(0, 80),
         )
-        mutateProject(saveSnapshot = false, recordUndo = false) { p ->
+        mutateProject(saveSnapshot = false, recordUndo = true, undoLabel = "Arp ${trackType.shortName}", coalesceKey = "arp_${trackType.name}") { p ->
             p.copy(tracks = p.tracks.map { if (it.type == trackType) it.copy(arp = safe) else it })
         }
     }
@@ -1505,7 +1656,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     fun updateTrackAutomationStep(trackType: TrackType, lane: String, stepIndex: Int, value: Float) {
         val safeIdx = stepIndex.coerceIn(0, 15)
         val safeVal = value.coerceIn(0f, if (lane == "VOLUME") 1.35f else 1.25f)
-        mutateProject(saveSnapshot = false, recordUndo = false) { p ->
+        mutateProject(saveSnapshot = false, recordUndo = true, undoLabel = "Auto $lane", coalesceKey = "auto_${trackType.name}_${lane}_$safeIdx") { p ->
             p.copy(
                 tracks = p.tracks.map { trk ->
                     if (trk.type != trackType) trk
@@ -1544,7 +1695,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             "DUCK" -> List(16) { i -> if (i % 4 == 0) 0.22f else 1.0f }
             else -> emptyList()
         }
-        mutateProject(saveSnapshot = false, recordUndo = true) { p ->
+        mutateProject(saveSnapshot = false, recordUndo = true, undoLabel = "Courbe $lane $presetKey") { p ->
             p.copy(
                 tracks = p.tracks.map { trk ->
                     if (trk.type != trackType) trk
@@ -1566,7 +1717,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         phaserRateHz: Float,
         tapeWobbleDepth: Float,
     ) {
-        mutateProject(saveSnapshot = false, recordUndo = false) { p ->
+        mutateProject(saveSnapshot = false, recordUndo = true, undoLabel = "Effets Lo-Fi/Phaser", coalesceKey = "mix_extrafx") { p ->
             p.copy(
                 mix = p.mix.copy(
                     bitcrushDepth = bitcrushDepth.coerceIn(0f, 1f),
@@ -3029,7 +3180,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     fun isDrumVoiceSampleAssigned(voice: DrumVoice): Boolean = DspAudioEngine.isSampleAssigned(voice)
 
     fun updateTrackEq(trackId: String, lowDb: Float, midDb: Float, highDb: Float) {
-        mutateProject(saveSnapshot = false) { p ->
+        mutateProject(saveSnapshot = false, recordUndo = true, undoLabel = "EQ $trackId", coalesceKey = "eq_$trackId") { p ->
             val updated = p.tracks.map { trk ->
                 if (trk.id == trackId) {
                     trk.copy(
@@ -3579,17 +3730,28 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     private fun mutateProject(
         saveSnapshot: Boolean,
         recordUndo: Boolean = true,
+        undoLabel: String = "Édition Studio",
+        coalesceKey: String? = null,
         transform: (MusicProject) -> MusicProject,
     ) {
         val prev = _uiState.value.currentProject
-        if (recordUndo) pushUndo(prev)
+        if (recordUndo) pushUndo(prev, label = undoLabel, coalesceKey = coalesceKey)
         val next = transform(prev).copy(updatedAtMs = System.currentTimeMillis())
         audioEngine.updateProject(next)
+        StudioPlaybackCoordinator.updateMetadata(
+            title = next.title,
+            genre = next.genre,
+            bpm = next.bpm,
+            slotLabel = next.activePatternSlot.label,
+            isPlaying = audioEngine.isPlaying.value,
+        )
         _uiState.update {
             it.copy(
                 currentProject = next,
                 canUndo = undoStack.isNotEmpty(),
                 canRedo = redoStack.isNotEmpty(),
+                undoHistoryLabels = currentUndoLabels(),
+                redoHistoryLabels = currentRedoLabels(),
             )
         }
         // Debounce rapid slider/control writes to cut SQLite/JSON churn, CPU & battery drain
@@ -3604,7 +3766,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 prefs.setLastProjectId(next.id)
             }
             if (saveSnapshot) {
-                repository.saveSnapshot(next, "Edit v${next.versionNumber}", "User edit", "Studio")
+                repository.saveSnapshot(next, "Edit v${next.versionNumber}", undoLabel, "Studio")
             }
             val stamp = clockFormatter.get()?.format(java.util.Date()) ?: ""
             _uiState.update { it.copy(autoSaveLabel = "Auto-saved $stamp") }
@@ -3627,7 +3789,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         makeupDb: Float,
         limiterCeilingDb: Float,
     ) {
-        mutateProject(saveSnapshot = false, recordUndo = false) { p ->
+        mutateProject(saveSnapshot = false, recordUndo = true, undoLabel = "Comp/Limiteur", coalesceKey = "mix_comp") { p ->
             p.copy(
                 mix = p.mix.copy(
                     compEnabled = enabled,
@@ -3680,7 +3842,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         val lang = prefsState.value.appLanguage
         val currentSteps = _uiState.value.currentProject.sequencerStepCount
         MidiFileImporter.parseMidiBytes(bytes, currentSteps).onSuccess { parsed ->
-            mutateProject(saveSnapshot = true, recordUndo = true) { p ->
+            mutateProject(saveSnapshot = true, recordUndo = true, undoLabel = "Import MIDI ${targetTrackType.shortName}") { p ->
                 val nextBpm = if (applyDetectedBpm && parsed.detectedBpm != null) {
                     parsed.detectedBpm.coerceIn(MusicProject.MIN_BPM, MusicProject.MAX_BPM)
                 } else {
@@ -3750,7 +3912,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         val cleaned = tags.map { it.trim().take(24) }.filter { it.isNotEmpty() }.distinct().take(6)
         val cur = _uiState.value.currentProject
         if (cur.id == projectId) {
-            mutateProject(saveSnapshot = false, recordUndo = false) { p -> p.copy(tags = cleaned) }
+            mutateProject(saveSnapshot = false, recordUndo = true, undoLabel = "Tags projet") { p -> p.copy(tags = cleaned) }
             return
         }
         val target = projects.value.firstOrNull { it.id == projectId } ?: return
@@ -3759,8 +3921,253 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
+    // --- V2.6 FM & Wavetable Synth Engine + Modulation Matrix ---
+    fun updateTrackFmAndWavetable(
+        trackType: TrackType,
+        wavetablePos: Float,
+        fmRatio: Float,
+        fmIndex: Float,
+    ) {
+        mutateProject(
+            saveSnapshot = false,
+            recordUndo = true,
+            undoLabel = "FM/WT ${trackType.shortName}",
+            coalesceKey = "fmwt_${trackType.name}",
+        ) { p ->
+            p.copy(
+                tracks = p.tracks.map { trk ->
+                    if (trk.type == trackType) {
+                        trk.copy(
+                            preset = trk.preset.copy(
+                                wavetablePos = wavetablePos.coerceIn(0f, 1f),
+                                fmRatio = fmRatio.coerceIn(0.25f, 8.0f),
+                                fmIndex = fmIndex.coerceIn(0f, 6.0f),
+                            )
+                        )
+                    } else trk
+                }
+            )
+        }
+    }
+
+    fun updateTrackModMatrix(trackType: TrackType, routes: List<ModMatrixRoute>) {
+        val safeRoutes = routes.take(4).map { it.copy(amount = it.amount.coerceIn(-1f, 1f)) }
+        mutateProject(
+            saveSnapshot = false,
+            recordUndo = true,
+            undoLabel = "Matrice Mod ${trackType.shortName}",
+            coalesceKey = "mod_${trackType.name}",
+        ) { p ->
+            p.copy(
+                tracks = p.tracks.map { trk ->
+                    if (trk.type == trackType) trk.copy(preset = trk.preset.copy(modMatrix = safeRoutes)) else trk
+                }
+            )
+        }
+    }
+
+    // --- V2.6 Transient Audio Slicer ---
+    fun sliceAudioSample(
+        sample: AudioSampleItem,
+        sensitivity: Float = 0.55f,
+        maxSlices: Int = 6,
+        equalGrid: Boolean = false,
+    ) {
+        val lang = prefsState.value.appLanguage
+        _uiState.update { it.copy(isSlicingAudio = true) }
+        viewModelScope.launch {
+            val uri = Uri.parse(sample.uriString)
+            AudioFileDecoder.decodeUriToMonoPcm(context, uri, maxDurationSec = 12.0).onSuccess { decoded ->
+                val slices = withContext(Dispatchers.Default) {
+                    if (equalGrid) {
+                        TransientAudioSlicer.sliceEqualGrid(decoded.pcmMono, decoded.sampleRate, maxSlices)
+                    } else {
+                        TransientAudioSlicer.sliceByTransients(decoded.pcmMono, decoded.sampleRate, sensitivity, maxSlices = maxSlices)
+                    }
+                }
+                val peaks = withContext(Dispatchers.Default) {
+                    TransientAudioSlicer.buildWavePreview(decoded.pcmMono, 72).toList()
+                }
+                _uiState.update {
+                    it.copy(
+                        isSlicingAudio = false,
+                        slicedAudioName = sample.name,
+                        slicedAudioRate = decoded.sampleRate,
+                        audioSlices = slices,
+                        slicedWaveformPeaks = peaks,
+                        bannerMessage = if (lang == AppLanguage.FR) {
+                            "${slices.size} tranche(s) extraite(s) de « ${sample.name} »."
+                        } else {
+                            "Extracted ${slices.size} slice(s) from \"${sample.name}\"."
+                        },
+                        isErrorBanner = false,
+                    )
+                }
+            }.onFailure { err ->
+                _uiState.update {
+                    it.copy(
+                        isSlicingAudio = false,
+                        bannerMessage = if (lang == AppLanguage.FR) "Découpage impossible : ${err.localizedMessage}"
+                        else "Slice failed: ${err.localizedMessage}",
+                        isErrorBanner = true,
+                    )
+                }
+            }
+        }
+    }
+
+    fun sliceBuiltInBreakLoop(
+        sensitivity: Float = 0.55f,
+        maxSlices: Int = 6,
+        equalGrid: Boolean = false,
+    ) {
+        val lang = prefsState.value.appLanguage
+        _uiState.update { it.copy(isSlicingAudio = true) }
+        viewModelScope.launch(Dispatchers.Default) {
+            val sr = DspAudioEngine.SAMPLE_RATE
+            val totalSamples = sr * 2 // 2-second 4-hit studio drum break
+            val pcm = ShortArray(totalSamples)
+            val hits = listOf(0, sr / 2, sr, (sr * 3) / 2)
+            hits.forEachIndexed { idx, offset ->
+                val decayRate = if (idx % 2 == 0) 14.0 else 22.0
+                val baseFreq = when (idx) {
+                    0 -> 62.0
+                    1 -> 185.0
+                    2 -> 95.0
+                    else -> 320.0
+                }
+                val hitLen = (sr * 0.35).toInt().coerceAtMost(totalSamples - offset)
+                for (i in 0 until hitLen) {
+                    val t = i.toDouble() / sr
+                    val tone = sin(2.0 * PI * baseFreq * t) * kotlin.math.exp(-t * decayRate)
+                    val snap = if (idx % 2 == 1) (((i * 1103515245 + 12345) % 1000) / 1000.0 - 0.5) * kotlin.math.exp(-t * 32.0) * 0.6 else 0.0
+                    pcm[offset + i] = ((tone + snap) * 26000.0).toInt().coerceIn(-32767, 32767).toShort()
+                }
+            }
+            val slices = if (equalGrid) {
+                TransientAudioSlicer.sliceEqualGrid(pcm, sr, maxSlices)
+            } else {
+                TransientAudioSlicer.sliceByTransients(pcm, sr, sensitivity, maxSlices = maxSlices)
+            }
+            val peaks = TransientAudioSlicer.buildWavePreview(pcm, 72).toList()
+            _uiState.update {
+                it.copy(
+                    isSlicingAudio = false,
+                    slicedAudioName = "Break Kit 124 BPM",
+                    slicedAudioRate = sr,
+                    audioSlices = slices,
+                    slicedWaveformPeaks = peaks,
+                    bannerMessage = if (lang == AppLanguage.FR) {
+                        "Boucle de test découpée en ${slices.size} tranche(s) prêtes pour les pads."
+                    } else {
+                        "Chopped demo break into ${slices.size} pad-ready slice(s)."
+                    },
+                    isErrorBanner = false,
+                )
+            }
+        }
+    }
+
+    fun auditionAudioSlice(slice: AudioSlice) {
+        audioEngine.auditionPcmMono(slice.pcmMono, slice.sampleRate)
+    }
+
+    fun assignSliceToPad(slice: AudioSlice, voice: DrumVoice) {
+        DspAudioEngine.assignSampleToVoice(voice, slice.pcmMono, slice.sampleRate)
+        audioEngine.auditionDrum(voice)
+        val lang = prefsState.value.appLanguage
+        showBanner(
+            if (lang == AppLanguage.FR) "Tranche #${slice.index + 1} (${slice.durationMs} ms) -> Pad ${voice.label}."
+            else "Slice #${slice.index + 1} (${slice.durationMs} ms) -> ${voice.label} pad."
+        )
+    }
+
+    fun autoMapSlicesToPads(stampPattern: Boolean = true) {
+        val slices = _uiState.value.audioSlices
+        val lang = prefsState.value.appLanguage
+        if (slices.isEmpty()) return
+        val targetVoices = listOf(
+            DrumVoice.KICK,
+            DrumVoice.SNARE,
+            DrumVoice.HI_HAT,
+            DrumVoice.CLAP,
+            DrumVoice.PERC,
+            DrumVoice.TOM,
+            DrumVoice.RIM,
+            DrumVoice.SHAKER,
+        )
+        val mapped = slices.take(targetVoices.size)
+        mapped.forEachIndexed { idx, slice ->
+            DspAudioEngine.assignSampleToVoice(targetVoices[idx], slice.pcmMono, slice.sampleRate)
+        }
+        if (stampPattern) {
+            mutateProject(saveSnapshot = false, recordUndo = true, undoLabel = "Slices -> Séquenceur") { p ->
+                val bank = ensureBank(p)
+                val stepCount = bank.stepCount.coerceIn(16, 64)
+                val sliceCount = mapped.size.coerceAtLeast(1)
+                val mappedSet = targetVoices.take(sliceCount).toSet()
+                val nextRows = bank.rows.map { row ->
+                    val vIdx = targetVoices.indexOf(row.voice)
+                    if (vIdx !in 0 until sliceCount || row.locked) {
+                        row
+                    } else {
+                        val details = row.normalizedDetails(stepCount).toMutableList()
+                        for (s in 0 until stepCount) {
+                            val active = (s % (sliceCount * 2).coerceAtMost(8)) == (vIdx * 2).coerceAtMost(stepCount - 1)
+                            details[s] = details[s].copy(active = if (row.voice in mappedSet) active else details[s].active)
+                        }
+                        row.copy(
+                            steps = details.map { it.active },
+                            accentVelocity = details.map { it.velocity },
+                            stepDetails = details,
+                        )
+                    }
+                }
+                commitBankUpdate(p, bank.copy(rows = nextRows))
+            }
+        }
+        audioEngine.auditionDrum(targetVoices.first())
+        showBanner(
+            if (lang == AppLanguage.FR) "${mapped.size} tranche(s) mappée(s) sur les pads" + if (stampPattern) " + motif appliqué." else "."
+            else "Mapped ${mapped.size} slice(s) across drum pads" + if (stampPattern) " + pattern stamped." else "."
+        )
+    }
+
+    // --- V2.6 AI Section Generator (Intro / Build-Up / Drop / Bridge / Full Song Arc) ---
+    fun generateAiSection(sectionType: SectionType) {
+        val lang = prefsState.value.appLanguage
+        var summary = ""
+        mutateProject(
+            saveSnapshot = true,
+            recordUndo = true,
+            undoLabel = "Section IA ${sectionType.label}",
+        ) { p ->
+            val res = AiSectionGenerator.generateSection(p, sectionType)
+            summary = if (lang == AppLanguage.FR) res.summaryFr else res.summaryEn
+            res.updatedProject
+        }
+        showBanner(summary)
+    }
+
+    fun generateFullAiSongArc() {
+        val lang = prefsState.value.appLanguage
+        var summary = ""
+        mutateProject(
+            saveSnapshot = true,
+            recordUndo = true,
+            undoLabel = "Structure IA Complète",
+        ) { p ->
+            val res = AiSectionGenerator.generateFullSongArc(p)
+            summary = if (lang == AppLanguage.FR) res.summaryFr else res.summaryEn
+            res.updatedProject
+        }
+        showBanner(summary)
+    }
+
     override fun onCleared() {
         super.onCleared()
+        StudioPlaybackCoordinator.callbacks = null
+        StudioPlaybackCoordinator.stopForeground(context)
         autoSaveJob?.cancel()
         aiChatJob?.cancel()
         autopilotJob?.cancel()

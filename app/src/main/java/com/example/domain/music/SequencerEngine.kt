@@ -36,6 +36,10 @@ object SequencerEngine {
         "Acid 4x4",
         "Lo-Fi Dusty Swing",
         "Bossa Electronic",
+        "Amapiano Log Groove",
+        "Phonk Cowbell 808",
+        "French Touch Disco",
+        "Afrobeats Bounce",
     )
 
     fun euclideanPattern(steps: Int, pulses: Int, rotation: Int = 0): List<Boolean> {
@@ -236,6 +240,39 @@ object SequencerEngine {
                 buildRowFromIndices(DrumVoice.SHAKER, tile((0..15).toList()), n, 0.42f),
                 buildRowFromIndices(DrumVoice.CONGA, euclideanIndices(n, (n * 5) / 16, 0), n, 0.72f),
                 buildRowFromIndices(DrumVoice.BONGO, euclideanIndices(n, (n * 3) / 16, 3), n, 0.64f),
+            )
+            "Amapiano Log Groove" -> listOf(
+                buildRowFromIndices(DrumVoice.KICK, tile(listOf(0, 4, 8, 12)), n, 0.90f),
+                buildRowFromIndices(DrumVoice.SHAKER, tile((0..15).toList()), n, 0.56f),
+                buildRowFromIndices(DrumVoice.RIM, tile(listOf(3, 6, 11, 14)), n, 0.74f),
+                buildRowFromIndices(DrumVoice.CONGA, tile(listOf(2, 7, 10, 15)), n, 0.72f),
+                buildRowFromIndices(DrumVoice.OPEN_HAT, tile(listOf(6, 14)), n, 0.58f),
+            )
+            "Phonk Cowbell 808" -> listOf(
+                buildRowFromIndices(DrumVoice.KICK, tile(listOf(0, 3, 10, 14)), n, 0.98f),
+                buildRowFromIndices(DrumVoice.SNARE, tile(listOf(4, 12)), n, 0.92f),
+                buildRowFromIndices(DrumVoice.HI_HAT, tile((0..15).toList()), n, 0.68f).let { row ->
+                    val det = row.normalizedDetails(n).mapIndexed { i, d ->
+                        if (i % 16 == 13 || i % 16 == 15) d.copy(ratchet = 3, velocity = 0.76f) else d
+                    }
+                    row.copy(stepDetails = det, accentVelocity = det.map { it.velocity })
+                },
+                buildRowFromIndices(DrumVoice.PERC, tile(listOf(0, 2, 6, 8, 11, 14)), n, 0.78f),
+            )
+            "French Touch Disco" -> listOf(
+                buildRowFromIndices(DrumVoice.KICK, tile(listOf(0, 4, 8, 12)), n, 0.98f),
+                buildRowFromIndices(DrumVoice.CLAP, tile(listOf(4, 12)), n, 0.86f),
+                buildRowFromIndices(DrumVoice.SNARE, tile(listOf(4, 12)), n, 0.74f),
+                buildRowFromIndices(DrumVoice.OPEN_HAT, tile(listOf(2, 6, 10, 14)), n, 0.76f),
+                buildRowFromIndices(DrumVoice.SHAKER, tile(listOf(1, 3, 5, 7, 9, 11, 13, 15)), n, 0.48f),
+                buildRowFromIndices(DrumVoice.CRASH, listOf(0), n, 0.52f),
+            )
+            "Afrobeats Bounce" -> listOf(
+                buildRowFromIndices(DrumVoice.KICK, tile(listOf(0, 6, 10)), n, 0.95f),
+                buildRowFromIndices(DrumVoice.RIM, tile(listOf(3, 6, 11, 14)), n, 0.80f),
+                buildRowFromIndices(DrumVoice.SHAKER, tile((0..15).toList()), n, 0.52f),
+                buildRowFromIndices(DrumVoice.BONGO, euclideanIndices(n, (n * 5) / 16, 1), n, 0.72f),
+                buildRowFromIndices(DrumVoice.TOM, tile(listOf(13, 15)), n, 0.68f),
             )
             else -> listOf(
                 buildRowFromIndices(DrumVoice.KICK, tile(listOf(0, 4, 8, 12)), n, 0.95f),

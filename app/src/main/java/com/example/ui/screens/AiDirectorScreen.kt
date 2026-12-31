@@ -82,6 +82,7 @@ import com.example.domain.model.IntelligenceMode
 import com.example.domain.model.MusicalKey
 import com.example.domain.model.MusicalScale
 import com.example.domain.model.ProjectSnapshot
+import com.example.domain.model.SectionType
 import com.example.domain.model.TrackType
 import com.example.domain.music.CompositionProposal
 import com.example.domain.music.SynthPresetLibrary
@@ -133,6 +134,8 @@ fun AiDirectorScreen(
     onApplyAllSafeCritiqueFixes: () -> Unit = {},
     critiqueProfile: GenreCritiqueProfile = GenreCritiqueProfile.AUTO,
     onSelectCritiqueProfile: (GenreCritiqueProfile) -> Unit = {},
+    onGenerateAiSection: (SectionType) -> Unit = {},
+    onGenerateFullSongArc: () -> Unit = {},
     modifier: Modifier = Modifier,
 ) {
     var seedText by remember(uiState.randomConfig.seed) { mutableStateOf(uiState.randomConfig.seed.toString()) }
@@ -185,7 +188,9 @@ fun AiDirectorScreen(
     val masteringPresets = listOf("Club Transparent", "Peak Punch", "Warm Tape", "Wide Cinema", "Streaming Balanced")
 
     LazyColumn(
-        modifier = modifier.fillMaxSize(),
+        modifier = modifier
+            .fillMaxSize()
+            .testTag("director_lazy_list"),
         contentPadding = PaddingValues(horizontal = 16.dp, vertical = 14.dp),
         verticalArrangement = Arrangement.spacedBy(14.dp),
     ) {
@@ -871,6 +876,64 @@ fun AiDirectorScreen(
                                     }
                                 }
                             }
+                        }
+                    }
+                }
+            }
+        }
+
+        // V2.6 AI Song Section Generator (Intro / Build-Up / Drop / Bridge / Full Arc)
+        item {
+            Surface(
+                shape = RoundedCornerShape(18.dp),
+                color = MaterialTheme.colorScheme.surfaceContainerLow,
+                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+                modifier = Modifier.testTag("director_ai_section_gen_card"),
+            ) {
+                Column(
+                    modifier = Modifier.padding(14.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(StudioStrings.aiSectionGenTitle(lang), style = MaterialTheme.typography.titleMedium)
+                            Text(
+                                StudioStrings.aiSectionGenSubtitle(lang),
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                        }
+                        Button(
+                            onClick = onGenerateFullSongArc,
+                            modifier = Modifier.testTag("director_ai_full_arc_btn"),
+                        ) {
+                            Icon(Icons.Rounded.AutoAwesome, contentDescription = null, modifier = Modifier.size(16.dp))
+                            Spacer(Modifier.width(4.dp))
+                            Text(if (lang == AppLanguage.FR) "Arc Complet" else "Full Arc")
+                        }
+                    }
+                    Row(
+                        modifier = Modifier.horizontalScroll(rememberScrollState()),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        listOf(
+                            SectionType.INTRO to "+ Intro",
+                            SectionType.GROOVE_INTRO to "+ Groove",
+                            SectionType.BUILD_UP to "+ Build-Up",
+                            SectionType.DROP to "+ Drop",
+                            SectionType.BREAKDOWN to "+ Bridge / Break",
+                            SectionType.OUTRO to "+ Outro",
+                        ).forEach { (secType, label) ->
+                            FilterChip(
+                                selected = uiState.currentProject.arrangement.any { it.type == secType },
+                                onClick = { onGenerateAiSection(secType) },
+                                label = { Text(label) },
+                                modifier = Modifier.testTag("director_ai_sec_${secType.name.lowercase()}"),
+                            )
                         }
                     }
                 }

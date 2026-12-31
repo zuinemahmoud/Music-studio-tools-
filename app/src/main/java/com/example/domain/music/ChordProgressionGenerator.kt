@@ -23,6 +23,10 @@ object ChordProgressionGenerator {
         "Synthwave",
         "Neo-Soul / Pop",
         "Epic",
+        "Afro / Amapiano",
+        "Phonk / Trap Dark",
+        "French Touch",
+        "Ambient Cinema",
     )
 
     private data class Template(
@@ -47,6 +51,11 @@ object ChordProgressionGenerator {
         Template("Silk Cadence", "Neo-Soul / Pop", listOf(3, 2, 1, 0), "Smooth descending pocket", "Smooth descending pocket"),
         Template("Starlight Rise", "Epic", listOf(0, 3, 5, 2), "Wide cinematic storytelling", "Wide cinematic storytelling"),
         Template("Titan March", "Epic", listOf(0, 6, 5, 4), "Bold descending trailer build", "Bold descending trailer build"),
+        Template("Lagos Sunset", "Afro / Amapiano", listOf(0, 5, 4, 3), "Warm syncopated log-drum groove", "Warm syncopated log-drum groove"),
+        Template("Amapiano Velvet", "Afro / Amapiano", listOf(3, 4, 5, 0), "Deep uplifting soulful cadence", "Deep uplifting soulful cadence"),
+        Template("Memphis Drift", "Phonk / Trap Dark", listOf(0, 1, 0, 5), "Dark phrygian half-step menace", "Dark phrygian half-step menace"),
+        Template("Parisian Filter", "French Touch", listOf(1, 4, 0, 3), "Classic disco-house octave bounce", "Classic disco-house octave bounce"),
+        Template("Horizon Glass", "Ambient Cinema", listOf(0, 2, 5, 4), "Floating luminous suspended motion", "Floating luminous suspended motion"),
     )
 
     fun generateIdeas(
@@ -97,6 +106,11 @@ object ChordProgressionGenerator {
                 "Golden Hour" -> "Refrain lumineux et ouvert"
                 "Silk Cadence" -> "Descente harmonique fluide neo-soul"
                 "Starlight Rise" -> "Ampleur cinématique grand format"
+                "Lagos Sunset" -> "Groove Afro / Amapiano chaleureux"
+                "Amapiano Velvet" -> "Cadence soul profonde pour log-drum"
+                "Memphis Drift" -> "Tension phrygienne sombre Phonk / Trap"
+                "Parisian Filter" -> "Rebond disco-house French Touch"
+                "Horizon Glass" -> "Mouvement suspendu lumineux et ambiant"
                 else -> "Progression épique descendante"
             }
             ChordProgressionIdea(

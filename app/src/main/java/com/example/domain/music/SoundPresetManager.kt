@@ -318,6 +318,12 @@ class OfflineSoundPresetStore(
                     lfoRateHz = s.lfoRateHz.coerceIn(0f, 16f),
                     lfoDepth = s.lfoDepth.coerceIn(0f, 1f),
                     unisonVoices = s.unisonVoices.coerceIn(1, 2),
+                    wavetablePos = s.wavetablePos.coerceIn(0f, 1f),
+                    fmRatio = s.fmRatio.coerceIn(0.25f, 8.0f),
+                    fmIndex = s.fmIndex.coerceIn(0f, 6.0f),
+                    modMatrix = s.modMatrix.take(4).map { r ->
+                        r.copy(amount = r.amount.coerceIn(-1f, 1f))
+                    },
                 )
             }
             val safeMix = bundle.mixSettings?.let { m ->
