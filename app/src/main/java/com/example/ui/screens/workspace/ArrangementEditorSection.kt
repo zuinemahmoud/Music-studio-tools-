@@ -16,6 +16,7 @@ import androidx.compose.material.icons.rounded.ArrowDownward
 import androidx.compose.material.icons.rounded.ArrowUpward
 import androidx.compose.material.icons.rounded.ContentCopy
 import androidx.compose.material.icons.rounded.DeleteOutline
+import androidx.compose.material.icons.rounded.Edit
 import androidx.compose.material.icons.rounded.Remove
 import androidx.compose.material.icons.rounded.ViewTimeline
 import androidx.compose.material.icons.rounded.Waves
@@ -28,15 +29,22 @@ import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Slider
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
+import com.example.data.preferences.AppLanguage
 import com.example.domain.model.ArrangementSection
 import com.example.domain.model.SectionType
 import com.example.domain.model.TrackType
@@ -251,54 +259,59 @@ fun ArrangementSectionCard(
     onInsertBarsAt: (Int) -> Unit = {},
 ) {
     val lang = LocalAppLanguage.current
-    var showRenameDialog by androidx.compose.runtime.remember { androidx.compose.runtime.mutableStateOf(false) }
-    var renameDraft by androidx.compose.runtime.remember(section.id, section.label) {
-        androidx.compose.runtime.mutableStateOf(section.label)
+    var showRenameDialog by remember { mutableStateOf(false) }
+    var renameDraft by remember(section.id, section.label) {
+        mutableStateOf(section.label)
     }
 
-    if (showRenameDialog) {
-        androidx.compose.material3.AlertDialog(
-            onDismissRequest = { showRenameDialog = false },
-            title = { Text(if (lang == com.example.data.preferences.AppLanguage.FR) "Renommer section" else "Rename section") },
-            text = {
-                androidx.compose.material3.OutlinedTextField(
-                    value = renameDraft,
-                    onValueChange = { renameDraft = it },
-                    singleLine = true,
-                    label = { Text(if (lang == com.example.data.preferences.AppLanguage.FR) "Nom de section" else "Section name") },
-                    modifier = Modifier.fillMaxWidth().testTag("section_rename_input_$idx"),
-                )
-            },
-            confirmButton = {
-                androidx.compose.material3.TextButton(
-                    onClick = {
-                        onRenameSection(section.id, renameDraft)
-                        showRenameDialog = false
-                    },
-                    modifier = Modifier.testTag("section_rename_confirm_$idx"),
+    Surface(
+        shape = RoundedCornerShape(14.dp),
+        color = MaterialTheme.colorScheme.surfaceContainer,
+        modifier = Modifier
+            .fillMaxWidth()
+            .testTag("arrangement_section_card_$idx"),
+    ) {
+        Column(
+            modifier = Modifier.padding(12.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            if (showRenameDialog) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
                 ) {
-                    Text("OK")
-                }
-            },
-            dismissButton = {
-                androidx.compose.material3.TextButton(onClick = { showRenameDialog = false }) {
-                    Text(if (lang == com.example.data.preferences.AppLanguage.FR) "Annuler" else "Cancel")
-                }
-            },
-        )
-    }
-                    Surface(
-                        shape = RoundedCornerShape(14.dp),
-                        color = MaterialTheme.colorScheme.surfaceContainer,
+                    OutlinedTextField(
+                        value = renameDraft,
+                        onValueChange = { renameDraft = it },
+                        singleLine = true,
+                        label = {
+                            Text(if (lang == AppLanguage.FR) "Nom de section" else "Section name")
+                        },
                         modifier = Modifier
-                            .fillMaxWidth()
-                            .testTag("arrangement_section_card_$idx"),
+                            .weight(1f)
+                            .testTag("section_rename_input_$idx"),
+                    )
+                    FilledTonalButton(
+                        onClick = {
+                            onRenameSection(section.id, renameDraft)
+                            showRenameDialog = false
+                        },
+                        modifier = Modifier
+                            .heightIn(min = 48.dp)
+                            .testTag("section_rename_confirm_$idx"),
                     ) {
-                        Column(
-                            modifier = Modifier.padding(12.dp),
-                            verticalArrangement = Arrangement.spacedBy(8.dp),
-                        ) {
-                            Row(
+                        Text("OK")
+                    }
+                    TextButton(
+                        onClick = { showRenameDialog = false },
+                        modifier = Modifier.heightIn(min = 48.dp),
+                    ) {
+                        Text(if (lang == AppLanguage.FR) "Annuler" else "Cancel")
+                    }
+                }
+            }
+            Row(
                                 modifier = Modifier.fillMaxWidth(),
                                 verticalAlignment = Alignment.CenterVertically,
                                 horizontalArrangement = Arrangement.SpaceBetween,
@@ -324,7 +337,7 @@ fun ArrangementSectionCard(
                                         modifier = Modifier.testTag("section_rename_$idx"),
                                     ) {
                                         Icon(
-                                            androidx.compose.material.icons.Icons.Rounded.Edit,
+                                            Icons.Rounded.Edit,
                                             contentDescription = "Rename",
                                             modifier = Modifier.size(18.dp),
                                         )

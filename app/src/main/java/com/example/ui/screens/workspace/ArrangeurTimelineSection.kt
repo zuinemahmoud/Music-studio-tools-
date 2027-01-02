@@ -141,8 +141,8 @@ fun ArrangeurTimelineSection(
     var contextMenuBlockId by remember { mutableStateOf<String?>(null) }
 
     // Drag-from-library + on-canvas move/stretch preview state
-    var canvasRootPos by remember { mutableStateOf(Offset.Zero) }
-    var canvasSizePx by remember { mutableStateOf(IntSize.Zero) }
+    val canvasRootPosRef = remember { arrayOf(Offset.Zero) }
+    val canvasSizeRef = remember { arrayOf(IntSize.Zero) }
     var activeLibDrag by remember { mutableStateOf<LibraryDragPayload?>(null) }
     var activeLibDragRootPos by remember { mutableStateOf(Offset.Zero) }
     var previewBlockId by remember { mutableStateOf<String?>(null) }
@@ -410,41 +410,6 @@ fun ArrangeurTimelineSection(
                 )
             }
 
-            ArrangeurProjectLibraryBar(
-                project = safeProject,
-                onPlacePatternSlot = { slot -> onPlacePatternSlot(slot, null, playheadBar) },
-                onPlaceTrackLoop = { tType -> onPlaceTrackLoop(tType, null, playheadBar) },
-                onPlaceAudioClip = { clipId -> onPlaceAudioClip(clipId, null, playheadBar) },
-                onImportWavMp3Midi = onImportWavMp3Midi,
-                onDragStart = { payload, rootOffset ->
-                    activeLibDrag = payload
-                    activeLibDragRootPos = rootOffset
-                },
-                onDragMove = { rootOffset ->
-                    activeLibDragRootPos = rootOffset
-                },
-                onDragEnd = { cancelOffset ->
-                    val payload = activeLibDrag
-                    activeLibDrag = null
-                    if (payload != null && cancelOffset.x >= 0f && canvasSizePx.width > 0 && canvasSizePx.height > 0) {
-                        val local = activeLibDragRootPos - canvasRootPos
-                        if (local.x in 0f..canvasSizePx.width.toFloat() && local.y in 0f..canvasSizePx.height.toFloat()) {
-                            val rawStep = ((scrollOffsetPx + local.x) / pxPerStep).toInt().coerceAtLeast(0)
-                            val snappedStep = ArrangeGridSnap.snapStep(rawStep, stepsPerBar, snapMode)
-                            val dropBar = (snappedStep / stepsPerBar).coerceAtLeast(0)
-                            val rowPxEst = canvasSizePx.height.toFloat() / tracks.size.coerceAtLeast(1)
-                            val trkIdx = (local.y / rowPxEst).toInt().coerceIn(0, (tracks.size - 1).coerceAtLeast(0))
-                            val targetTrackId = tracks.getOrNull(trkIdx)?.id
-                            when (payload) {
-                                is LibraryDragPayload.Pattern -> onPlacePatternSlot(payload.slot, targetTrackId, dropBar)
-                                is LibraryDragPayload.TrackLoop -> onPlaceTrackLoop(payload.trackType, targetTrackId, dropBar)
-                                is LibraryDragPayload.AudioClip -> onPlaceAudioClip(payload.clipId, targetTrackId, dropBar)
-                            }
-                        }
-                    }
-                },
-            )
-
             // Full-song interactive mini-map
             ArrangeurMinimapBar(
                 sections = sections,
@@ -474,7 +439,7 @@ fun ArrangeurTimelineSection(
                 val sectionHeaderHeight = 26.dp
                 val rulerHeight = 24.dp
                 val topHeaderTotal = sectionHeaderHeight + rulerHeight
-                val maxTimelineBodyHeight = if (isWide) 380.dp else 280.dp
+                val maxTimelineBodyHeight = if (isWide) 220.dp else 240.dp
                 val vScrollState = rememberScrollState()
 
                 val textMeasurer = rememberTextMeasurer()
@@ -775,8 +740,8 @@ fun ArrangeurTimelineSection(
                                     .fillMaxWidth()
                                     .height(tracksTotalHeight)
                                     .onGloballyPositioned { coords ->
-                                        canvasRootPos = coords.positionInRoot()
-                                        canvasSizePx = coords.size
+                                        canvasRootPosRef[0] = coords.positionInRoot()
+                                        canvasSizeRef[0] = coords.size
                                     }
                                     .pointerInput(blocks, tracks, scrollOffsetPx, pxPerStep, rowHeightPx, snapMode) {
                                         awaitEachGesture {
@@ -1109,9 +1074,9 @@ fun ArrangeurTimelineSection(
                                 }
 
                                 // Library Drag-over drop highlight
-                                if (activeLibDrag != null && canvasSizePx.width > 0) {
-                                    val local = activeLibDragRootPos - canvasRootPos
-                                    if (local.x in 0f..canvasSizePx.width.toFloat() && local.y in 0f..canvasSizePx.height.toFloat()) {
+                                if (activeLibDrag != null && canvasSizeRef[0].width > 0) {
+                                    val local = activeLibDragRootPos - canvasRootPosRef[0]
+                                    if (local.x in 0f..canvasSizeRef[0].width.toFloat() && local.y in 0f..canvasSizeRef[0].height.toFloat()) {
                                         val rawStep = ((scrollOffsetPx + local.x) / pxPerStep).toInt().coerceAtLeast(0)
                                         val snappedStep = ArrangeGridSnap.snapStep(rawStep, stepsPerBar, snapMode)
                                         val tIdx = (local.y / rowH).toInt().coerceIn(0, (tracks.size - 1).coerceAtLeast(0))
@@ -1150,6 +1115,41 @@ fun ArrangeurTimelineSection(
                     }
                 }
             }
+
+            ArrangeurProjectLibraryBar(
+                project = safeProject,
+                onPlacePatternSlot = { slot -> onPlacePatternSlot(slot, null, playheadBar) },
+                onPlaceTrackLoop = { tType -> onPlaceTrackLoop(tType, null, playheadBar) },
+                onPlaceAudioClip = { clipId -> onPlaceAudioClip(clipId, null, playheadBar) },
+                onImportWavMp3Midi = onImportWavMp3Midi,
+                onDragStart = { payload, rootOffset ->
+                    activeLibDrag = payload
+                    activeLibDragRootPos = rootOffset
+                },
+                onDragMove = { rootOffset ->
+                    activeLibDragRootPos = rootOffset
+                },
+                onDragEnd = { cancelOffset ->
+                    val payload = activeLibDrag
+                    activeLibDrag = null
+                    if (payload != null && cancelOffset.x >= 0f && canvasSizeRef[0].width > 0 && canvasSizeRef[0].height > 0) {
+                        val local = activeLibDragRootPos - canvasRootPosRef[0]
+                        if (local.x in 0f..canvasSizeRef[0].width.toFloat() && local.y in 0f..canvasSizeRef[0].height.toFloat()) {
+                            val rawStep = ((scrollOffsetPx + local.x) / pxPerStep).toInt().coerceAtLeast(0)
+                            val snappedStep = ArrangeGridSnap.snapStep(rawStep, stepsPerBar, snapMode)
+                            val dropBar = (snappedStep / stepsPerBar).coerceAtLeast(0)
+                            val rowPxEst = canvasSizeRef[0].height.toFloat() / tracks.size.coerceAtLeast(1)
+                            val trkIdx = (local.y / rowPxEst).toInt().coerceIn(0, (tracks.size - 1).coerceAtLeast(0))
+                            val targetTrackId = tracks.getOrNull(trkIdx)?.id
+                            when (payload) {
+                                is LibraryDragPayload.Pattern -> onPlacePatternSlot(payload.slot, targetTrackId, dropBar)
+                                is LibraryDragPayload.TrackLoop -> onPlaceTrackLoop(payload.trackType, targetTrackId, dropBar)
+                                is LibraryDragPayload.AudioClip -> onPlaceAudioClip(payload.clipId, targetTrackId, dropBar)
+                            }
+                        }
+                    }
+                },
+            )
         }
     }
 

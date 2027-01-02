@@ -104,6 +104,8 @@ import com.example.domain.model.ChordEvent
 import com.example.ui.i18n.LocalAppLanguage
 import com.example.ui.i18n.StudioStrings
 import com.example.domain.arrange.ArrangeCommand
+import com.example.domain.model.ArrangeBlock
+import com.example.domain.model.ArrangeBlockKind
 import com.example.domain.model.ArpSettings
 import com.example.domain.model.SectionType
 import com.example.ui.screens.workspace.ArpAndStrumCard
@@ -343,6 +345,31 @@ fun StudioWorkspaceScreen(
             }
         }
     }
+    val arrangeMediaImportLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.OpenDocument(),
+    ) { uri: Uri? ->
+        if (uri != null) {
+            vm.importExternalMediaToArrangeur(uri)
+        }
+    }
+    val launchArrangeMediaImport: () -> Unit = {
+        arrangeMediaImportLauncher.launch(
+            arrayOf("audio/*", "audio/midi", "audio/x-midi", "application/octet-stream"),
+        )
+    }
+    val handleOpenBlockInStudio: (ArrangeBlock) -> Unit = { block ->
+        val (trackType, _) = vm.prepareStudioForBlock(block.id)
+        when (block.kind) {
+            ArrangeBlockKind.PATTERN -> selectedTab = WorkspaceTab.DRUMS
+            ArrangeBlockKind.MIDI -> {
+                if (trackType != null && !trackType.isPercussive) {
+                    selectedSynthTrack = trackType
+                }
+                selectedTab = WorkspaceTab.PIANO_ROLL
+            }
+            ArrangeBlockKind.AUDIO -> selectedTab = WorkspaceTab.LIVE
+        }
+    }
     var keyboardOctave by remember { mutableStateOf(4) }
     var presetSearchQuery by remember { mutableStateOf("") }
     var selectedPresetCategory by remember { mutableStateOf("Tous") }
@@ -568,6 +595,43 @@ fun StudioWorkspaceScreen(
                         label = { Text(StudioStrings.tabLabel(appLang, tab.name)) },
                         modifier = Modifier.testTag("workspace_tab_${tab.name.lowercase()}"),
                     )
+                }
+            }
+        }
+
+        if (uiState.editingArrangeBlockId != null) {
+            val editingBlock = project.arrangeBlocks.firstOrNull { it.id == uiState.editingArrangeBlockId }
+            if (editingBlock != null) {
+                item {
+                    Surface(
+                        shape = RoundedCornerShape(12.dp),
+                        color = MaterialTheme.colorScheme.secondaryContainer,
+                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.secondary),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("isolated_block_edit_banner"),
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                        ) {
+                            Text(
+                                text = "Édition isolée : ${editingBlock.label}",
+                                style = MaterialTheme.typography.labelMedium,
+                                color = MaterialTheme.colorScheme.onSecondaryContainer,
+                                modifier = Modifier.weight(1f),
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                            TextButton(
+                                onClick = vm::clearEditingArrangeBlock,
+                                modifier = Modifier.testTag("isolated_block_edit_exit_btn"),
+                            ) {
+                                Text("Quitter")
+                            }
+                        }
+                    }
                 }
             }
         }
@@ -1169,6 +1233,18 @@ fun StudioWorkspaceScreen(
                         onSetTrackSolo = { trackId, solo ->
                             vm.executeArrangeCommand(ArrangeCommand.SetTrackState(trackId = trackId, solo = solo))
                         },
+                        audioBpmWarningMessage = uiState.audioBpmWarningMessage,
+                        onDismissAudioBpmWarning = vm::dismissAudioBpmWarning,
+                        onExecuteCommand = vm::executeArrangeCommand,
+                        onOpenBlockInStudio = handleOpenBlockInStudio,
+                        onPlacePatternSlot = { slot, trackId, bar ->
+                            vm.addLibraryPatternToArrangeur(slot, trackId, bar)
+                        },
+                        onPlaceTrackLoop = { trackType, trackId, bar ->
+                            vm.addLibraryTrackLoopToArrangeur(trackType, trackId, bar)
+                        },
+                        onPlaceAudioClip = vm::addLibraryAudioClipToArrangeur,
+                        onImportWavMp3Midi = launchArrangeMediaImport,
                     )
                 }
                 item {
@@ -1226,6 +1302,9 @@ fun StudioWorkspaceScreen(
                         onGenerateAiSection = onGenerateAiSection,
                         onGenerateFullSongArc = onGenerateFullSongArc,
                         onGenerateAiTransitions = onGenerateAiTransitions,
+                        onRenameSection = vm::renameArrangementSection,
+                        onDoubleSection = vm::doubleArrangementSection,
+                        onInsertBarsAt = vm::insertArrangementBars,
                         includeSectionCards = false,
                     )
                 }
@@ -1234,6 +1313,7 @@ fun StudioWorkspaceScreen(
                     key = { idx -> project.arrangement[idx].id },
                 ) { idx ->
                     val section = project.arrangement[idx]
+                    val startBar = project.arrangement.take(idx).sumOf { it.bars }
                     com.example.ui.screens.workspace.ArrangementSectionCard(
                         idx = idx,
                         section = section,
@@ -1246,6 +1326,9 @@ fun StudioWorkspaceScreen(
                         onUpdateEnergy = onUpdateArrangementSectionEnergy,
                         onToggleTrack = onToggleArrangementSectionTrack,
                         onToggleFilterSweep = onToggleSectionFilterSweep,
+                        onRenameSection = vm::renameArrangementSection,
+                        onDoubleSection = vm::doubleArrangementSection,
+                        onInsertBarsAt = { bars -> vm.insertArrangementBars(startBar, bars) },
                     )
                 }
             }
@@ -1833,6 +1916,18 @@ fun StudioWorkspaceScreen(
                                 onSetTrackSolo = { trackId, solo ->
                                     vm.executeArrangeCommand(ArrangeCommand.SetTrackState(trackId = trackId, solo = solo))
                                 },
+                                audioBpmWarningMessage = uiState.audioBpmWarningMessage,
+                                onDismissAudioBpmWarning = vm::dismissAudioBpmWarning,
+                                onExecuteCommand = vm::executeArrangeCommand,
+                                onOpenBlockInStudio = handleOpenBlockInStudio,
+                                onPlacePatternSlot = { slot, trackId, bar ->
+                                    vm.addLibraryPatternToArrangeur(slot, trackId, bar)
+                                },
+                                onPlaceTrackLoop = { trackType, trackId, bar ->
+                                    vm.addLibraryTrackLoopToArrangeur(trackType, trackId, bar)
+                                },
+                                onPlaceAudioClip = vm::addLibraryAudioClipToArrangeur,
+                                onImportWavMp3Midi = launchArrangeMediaImport,
                             )
                             ArrangementEditorSection(
                                 sections = project.arrangement,
@@ -1848,6 +1943,9 @@ fun StudioWorkspaceScreen(
                                 onGenerateAiSection = onGenerateAiSection,
                                 onGenerateFullSongArc = onGenerateFullSongArc,
                                 onGenerateAiTransitions = onGenerateAiTransitions,
+                                onRenameSection = vm::renameArrangementSection,
+                                onDoubleSection = vm::doubleArrangementSection,
+                                onInsertBarsAt = vm::insertArrangementBars,
                             )
                         }
                     }
