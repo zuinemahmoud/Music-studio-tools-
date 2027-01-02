@@ -43,7 +43,9 @@ sealed interface ArrangeCommand {
         val sourceClipId: String? = null,
         val sourceSampleId: String? = null,
         val inlineNotes: List<NoteEvent> = emptyList(),
+        val inlineDrumSteps: List<com.example.domain.model.DrumPatternRow> = emptyList(),
         val linkedGroupId: String? = null,
+        val originalBpm: Int? = null,
         val colorIndex: Int = 0,
         override val label: String = "Ajouter bloc $blockLabel",
     ) : ArrangeCommand
@@ -86,7 +88,27 @@ sealed interface ArrangeCommand {
 
     data class UnlinkBlock(
         val blockId: String,
-        override val label: String = "Dissocier copie liée",
+        override val label: String = "Modifier seulement ici (dissocier)",
+    ) : ArrangeCommand
+
+    data class SetBlockPatternSlot(
+        val blockId: String,
+        val slot: PatternSlot,
+        val applyToAllLinked: Boolean = true,
+        override val label: String = if (applyToAllLinked) "Pattern ${slot.label} partout" else "Pattern ${slot.label} ici seulement",
+    ) : ArrangeCommand
+
+    data class SetBlockInlineNotes(
+        val blockId: String,
+        val notes: List<NoteEvent>,
+        val applyToAllLinked: Boolean = false,
+        override val label: String = if (applyToAllLinked) "Éditer notes partout" else "Éditer notes ici",
+    ) : ArrangeCommand
+
+    data class RenameBlock(
+        val blockId: String,
+        val newLabel: String,
+        override val label: String = "Renommer bloc",
     ) : ArrangeCommand
 
     data class AddSection(
@@ -111,6 +133,11 @@ sealed interface ArrangeCommand {
         val newBars: Int,
         val shiftFollowingBlocks: Boolean = true,
         override val label: String = "Durée section ($newBars mes.)",
+    ) : ArrangeCommand
+
+    data class DoubleSection(
+        val sectionId: String,
+        override val label: String = "Doubler section",
     ) : ArrangeCommand
 
     data class DuplicateSection(

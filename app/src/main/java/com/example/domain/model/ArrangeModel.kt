@@ -54,6 +54,12 @@ data class ArrangeProjectTrack(
     val colorIndex: Int = laneKind.ordinal,
 )
 
+enum class SnapMode(val labelFr: String, val labelEn: String) {
+    BAR("Mesure", "Bar"),
+    BEAT("Temps", "Beat"),
+    OFF("Libre", "Free"),
+}
+
 @JsonClass(generateAdapter = true)
 data class ArrangeBlock(
     val id: String,
@@ -67,13 +73,37 @@ data class ArrangeBlock(
     val sourceClipId: String? = null,
     val sourceSampleId: String? = null,
     val inlineNotes: List<NoteEvent> = emptyList(),
+    val inlineDrumSteps: List<DrumPatternRow> = emptyList(),
     val linkedGroupId: String? = null,
     val offsetSteps: Int = 0,
+    val originalBpm: Int? = null,
     val gain: Float = 1.0f,
     val muted: Boolean = false,
     val colorIndex: Int = 0,
 ) {
     val endStep: Int get() = startStep + lengthSteps.coerceAtLeast(1)
+}
+
+object ArrangeGridSnap {
+    fun snapIncrementSteps(stepsPerBar: Int, snapMode: SnapMode): Int = when (snapMode) {
+        SnapMode.BAR -> stepsPerBar.coerceAtLeast(4)
+        SnapMode.BEAT -> SongSampleClock.STEPS_PER_BEAT
+        SnapMode.OFF -> 1
+    }
+
+    fun snapStep(rawStep: Int, stepsPerBar: Int, snapMode: SnapMode): Int {
+        val inc = snapIncrementSteps(stepsPerBar, snapMode)
+        if (inc <= 1) return rawStep.coerceAtLeast(0)
+        val rounded = ((rawStep + inc / 2) / inc) * inc
+        return rounded.coerceAtLeast(0)
+    }
+
+    fun snapLengthSteps(rawLen: Int, stepsPerBar: Int, snapMode: SnapMode): Int {
+        val inc = snapIncrementSteps(stepsPerBar, snapMode)
+        if (inc <= 1) return rawLen.coerceIn(1, 2048)
+        val snapped = ((rawLen + inc / 2) / inc) * inc
+        return snapped.coerceIn(inc, 2048)
+    }
 }
 
 /**

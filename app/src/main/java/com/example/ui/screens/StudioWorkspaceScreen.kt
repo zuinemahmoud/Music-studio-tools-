@@ -103,10 +103,12 @@ import com.example.ui.screens.workspace.DrumSequencerV2Section
 import com.example.domain.model.ChordEvent
 import com.example.ui.i18n.LocalAppLanguage
 import com.example.ui.i18n.StudioStrings
+import com.example.domain.arrange.ArrangeCommand
 import com.example.domain.model.ArpSettings
 import com.example.domain.model.SectionType
 import com.example.ui.screens.workspace.ArpAndStrumCard
 import com.example.ui.screens.workspace.ArrangementEditorSection
+import com.example.ui.screens.workspace.ArrangeurTimelineSection
 import com.example.ui.screens.workspace.BpmStereoDelayCard
 import com.example.ui.screens.workspace.ExtraDspFxCard
 import com.example.ui.screens.workspace.FmWavetableModMatrixCard
@@ -175,6 +177,8 @@ fun StudioWorkspaceScreen(
     val midiLastActivity by vm.midiLastActivity.collectAsStateWithLifecycle()
     val midiTargetTrack by vm.midiTargetTrack.collectAsStateWithLifecycle()
     val midiArmLiveRecord by vm.midiArmLiveRecord.collectAsStateWithLifecycle()
+    val playheadSample by vm.playheadSample.collectAsStateWithLifecycle()
+    val playheadBar by vm.playheadBar.collectAsStateWithLifecycle()
 
     val onTogglePlay = vm::togglePlayback
     val onUndo = vm::undo
@@ -1148,6 +1152,26 @@ fun StudioWorkspaceScreen(
 
             WorkspaceTab.ARRANGE -> {
                 item {
+                    ArrangeurTimelineSection(
+                        project = project,
+                        isPlaying = isPlaying,
+                        playheadSample = playheadSample,
+                        playheadBar = playheadBar,
+                        crashRecoveryNotice = uiState.crashRecoveryNotice,
+                        onDismissCrashRecovery = vm::dismissCrashRecoveryNotice,
+                        onStartArrangementFromBar = vm::startArrangementFromBar,
+                        onStopPlayback = { if (isPlaying) onTogglePlay() },
+                        onSeekToBar = vm::seekArrangementToBar,
+                        onSetLoopZone = vm::setArrangeLoopZone,
+                        onSetTrackMute = { trackId, muted ->
+                            vm.executeArrangeCommand(ArrangeCommand.SetTrackState(trackId = trackId, muted = muted))
+                        },
+                        onSetTrackSolo = { trackId, solo ->
+                            vm.executeArrangeCommand(ArrangeCommand.SetTrackState(trackId = trackId, solo = solo))
+                        },
+                    )
+                }
+                item {
                     Surface(
                         shape = RoundedCornerShape(16.dp),
                         color = MaterialTheme.colorScheme.surfaceContainer,
@@ -1184,23 +1208,45 @@ fun StudioWorkspaceScreen(
                                     )
                                 }
                             }
-                            ArrangementEditorSection(
-                                sections = project.arrangement,
-                                availableTrackTypes = project.tracks.map { it.type }.distinct(),
-                                onAddSection = onAddArrangementSection,
-                                onDuplicateSection = onDuplicateArrangementSection,
-                                onDeleteSection = onDeleteArrangementSection,
-                                onMoveSection = onMoveArrangementSection,
-                                onUpdateBars = onUpdateArrangementSectionBars,
-                                onUpdateEnergy = onUpdateArrangementSectionEnergy,
-                                onToggleTrack = onToggleArrangementSectionTrack,
-                                onToggleFilterSweep = onToggleSectionFilterSweep,
-                                onGenerateAiSection = onGenerateAiSection,
-                                onGenerateFullSongArc = onGenerateFullSongArc,
-                                onGenerateAiTransitions = onGenerateAiTransitions,
-                            )
                         }
                     }
+                }
+                item {
+                    ArrangementEditorSection(
+                        sections = project.arrangement,
+                        availableTrackTypes = project.tracks.map { it.type }.distinct(),
+                        onAddSection = onAddArrangementSection,
+                        onDuplicateSection = onDuplicateArrangementSection,
+                        onDeleteSection = onDeleteArrangementSection,
+                        onMoveSection = onMoveArrangementSection,
+                        onUpdateBars = onUpdateArrangementSectionBars,
+                        onUpdateEnergy = onUpdateArrangementSectionEnergy,
+                        onToggleTrack = onToggleArrangementSectionTrack,
+                        onToggleFilterSweep = onToggleSectionFilterSweep,
+                        onGenerateAiSection = onGenerateAiSection,
+                        onGenerateFullSongArc = onGenerateFullSongArc,
+                        onGenerateAiTransitions = onGenerateAiTransitions,
+                        includeSectionCards = false,
+                    )
+                }
+                items(
+                    count = project.arrangement.size,
+                    key = { idx -> project.arrangement[idx].id },
+                ) { idx ->
+                    val section = project.arrangement[idx]
+                    com.example.ui.screens.workspace.ArrangementSectionCard(
+                        idx = idx,
+                        section = section,
+                        totalSections = project.arrangement.size,
+                        availableTrackTypes = project.tracks.map { it.type }.distinct(),
+                        onMoveSection = onMoveArrangementSection,
+                        onDuplicateSection = onDuplicateArrangementSection,
+                        onDeleteSection = onDeleteArrangementSection,
+                        onUpdateBars = onUpdateArrangementSectionBars,
+                        onUpdateEnergy = onUpdateArrangementSectionEnergy,
+                        onToggleTrack = onToggleArrangementSectionTrack,
+                        onToggleFilterSweep = onToggleSectionFilterSweep,
+                    )
                 }
             }
 
@@ -1770,6 +1816,24 @@ fun StudioWorkspaceScreen(
                             )
                         }
                         else -> {
+                            ArrangeurTimelineSection(
+                                project = project,
+                                isPlaying = isPlaying,
+                                playheadSample = playheadSample,
+                                playheadBar = playheadBar,
+                                crashRecoveryNotice = uiState.crashRecoveryNotice,
+                                onDismissCrashRecovery = vm::dismissCrashRecoveryNotice,
+                                onStartArrangementFromBar = vm::startArrangementFromBar,
+                                onStopPlayback = { if (isPlaying) onTogglePlay() },
+                                onSeekToBar = vm::seekArrangementToBar,
+                                onSetLoopZone = vm::setArrangeLoopZone,
+                                onSetTrackMute = { trackId, muted ->
+                                    vm.executeArrangeCommand(ArrangeCommand.SetTrackState(trackId = trackId, muted = muted))
+                                },
+                                onSetTrackSolo = { trackId, solo ->
+                                    vm.executeArrangeCommand(ArrangeCommand.SetTrackState(trackId = trackId, solo = solo))
+                                },
+                            )
                             ArrangementEditorSection(
                                 sections = project.arrangement,
                                 availableTrackTypes = project.tracks.map { it.type }.distinct(),

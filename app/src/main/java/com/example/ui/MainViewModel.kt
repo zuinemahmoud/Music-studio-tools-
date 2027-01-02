@@ -29,6 +29,7 @@ import com.example.domain.ai.LocalServerScanner
 import com.example.domain.ai.MusicDirectorCommand
 import com.example.domain.ai.AiTransitionGenerator
 import com.example.domain.ai.UnifiedAiService
+import com.example.domain.audio.ArrangeAudioAndMidiImporter
 import com.example.domain.audio.AudioAnalysisReport
 import com.example.domain.audio.AudioAndMidiExporter
 import com.example.domain.audio.AudioFileDecoder
@@ -46,7 +47,9 @@ import com.example.domain.audio.MidiHardwareBridge
 import com.example.domain.audio.MidiInputCallbacks
 import com.example.domain.audio.StudioPlaybackCoordinator
 import com.example.domain.audio.TransientAudioSlicer
+import com.example.domain.model.ArrangeBlockKind
 import com.example.domain.model.AudioLoopClip
+import com.example.domain.model.SongSampleClock
 import com.example.domain.creative.LyricsGenerator
 import com.example.domain.creative.MusicScriptGenerator
 import com.example.domain.creative.SvgCoverGenerator
@@ -194,6 +197,9 @@ data class StudioUiState(
     val isSlicingAudio: Boolean = false,
     val backgroundPlaybackActive: Boolean = false,
     val crashRecoveryNotice: String? = null,
+    // Lot 3 Arrangeur editing & BPM warning state
+    val audioBpmWarningMessage: String? = null,
+    val editingArrangeBlockId: String? = null,
 )
 
 @OptIn(ExperimentalCoroutinesApi::class)
@@ -238,7 +244,6 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     private val undoStack = ArrayDeque<UndoRecord>()
     private val redoStack = ArrayDeque<UndoRecord>()
-    private val maxUndoDepth = 250
     private var autoSaveJob: Job? = null
     private var lastPersistedProjectId: String? = null
     private val tapTempoTimestamps = ArrayDeque<Long>()
@@ -585,7 +590,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 return
             }
         }
-        if (undoStack.size >= maxUndoDepth) undoStack.removeFirst()
+        // Unlimited undo history depth per Lot 3
         undoStack.addLast(UndoRecord(label = label, project = snapshot, timestampMs = now, coalesceKey = coalesceKey))
         redoStack.clear()
     }
@@ -615,6 +620,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 scriptBundle = MusicScriptGenerator.buildBundle(target),
                 harmonicReport = MusicTheory.validateHarmonicCoherence(target),
                 copilotSuggestions = director.generateCopilotSuggestions(target, samples.value),
+                audioBpmWarningMessage = ArrangeAudioAndMidiImporter.detectAudioBpmMismatchMessage(target, lang == AppLanguage.FR),
                 bannerMessage = if (count > 1) {
                     if (lang == AppLanguage.FR) "$count étapes annulées ($lastLabel)" else "Undid $count steps ($lastLabel)"
                 } else {
@@ -651,6 +657,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 scriptBundle = MusicScriptGenerator.buildBundle(target),
                 harmonicReport = MusicTheory.validateHarmonicCoherence(target),
                 copilotSuggestions = director.generateCopilotSuggestions(target, samples.value),
+                audioBpmWarningMessage = ArrangeAudioAndMidiImporter.detectAudioBpmMismatchMessage(target, lang == AppLanguage.FR),
                 bannerMessage = if (count > 1) {
                     if (lang == AppLanguage.FR) "$count étapes rétablies ($lastLabel)" else "Redid $count steps ($lastLabel)"
                 } else {
@@ -728,6 +735,16 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             val updated = p.copy(bpm = safe)
             updated.copy(script = AlgorithmicMusicEngine.generateMusicScript(updated))
         }
+        val lang = prefsState.value.appLanguage
+        val warn = ArrangeAudioAndMidiImporter.detectAudioBpmMismatchMessage(
+            _uiState.value.currentProject,
+            lang == AppLanguage.FR,
+        )
+        _uiState.update { it.copy(audioBpmWarningMessage = warn) }
+    }
+
+    fun dismissAudioBpmWarning() {
+        _uiState.update { it.copy(audioBpmWarningMessage = null) }
     }
 
     // --- V2 Advanced Drum Sequencer (16/32/64 steps, Pattern A/B/C/D, 13 voices) ---
@@ -808,24 +825,53 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun toggleDrumStep(voice: DrumVoice, stepIndex: Int) {
+        val isoBlockId = _uiState.value.editingArrangeBlockId
         mutateProject(saveSnapshot = false) { p ->
-            val bank = ensureBank(p)
-            val nextRows = bank.rows.map { row ->
-                if (row.voice != voice || row.locked) row
-                else {
-                    val details = row.normalizedDetails(bank.stepCount).toMutableList()
-                    if (stepIndex in details.indices) {
-                        val cur = details[stepIndex]
-                        details[stepIndex] = cur.copy(active = !cur.active)
-                    }
-                    row.copy(
-                        steps = details.map { it.active },
-                        accentVelocity = details.map { it.velocity },
-                        stepDetails = details,
-                    )
+            val isoBlock = isoBlockId?.let { id ->
+                p.arrangeBlocks.firstOrNull {
+                    it.id == id && it.linkedGroupId == null && it.inlineDrumSteps.isNotEmpty()
                 }
             }
-            commitBankUpdate(p, bank.copy(rows = nextRows))
+            if (isoBlock != null) {
+                val nextDrumRows = isoBlock.inlineDrumSteps.map { row ->
+                    if (row.voice != voice || row.locked) row
+                    else {
+                        val details = row.normalizedDetails(p.sequencerStepCount).toMutableList()
+                        if (stepIndex in details.indices) {
+                            val cur = details[stepIndex]
+                            details[stepIndex] = cur.copy(active = !cur.active)
+                        }
+                        row.copy(
+                            steps = details.map { it.active },
+                            accentVelocity = details.map { it.velocity },
+                            stepDetails = details,
+                        )
+                    }
+                }
+                p.copy(
+                    arrangeBlocks = p.arrangeBlocks.map { blk ->
+                        if (blk.id == isoBlock.id) blk.copy(inlineDrumSteps = nextDrumRows) else blk
+                    }
+                )
+            } else {
+                val bank = ensureBank(p)
+                val nextRows = bank.rows.map { row ->
+                    if (row.voice != voice || row.locked) row
+                    else {
+                        val details = row.normalizedDetails(bank.stepCount).toMutableList()
+                        if (stepIndex in details.indices) {
+                            val cur = details[stepIndex]
+                            details[stepIndex] = cur.copy(active = !cur.active)
+                        }
+                        row.copy(
+                            steps = details.map { it.active },
+                            accentVelocity = details.map { it.velocity },
+                            stepDetails = details,
+                        )
+                    }
+                }
+                commitBankUpdate(p, bank.copy(rows = nextRows))
+            }
         }
     }
 
@@ -997,20 +1043,45 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     // --- V2 Piano Roll & Audio-to-MIDI (Monophonic) ---
     fun togglePianoRollNote(trackType: TrackType, midiNote: Int, step: Int, durationSteps: Int = 2) {
+        val isoBlockId = _uiState.value.editingArrangeBlockId
         mutateProject(saveSnapshot = false) { p ->
-            val updatedTracks = p.tracks.map { t ->
-                if (t.type != trackType) t
-                else {
-                    val existing = t.notes.firstOrNull { it.midiNote == midiNote && step in it.startStep until (it.startStep + it.durationSteps) }
-                    val nextNotes = if (existing != null) {
-                        t.notes.filterNot { it == existing }
-                    } else {
-                        t.notes + NoteEvent(midiNote, step, durationSteps.coerceIn(1, 8), 0.82f)
-                    }
-                    t.copy(notes = nextNotes)
+            val isoBlock = isoBlockId?.let { id ->
+                p.arrangeBlocks.firstOrNull {
+                    it.id == id && it.linkedGroupId == null && it.kind == ArrangeBlockKind.MIDI
                 }
             }
-            p.copy(tracks = updatedTracks)
+            if (isoBlock != null) {
+                val baseNotes = isoBlock.inlineNotes.ifEmpty {
+                    p.tracks.firstOrNull { it.type == trackType }?.notes.orEmpty()
+                }
+                val existing = baseNotes.firstOrNull {
+                    it.midiNote == midiNote && step in it.startStep until (it.startStep + it.durationSteps)
+                }
+                val nextNotes = if (existing != null) {
+                    baseNotes.filterNot { it == existing }
+                } else {
+                    baseNotes + NoteEvent(midiNote, step, durationSteps.coerceIn(1, 8), 0.82f)
+                }
+                p.copy(
+                    arrangeBlocks = p.arrangeBlocks.map { blk ->
+                        if (blk.id == isoBlock.id) blk.copy(inlineNotes = nextNotes) else blk
+                    }
+                )
+            } else {
+                val updatedTracks = p.tracks.map { t ->
+                    if (t.type != trackType) t
+                    else {
+                        val existing = t.notes.firstOrNull { it.midiNote == midiNote && step in it.startStep until (it.startStep + it.durationSteps) }
+                        val nextNotes = if (existing != null) {
+                            t.notes.filterNot { it == existing }
+                        } else {
+                            t.notes + NoteEvent(midiNote, step, durationSteps.coerceIn(1, 8), 0.82f)
+                        }
+                        t.copy(notes = nextNotes)
+                    }
+                }
+                p.copy(tracks = updatedTracks)
+            }
         }
         audioEngine.auditionNote(
             midiNote = midiNote,
@@ -1656,11 +1727,23 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun updateArrangementSectionBars(sectionId: String, bars: Int) {
-        val safeBars = bars.coerceIn(2, 32)
+        val safeBars = bars.coerceIn(2, 128)
         executeArrangeCommand(
             command = ArrangeCommand.ResizeSection(sectionId, safeBars, shiftFollowingBlocks = true),
             coalesceKey = "sec_bars_$sectionId",
         )
+    }
+
+    fun renameArrangementSection(sectionId: String, newLabel: String) {
+        executeArrangeCommand(ArrangeCommand.RenameSection(sectionId, newLabel))
+    }
+
+    fun doubleArrangementSection(sectionId: String) {
+        executeArrangeCommand(ArrangeCommand.DoubleSection(sectionId))
+    }
+
+    fun insertArrangementBars(atBar: Int, barCount: Int) {
+        executeArrangeCommand(ArrangeCommand.InsertBars(atBar, barCount))
     }
 
     fun updateArrangementSectionEnergy(sectionId: String, energy: Float) {
@@ -3865,6 +3948,225 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     fun dismissCrashRecoveryNotice() {
         _uiState.update { it.copy(crashRecoveryNotice = null) }
+    }
+
+    // --- Lot 3: Library Drop, WAV/MP3/MIDI Import, Studio Open & Isolated/Linked Edits ---
+    fun prepareStudioForBlock(blockId: String): Pair<TrackType?, PatternSlot?> {
+        val proj = ProjectSchemaMigrator.migrateToLatest(_uiState.value.currentProject)
+        val blk = proj.arrangeBlocks.firstOrNull { it.id == blockId } ?: return null to null
+        val lane = proj.arrangeTracks.firstOrNull { it.id == blk.trackId }
+        val resolvedType = blk.sourceTrackType ?: lane?.trackType
+        val isIsolated = blk.linkedGroupId == null && (blk.inlineNotes.isNotEmpty() || blk.inlineDrumSteps.isNotEmpty())
+        val lang = prefsState.value.appLanguage
+
+        if (blk.sourcePatternSlot != null && blk.linkedGroupId != null) {
+            mutateProject(saveSnapshot = false, recordUndo = false) { p ->
+                p.copy(activePatternSlot = blk.sourcePatternSlot)
+            }
+        }
+        _uiState.update {
+            it.copy(
+                editingArrangeBlockId = if (isIsolated) blk.id else null,
+                bannerMessage = if (isIsolated) {
+                    if (lang == AppLanguage.FR) "Édition isolée « ${blk.label} » (seulement ici)." else "Isolated edit: ${blk.label} (here only)."
+                } else {
+                    if (lang == AppLanguage.FR) "Édition liée « ${blk.label} » (synchro dans le morceau)." else "Live studio sync: ${blk.label}."
+                },
+                isErrorBanner = false,
+            )
+        }
+        return resolvedType to blk.sourcePatternSlot
+    }
+
+    fun clearEditingArrangeBlock() {
+        _uiState.update { it.copy(editingArrangeBlockId = null) }
+    }
+
+    fun addLibraryPatternToArrangeur(
+        slot: PatternSlot,
+        targetTrackId: String? = null,
+        atBar: Int? = null,
+        bars: Int = 4,
+    ) {
+        val proj = ProjectSchemaMigrator.migrateToLatest(_uiState.value.currentProject)
+        val stepsPerBar = SongSampleClock.stepsPerBar(proj.timeSignatureNumerator)
+        val lane = proj.arrangeTracks.firstOrNull { it.id == targetTrackId }
+            ?: proj.arrangeTracks.firstOrNull { it.trackType == TrackType.DRUMS }
+            ?: proj.arrangeTracks.firstOrNull()
+            ?: return
+        val startStep = ((atBar ?: proj.arrangePlayheadBar).coerceAtLeast(0)) * stepsPerBar
+        executeArrangeCommand(
+            ArrangeCommand.AddBlock(
+                trackId = lane.id,
+                kind = ArrangeBlockKind.PATTERN,
+                blockLabel = "Pattern ${slot.label}",
+                startStep = startStep,
+                lengthSteps = (bars.coerceIn(1, 32)) * stepsPerBar,
+                sourcePatternSlot = slot,
+                sourceTrackType = lane.trackType ?: TrackType.DRUMS,
+                linkedGroupId = "grp_pat_${slot.name.lowercase()}",
+                colorIndex = lane.colorIndex,
+                label = "Déposer Pattern ${slot.label}",
+            )
+        )
+    }
+
+    fun addLibraryTrackLoopToArrangeur(
+        trackType: TrackType,
+        targetTrackId: String? = null,
+        atBar: Int? = null,
+        bars: Int = 4,
+    ) {
+        val proj = ProjectSchemaMigrator.migrateToLatest(_uiState.value.currentProject)
+        val stepsPerBar = SongSampleClock.stepsPerBar(proj.timeSignatureNumerator)
+        val lane = proj.arrangeTracks.firstOrNull { it.id == targetTrackId }
+            ?: proj.arrangeTracks.firstOrNull { it.trackType == trackType }
+            ?: proj.arrangeTracks.firstOrNull()
+            ?: return
+        val startStep = ((atBar ?: proj.arrangePlayheadBar).coerceAtLeast(0)) * stepsPerBar
+        val kind = if (trackType.isPercussive) ArrangeBlockKind.PATTERN else ArrangeBlockKind.MIDI
+        executeArrangeCommand(
+            ArrangeCommand.AddBlock(
+                trackId = lane.id,
+                kind = kind,
+                blockLabel = "Boucle ${trackType.shortName}",
+                startStep = startStep,
+                lengthSteps = (bars.coerceIn(1, 32)) * stepsPerBar,
+                sourcePatternSlot = if (trackType.isPercussive) proj.activePatternSlot else null,
+                sourceTrackType = trackType,
+                linkedGroupId = "grp_trk_${trackType.name.lowercase()}",
+                colorIndex = lane.colorIndex,
+                label = "Déposer ${trackType.displayName}",
+            )
+        )
+    }
+
+    fun addLibraryAudioClipToArrangeur(
+        clipId: String,
+        targetTrackId: String? = null,
+        atBar: Int? = null,
+    ) {
+        val proj = ProjectSchemaMigrator.migrateToLatest(_uiState.value.currentProject)
+        val clip = proj.audioLoopClips.firstOrNull { it.id == clipId } ?: return
+        val stepsPerBar = SongSampleClock.stepsPerBar(proj.timeSignatureNumerator)
+        val lane = proj.arrangeTracks.firstOrNull { it.id == targetTrackId }
+            ?: proj.arrangeTracks.firstOrNull { it.trackType == null }
+            ?: proj.arrangeTracks.lastOrNull()
+            ?: return
+        val startStep = ((atBar ?: proj.arrangePlayheadBar).coerceAtLeast(0)) * stepsPerBar
+        executeArrangeCommand(
+            ArrangeCommand.AddBlock(
+                trackId = lane.id,
+                kind = ArrangeBlockKind.AUDIO,
+                blockLabel = clip.label.ifBlank { clip.name },
+                startStep = startStep,
+                lengthSteps = clip.bars.coerceIn(1, 32) * stepsPerBar,
+                sourceClipId = clip.id,
+                originalBpm = clip.recordedBpm,
+                colorIndex = lane.colorIndex,
+                label = "Déposer prise ${clip.label}",
+            )
+        )
+    }
+
+    fun importExternalMediaToArrangeur(
+        uri: Uri,
+        targetTrackId: String? = null,
+        atBar: Int? = null,
+    ) {
+        val lang = prefsState.value.appLanguage
+        val displayName = ArrangeAudioAndMidiImporter.resolveDisplayName(context, uri)
+        val proj = ProjectSchemaMigrator.migrateToLatest(_uiState.value.currentProject)
+        val stepsPerBar = SongSampleClock.stepsPerBar(proj.timeSignatureNumerator)
+        val startBar = (atBar ?: proj.arrangePlayheadBar).coerceAtLeast(0)
+        val startStep = startBar * stepsPerBar
+        val mime = runCatching { context.contentResolver.getType(uri) }.getOrNull().orEmpty().lowercase()
+        val isMidi = displayName.endsWith(".mid", ignoreCase = true) ||
+            displayName.endsWith(".midi", ignoreCase = true) ||
+            mime.contains("midi")
+
+        viewModelScope.launch {
+            if (isMidi) {
+                val bytes = withContext(Dispatchers.IO) {
+                    runCatching { context.contentResolver.openInputStream(uri)?.use { it.readBytes() } }.getOrNull()
+                }
+                if (bytes == null) {
+                    showBanner(
+                        if (lang == AppLanguage.FR) "Impossible de lire le fichier MIDI." else "Unable to read MIDI file.",
+                        isError = true,
+                    )
+                    return@launch
+                }
+                ArrangeAudioAndMidiImporter.parseMidiForArrangeBlock(displayName, bytes, stepsPerBar).onSuccess { midiAsset ->
+                    val lane = proj.arrangeTracks.firstOrNull { it.id == targetTrackId && it.trackType != null }
+                        ?: proj.arrangeTracks.firstOrNull { it.trackType == TrackType.MAIN_MELODY }
+                        ?: proj.arrangeTracks.firstOrNull { it.trackType != null }
+                        ?: return@onSuccess
+                    executeArrangeCommand(
+                        ArrangeCommand.AddBlock(
+                            trackId = lane.id,
+                            kind = ArrangeBlockKind.MIDI,
+                            blockLabel = midiAsset.label,
+                            startStep = startStep,
+                            lengthSteps = midiAsset.lengthSteps,
+                            sourceTrackType = lane.trackType,
+                            inlineNotes = midiAsset.notes,
+                            colorIndex = lane.colorIndex,
+                            label = "Importer MIDI ${midiAsset.label}",
+                        ),
+                        saveSnapshot = true,
+                    )
+                    showBanner(
+                        if (lang == AppLanguage.FR) "MIDI « ${midiAsset.label} » calé sur ${proj.bpm} BPM (${midiAsset.notes.size} notes)."
+                        else "MIDI '${midiAsset.label}' aligned to ${proj.bpm} BPM (${midiAsset.notes.size} notes)."
+                    )
+                }.onFailure { err ->
+                    showBanner(
+                        if (lang == AppLanguage.FR) "Import MIDI échoué : ${err.localizedMessage}" else "MIDI import failed: ${err.localizedMessage}",
+                        isError = true,
+                    )
+                }
+            } else {
+                ArrangeAudioAndMidiImporter.decodeExternalAudioUri(
+                    context = context,
+                    uri = uri,
+                    displayName = displayName,
+                    projectBpm = proj.bpm,
+                    timeSignatureNumerator = proj.timeSignatureNumerator,
+                ).onSuccess { asset ->
+                    val lane = proj.arrangeTracks.firstOrNull { it.id == targetTrackId }
+                        ?: proj.arrangeTracks.firstOrNull { it.trackType == null }
+                        ?: proj.arrangeTracks.lastOrNull()
+                        ?: return@onSuccess
+                    mutateProject(saveSnapshot = true, recordUndo = true, undoLabel = "Importer audio ${asset.clip.label}") { p ->
+                        val withClip = p.copy(audioLoopClips = p.audioLoopClips + asset.clip)
+                        ArrangeCommandExecutor.apply(
+                            withClip,
+                            ArrangeCommand.AddBlock(
+                                trackId = lane.id,
+                                kind = ArrangeBlockKind.AUDIO,
+                                blockLabel = asset.clip.label,
+                                startStep = startStep,
+                                lengthSteps = asset.bars * stepsPerBar,
+                                sourceClipId = asset.clip.id,
+                                originalBpm = asset.detectedBpm,
+                                colorIndex = lane.colorIndex,
+                                label = "Importer audio ${asset.clip.label}",
+                            )
+                        ).project
+                    }
+                    showBanner(
+                        if (lang == AppLanguage.FR) "Audio « ${asset.clip.label} » calé (${asset.bars} mes. • ${asset.detectedBpm} BPM)."
+                        else "Audio '${asset.clip.label}' aligned (${asset.bars} bars • ${asset.detectedBpm} BPM)."
+                    )
+                }.onFailure { err ->
+                    showBanner(
+                        if (lang == AppLanguage.FR) "Décodage WAV/MP3 échoué : ${err.localizedMessage}" else "Audio import failed: ${err.localizedMessage}",
+                        isError = true,
+                    )
+                }
+            }
+        }
     }
 
     // --- V2.5: Live XY FX, Master Bus Comp/Limiter, Mic Sampler, MIDI Import & Project Organization ---

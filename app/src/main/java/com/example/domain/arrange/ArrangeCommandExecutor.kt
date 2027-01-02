@@ -88,7 +88,9 @@ object ArrangeCommandExecutor {
                 sourceClipId = command.sourceClipId,
                 sourceSampleId = command.sourceSampleId,
                 inlineNotes = command.inlineNotes,
+                inlineDrumSteps = command.inlineDrumSteps,
                 linkedGroupId = command.linkedGroupId,
+                originalBpm = command.originalBpm,
                 colorIndex = command.colorIndex,
             )
             project.copy(arrangeBlocks = (project.arrangeBlocks + blk).sortedBy { it.startStep })
@@ -177,9 +179,74 @@ object ArrangeCommandExecutor {
         }
 
         is ArrangeCommand.UnlinkBlock -> {
+            val target = project.arrangeBlocks.firstOrNull { it.id == command.blockId } ?: return project
+            val snapNotes = if (target.inlineNotes.isNotEmpty() || target.sourceTrackType == null) {
+                target.inlineNotes
+            } else {
+                project.tracks.firstOrNull { it.type == target.sourceTrackType }?.notes.orEmpty()
+            }
+            val snapDrums = if (target.inlineDrumSteps.isNotEmpty() || target.sourcePatternSlot == null) {
+                target.inlineDrumSteps
+            } else {
+                project.patternBanks.firstOrNull { it.slot == target.sourcePatternSlot }?.rows.orEmpty()
+            }
             project.copy(
                 arrangeBlocks = project.arrangeBlocks.map { blk ->
-                    if (blk.id == command.blockId) blk.copy(linkedGroupId = null) else blk
+                    if (blk.id == command.blockId) {
+                        blk.copy(
+                            linkedGroupId = null,
+                            inlineNotes = snapNotes,
+                            inlineDrumSteps = snapDrums,
+                        )
+                    } else blk
+                }
+            )
+        }
+
+        is ArrangeCommand.SetBlockPatternSlot -> {
+            val target = project.arrangeBlocks.firstOrNull { it.id == command.blockId } ?: return project
+            val grp = target.linkedGroupId
+            val updateAll = command.applyToAllLinked && grp != null
+            project.copy(
+                arrangeBlocks = project.arrangeBlocks.map { blk ->
+                    val matches = blk.id == target.id || (updateAll && blk.linkedGroupId == grp)
+                    if (!matches) blk
+                    else {
+                        val basePrefix = blk.label.substringBefore(" • Pat ").ifBlank { blk.label }
+                        val nextLabel = "$basePrefix • Pat ${command.slot.label}"
+                        blk.copy(
+                            sourcePatternSlot = command.slot,
+                            inlineDrumSteps = emptyList(),
+                            linkedGroupId = if (updateAll) grp else if (blk.id == target.id && !command.applyToAllLinked) null else blk.linkedGroupId,
+                            label = nextLabel,
+                        )
+                    }
+                }
+            )
+        }
+
+        is ArrangeCommand.SetBlockInlineNotes -> {
+            val target = project.arrangeBlocks.firstOrNull { it.id == command.blockId } ?: return project
+            val grp = target.linkedGroupId
+            val updateAll = command.applyToAllLinked && grp != null
+            project.copy(
+                arrangeBlocks = project.arrangeBlocks.map { blk ->
+                    val matches = blk.id == target.id || (updateAll && blk.linkedGroupId == grp)
+                    if (!matches) blk
+                    else blk.copy(
+                        inlineNotes = command.notes,
+                        linkedGroupId = if (updateAll) grp else if (blk.id == target.id && !command.applyToAllLinked) null else blk.linkedGroupId,
+                    )
+                }
+            )
+        }
+
+        is ArrangeCommand.RenameBlock -> {
+            val clean = command.newLabel.trim().take(40)
+            if (clean.isEmpty()) return project
+            project.copy(
+                arrangeBlocks = project.arrangeBlocks.map { blk ->
+                    if (blk.id == command.blockId) blk.copy(label = clean) else blk
                 }
             )
         }
@@ -228,23 +295,38 @@ object ArrangeCommandExecutor {
             val safeBars = command.newBars.coerceIn(1, 128)
             val deltaBars = safeBars - oldSec.bars
             if (deltaBars == 0) return project
-            val oldEndStep = (project.arrangement.take(idx + 1).sumOf { it.bars }) * stepsPerBar
+            val secStartStep = project.arrangement.take(idx).sumOf { it.bars } * stepsPerBar
+            val oldEndStep = secStartStep + oldSec.bars * stepsPerBar
             val deltaSteps = deltaBars * stepsPerBar
             val nextSections = project.arrangement.mapIndexed { i, sec ->
                 if (i == idx) sec.copy(bars = safeBars) else sec
             }
             val nextBlocks = if (command.shiftFollowingBlocks) {
                 project.arrangeBlocks.map { blk ->
-                    if (blk.startStep >= oldEndStep) {
-                        blk.copy(startStep = (blk.startStep + deltaSteps).coerceAtLeast(0))
-                    } else {
-                        blk
+                    when {
+                        blk.startStep >= oldEndStep -> {
+                            blk.copy(startStep = (blk.startStep + deltaSteps).coerceAtLeast(0))
+                        }
+                        deltaSteps > 0 && blk.startStep >= secStartStep && blk.endStep == oldEndStep -> {
+                            blk.copy(lengthSteps = (blk.lengthSteps + deltaSteps).coerceIn(1, 2048))
+                        }
+                        else -> blk
                     }
                 }
             } else {
                 project.arrangeBlocks
             }
             project.copy(arrangement = nextSections, arrangeBlocks = nextBlocks)
+        }
+
+        is ArrangeCommand.DoubleSection -> {
+            val sec = project.arrangement.firstOrNull { it.id == command.sectionId } ?: return project
+            val doubledBars = (sec.bars * 2).coerceIn(1, 128)
+            applySingle(
+                project,
+                ArrangeCommand.ResizeSection(sec.id, doubledBars, shiftFollowingBlocks = true),
+                stepsPerBar,
+            )
         }
 
         is ArrangeCommand.DuplicateSection -> {
@@ -305,10 +387,33 @@ object ArrangeCommandExecutor {
             val idx = project.arrangement.indexOfFirst { it.id == command.sectionId }
             val targetIdx = (idx + command.direction).coerceIn(0, project.arrangement.lastIndex)
             if (idx < 0 || idx == targetIdx) return project
+            val minIdx = minOf(idx, targetIdx)
+            val maxIdx = maxOf(idx, targetIdx)
+            val rangeStartStep = project.arrangement.take(minIdx).sumOf { it.bars } * stepsPerBar
+            val firstSec = project.arrangement[minIdx]
+            val secondSec = project.arrangement[maxIdx]
+            val midStep = rangeStartStep + firstSec.bars * stepsPerBar
+            val rangeEndStep = midStep + secondSec.bars * stepsPerBar
+            val firstLen = firstSec.bars * stepsPerBar
+            val secondLen = secondSec.bars * stepsPerBar
+
             val list = project.arrangement.toMutableList()
             val sec = list.removeAt(idx)
             list.add(targetIdx, sec)
-            project.copy(arrangement = list)
+
+            val movedBlocks = project.arrangeBlocks.map { blk ->
+                when {
+                    blk.startStep in rangeStartStep until midStep -> {
+                        blk.copy(startStep = blk.startStep + secondLen)
+                    }
+                    blk.startStep in midStep until rangeEndStep -> {
+                        blk.copy(startStep = (blk.startStep - firstLen).coerceAtLeast(0))
+                    }
+                    else -> blk
+                }
+            }.sortedBy { it.startStep }
+
+            project.copy(arrangement = list, arrangeBlocks = movedBlocks)
         }
 
         is ArrangeCommand.InsertBars -> {

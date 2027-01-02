@@ -59,6 +59,10 @@ fun ArrangementEditorSection(
     onGenerateAiSection: (SectionType) -> Unit = {},
     onGenerateFullSongArc: () -> Unit = {},
     onGenerateAiTransitions: () -> Unit = {},
+    onRenameSection: (String, String) -> Unit = { _, _ -> },
+    onDoubleSection: (String) -> Unit = {},
+    onInsertBarsAt: (Int, Int) -> Unit = { _, _ -> },
+    includeSectionCards: Boolean = true,
     modifier: Modifier = Modifier,
 ) {
     val lang = LocalAppLanguage.current
@@ -111,8 +115,8 @@ fun ArrangementEditorSection(
                 }
             }
 
-            // AI Section Generator row (Intro, Build-Up, Drop, Bridge, Full Arc)
-            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+            // AI Section Generator row (Full Arc + Transitions, then quick AI section chips)
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 Text(
                     text = StudioStrings.aiSectionGenTitle(lang),
                     style = MaterialTheme.typography.labelMedium,
@@ -120,30 +124,46 @@ fun ArrangementEditorSection(
                     fontWeight = FontWeight.SemiBold,
                 )
                 Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    FilledTonalButton(
+                        onClick = onGenerateFullSongArc,
+                        contentPadding = androidx.compose.foundation.layout.PaddingValues(horizontal = 10.dp, vertical = 8.dp),
+                        modifier = Modifier
+                            .weight(1f)
+                            .heightIn(min = 48.dp)
+                            .testTag("arrange_ai_full_arc_btn"),
+                    ) {
+                        Icon(Icons.Rounded.AutoAwesome, contentDescription = null, modifier = Modifier.size(16.dp))
+                        Text(
+                            text = " " + if (lang == com.example.data.preferences.AppLanguage.FR) "Arc Complet IA" else "AI Full Arc",
+                            maxLines = 1,
+                        )
+                    }
+                    FilledTonalButton(
+                        onClick = onGenerateAiTransitions,
+                        contentPadding = androidx.compose.foundation.layout.PaddingValues(horizontal = 10.dp, vertical = 8.dp),
+                        modifier = Modifier
+                            .weight(1f)
+                            .heightIn(min = 48.dp)
+                            .testTag("arrange_ai_transitions_btn"),
+                    ) {
+                        Icon(Icons.Rounded.AutoAwesome, contentDescription = null, modifier = Modifier.size(16.dp))
+                        Text(
+                            text = " " + if (lang == com.example.data.preferences.AppLanguage.FR) "Transitions IA" else "AI Transitions",
+                            maxLines = 1,
+                        )
+                    }
+                }
+                Row(
                     modifier = Modifier
                         .fillMaxWidth()
                         .horizontalScroll(rememberScrollState()),
                     horizontalArrangement = Arrangement.spacedBy(6.dp),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
-                    FilledTonalButton(
-                        onClick = onGenerateFullSongArc,
-                        modifier = Modifier
-                            .heightIn(min = 48.dp)
-                            .testTag("arrange_ai_full_arc_btn"),
-                    ) {
-                        Icon(Icons.Rounded.AutoAwesome, contentDescription = null, modifier = Modifier.size(16.dp))
-                        Text(" " + if (lang == com.example.data.preferences.AppLanguage.FR) "Arc Complet IA" else "AI Full Arc")
-                    }
-                    FilledTonalButton(
-                        onClick = onGenerateAiTransitions,
-                        modifier = Modifier
-                            .heightIn(min = 48.dp)
-                            .testTag("arrange_ai_transitions_btn"),
-                    ) {
-                        Icon(Icons.Rounded.AutoAwesome, contentDescription = null, modifier = Modifier.size(16.dp))
-                        Text(" " + if (lang == com.example.data.preferences.AppLanguage.FR) "Transitions IA" else "AI Transitions")
-                    }
                     listOf(
                         SectionType.INTRO to "+ IA Intro",
                         SectionType.BUILD_UP to "+ IA Build",
@@ -183,9 +203,90 @@ fun ArrangementEditorSection(
                 }
             }
 
-            // Interactive cards per section
-            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                sections.forEachIndexed { idx, section ->
+            if (includeSectionCards) {
+                // Interactive cards per section
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    var barCursor = 0
+                    sections.forEachIndexed { idx, section ->
+                        val startBar = barCursor
+                        barCursor += section.bars
+                        ArrangementSectionCard(
+                            idx = idx,
+                            section = section,
+                            totalSections = sections.size,
+                            availableTrackTypes = availableTrackTypes,
+                            onMoveSection = onMoveSection,
+                            onDuplicateSection = onDuplicateSection,
+                            onDeleteSection = onDeleteSection,
+                            onUpdateBars = onUpdateBars,
+                            onUpdateEnergy = onUpdateEnergy,
+                            onToggleTrack = onToggleTrack,
+                            onToggleFilterSweep = onToggleFilterSweep,
+                            onRenameSection = onRenameSection,
+                            onDoubleSection = onDoubleSection,
+                            onInsertBarsAt = { bars -> onInsertBarsAt(startBar, bars) },
+                        )
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+fun ArrangementSectionCard(
+    idx: Int,
+    section: ArrangementSection,
+    totalSections: Int,
+    availableTrackTypes: List<TrackType>,
+    onMoveSection: (String, Int) -> Unit,
+    onDuplicateSection: (String) -> Unit,
+    onDeleteSection: (String) -> Unit,
+    onUpdateBars: (String, Int) -> Unit,
+    onUpdateEnergy: (String, Float) -> Unit,
+    onToggleTrack: (String, TrackType) -> Unit,
+    onToggleFilterSweep: (String) -> Unit,
+    onRenameSection: (String, String) -> Unit = { _, _ -> },
+    onDoubleSection: (String) -> Unit = {},
+    onInsertBarsAt: (Int) -> Unit = {},
+) {
+    val lang = LocalAppLanguage.current
+    var showRenameDialog by androidx.compose.runtime.remember { androidx.compose.runtime.mutableStateOf(false) }
+    var renameDraft by androidx.compose.runtime.remember(section.id, section.label) {
+        androidx.compose.runtime.mutableStateOf(section.label)
+    }
+
+    if (showRenameDialog) {
+        androidx.compose.material3.AlertDialog(
+            onDismissRequest = { showRenameDialog = false },
+            title = { Text(if (lang == com.example.data.preferences.AppLanguage.FR) "Renommer section" else "Rename section") },
+            text = {
+                androidx.compose.material3.OutlinedTextField(
+                    value = renameDraft,
+                    onValueChange = { renameDraft = it },
+                    singleLine = true,
+                    label = { Text(if (lang == com.example.data.preferences.AppLanguage.FR) "Nom de section" else "Section name") },
+                    modifier = Modifier.fillMaxWidth().testTag("section_rename_input_$idx"),
+                )
+            },
+            confirmButton = {
+                androidx.compose.material3.TextButton(
+                    onClick = {
+                        onRenameSection(section.id, renameDraft)
+                        showRenameDialog = false
+                    },
+                    modifier = Modifier.testTag("section_rename_confirm_$idx"),
+                ) {
+                    Text("OK")
+                }
+            },
+            dismissButton = {
+                androidx.compose.material3.TextButton(onClick = { showRenameDialog = false }) {
+                    Text(if (lang == com.example.data.preferences.AppLanguage.FR) "Annuler" else "Cancel")
+                }
+            },
+        )
+    }
                     Surface(
                         shape = RoundedCornerShape(14.dp),
                         color = MaterialTheme.colorScheme.surfaceContainer,
@@ -216,6 +317,19 @@ fun ArrangementEditorSection(
                                 }
                                 Row(verticalAlignment = Alignment.CenterVertically) {
                                     IconButton(
+                                        onClick = {
+                                            renameDraft = section.label
+                                            showRenameDialog = true
+                                        },
+                                        modifier = Modifier.testTag("section_rename_$idx"),
+                                    ) {
+                                        Icon(
+                                            androidx.compose.material.icons.Icons.Rounded.Edit,
+                                            contentDescription = "Rename",
+                                            modifier = Modifier.size(18.dp),
+                                        )
+                                    }
+                                    IconButton(
                                         onClick = { onMoveSection(section.id, -1) },
                                         enabled = idx > 0,
                                         modifier = Modifier.testTag("section_up_$idx"),
@@ -224,7 +338,7 @@ fun ArrangementEditorSection(
                                     }
                                     IconButton(
                                         onClick = { onMoveSection(section.id, 1) },
-                                        enabled = idx < sections.lastIndex,
+                                        enabled = idx < totalSections - 1,
                                         modifier = Modifier.testTag("section_down_$idx"),
                                     ) {
                                         Icon(Icons.Rounded.ArrowDownward, contentDescription = "Move down", modifier = Modifier.size(18.dp))
@@ -237,7 +351,7 @@ fun ArrangementEditorSection(
                                     }
                                     IconButton(
                                         onClick = { onDeleteSection(section.id) },
-                                        enabled = sections.size > 1,
+                                        enabled = totalSections > 1,
                                         modifier = Modifier.testTag("section_del_$idx"),
                                     ) {
                                         Icon(Icons.Rounded.DeleteOutline, contentDescription = StudioStrings.deleteBtn(lang), modifier = Modifier.size(18.dp))
@@ -276,6 +390,41 @@ fun ArrangementEditorSection(
                                     leadingIcon = { Icon(Icons.Rounded.Waves, contentDescription = null, modifier = Modifier.size(16.dp)) },
                                     label = { Text("Sweep") },
                                     modifier = Modifier.heightIn(min = 48.dp),
+                                )
+                            }
+
+                            // Lot 3 Section Length Presets: 8m / 16m / 32m / Double / Insert +4m
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .horizontalScroll(rememberScrollState()),
+                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            ) {
+                                listOf(8, 16, 32).forEach { targetBars ->
+                                    FilterChip(
+                                        selected = section.bars == targetBars,
+                                        onClick = { onUpdateBars(section.id, targetBars) },
+                                        label = { Text("${targetBars}m") },
+                                        modifier = Modifier
+                                            .heightIn(min = 48.dp)
+                                            .testTag("section_bars_${targetBars}_$idx"),
+                                    )
+                                }
+                                FilterChip(
+                                    selected = false,
+                                    onClick = { onDoubleSection(section.id) },
+                                    label = { Text("×2") },
+                                    modifier = Modifier
+                                        .heightIn(min = 48.dp)
+                                        .testTag("section_double_$idx"),
+                                )
+                                FilterChip(
+                                    selected = false,
+                                    onClick = { onInsertBarsAt(4) },
+                                    label = { Text(if (lang == com.example.data.preferences.AppLanguage.FR) "+4m ici" else "+4b here") },
+                                    modifier = Modifier
+                                        .heightIn(min = 48.dp)
+                                        .testTag("section_insert_bars_$idx"),
                                 )
                             }
 
@@ -319,8 +468,4 @@ fun ArrangementEditorSection(
                             }
                         }
                     }
-                }
-            }
-        }
-    }
 }

@@ -93,6 +93,7 @@ class CompiledBlock(
     val gain: Float,
     val muted: Boolean,
     val notes: Array<CompiledNote>,
+    val customDrumRows: Array<CompiledDrumRow>?,
     val startSample: Long,
     val clipLeft: ShortArray?,
     val clipRight: ShortArray?,
@@ -210,48 +211,7 @@ object ArrangementSnapshotCompiler {
             val fallbackRows = project.tracks.firstOrNull { it.type == TrackType.DRUMS }?.drumRows.orEmpty()
             val rows = bank?.rows ?: fallbackRows
             drumHasSolo[slotIdx] = rows.any { it.solo }
-            Array(rows.size) { rIdx ->
-                val row = rows[rIdx]
-                val sLen = row.steps.size.coerceAtLeast(16)
-                val active = BooleanArray(sLen)
-                val vel = FloatArray(sLen)
-                val prob = IntArray(sLen)
-                val ratch = IntArray(sLen)
-                val flam = BooleanArray(sLen)
-                val acc = BooleanArray(sLen)
-                val panL = FloatArray(sLen)
-                val panR = FloatArray(sLen)
-                for (s in 0 until sLen) {
-                    val d = row.detailAt(s)
-                    active[s] = d.active
-                    vel[s] = d.velocity.coerceIn(0.05f, 1.0f)
-                    prob[s] = d.probability.coerceIn(0, 100)
-                    ratch[s] = d.ratchet.coerceIn(1, 4)
-                    flam[s] = d.flam
-                    acc[s] = d.accent
-                    val (pl, pr) = DspAudioEngine.equalPowerGains(d.pan.coerceIn(-1f, 1f))
-                    panL[s] = pl
-                    panR[s] = pr
-                }
-                val custom = DspAudioEngine.getAssignedSampleEntry(row.voice)
-                CompiledDrumRow(
-                    voiceOrdinal = row.voice.ordinal,
-                    isPercGroup = row.voice.group == "Perc",
-                    muted = row.muted,
-                    solo = row.solo,
-                    stepCount = sLen,
-                    active = active,
-                    velocity = vel,
-                    probability = prob,
-                    ratchet = ratch,
-                    flam = flam,
-                    accent = acc,
-                    panL = panL,
-                    panR = panR,
-                    customPcm = custom?.pcmMono,
-                    customSampleRate = custom?.sampleRate ?: sampleRate,
-                )
-            }
+            compileDrumRows(rows, sampleRate)
         }
 
         val trackNotesPool = Array(TrackType.entries.size) { tIdx ->
@@ -287,6 +247,11 @@ object ArrangementSnapshotCompiler {
             val clipLoopSamples = ((clipLoopSteps.toDouble() / SongSampleClock.STEPS_PER_BEAT) *
                 SongSampleClock.samplesPerBeat(safeBpm, sampleRate)).toLong().coerceAtLeast(1L)
 
+            val customDrums = if (blk.inlineDrumSteps.isNotEmpty()) {
+                compileDrumRows(blk.inlineDrumSteps, sampleRate)
+            } else {
+                null
+            }
             CompiledBlock(
                 trackIndex = trkIdx,
                 kindOrdinal = blk.kind.ordinal,
@@ -299,6 +264,7 @@ object ArrangementSnapshotCompiler {
                 gain = blk.gain.coerceIn(0f, 1.5f),
                 muted = blk.muted,
                 notes = notes,
+                customDrumRows = customDrums,
                 startSample = startSamp,
                 clipLeft = clipReg?.left,
                 clipRight = clipReg?.right,
@@ -331,6 +297,52 @@ object ArrangementSnapshotCompiler {
             blocks = compiledBlocks,
             drumBanks = compiledDrumBanks,
             drumRowHasSolo = drumHasSolo,
+        )
+    }
+
+    private fun compileDrumRows(
+        rows: List<com.example.domain.model.DrumPatternRow>,
+        sampleRate: Int,
+    ): Array<CompiledDrumRow> = Array(rows.size) { rIdx ->
+        val row = rows[rIdx]
+        val sLen = row.steps.size.coerceAtLeast(16)
+        val active = BooleanArray(sLen)
+        val vel = FloatArray(sLen)
+        val prob = IntArray(sLen)
+        val ratch = IntArray(sLen)
+        val flam = BooleanArray(sLen)
+        val acc = BooleanArray(sLen)
+        val panL = FloatArray(sLen)
+        val panR = FloatArray(sLen)
+        for (s in 0 until sLen) {
+            val d = row.detailAt(s)
+            active[s] = d.active
+            vel[s] = d.velocity.coerceIn(0.05f, 1.0f)
+            prob[s] = d.probability.coerceIn(0, 100)
+            ratch[s] = d.ratchet.coerceIn(1, 4)
+            flam[s] = d.flam
+            acc[s] = d.accent
+            val (pl, pr) = DspAudioEngine.equalPowerGains(d.pan.coerceIn(-1f, 1f))
+            panL[s] = pl
+            panR[s] = pr
+        }
+        val custom = DspAudioEngine.getAssignedSampleEntry(row.voice)
+        CompiledDrumRow(
+            voiceOrdinal = row.voice.ordinal,
+            isPercGroup = row.voice.group == "Perc",
+            muted = row.muted,
+            solo = row.solo,
+            stepCount = sLen,
+            active = active,
+            velocity = vel,
+            probability = prob,
+            ratchet = ratch,
+            flam = flam,
+            accent = acc,
+            panL = panL,
+            panR = panR,
+            customPcm = custom?.pcmMono,
+            customSampleRate = custom?.sampleRate ?: sampleRate,
         )
     }
 
@@ -700,8 +712,8 @@ object ArrangementPlaybackEngine {
             if (blk.kindOrdinal == ArrangeBlockKind.PATTERN.ordinal &&
                 (trk.trackTypeOrdinal == TrackType.DRUMS.ordinal || trk.trackTypeOrdinal == TrackType.PERCUSSIONS.ordinal)
             ) {
-                val bankRows = snap.drumBanks[blk.slotOrdinal.coerceIn(0, snap.drumBanks.lastIndex)]
-                val rowHasSolo = snap.drumRowHasSolo[blk.slotOrdinal.coerceIn(0, snap.drumRowHasSolo.lastIndex)]
+                val bankRows = blk.customDrumRows ?: snap.drumBanks[blk.slotOrdinal.coerceIn(0, snap.drumBanks.lastIndex)]
+                val rowHasSolo = if (blk.customDrumRows != null) false else snap.drumRowHasSolo[blk.slotOrdinal.coerceIn(0, snap.drumRowHasSolo.lastIndex)]
                 val wantPerc = trk.trackTypeOrdinal == TrackType.PERCUSSIONS.ordinal
                 for (rIdx in bankRows.indices) {
                     val row = bankRows[rIdx]
