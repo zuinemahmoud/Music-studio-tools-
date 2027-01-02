@@ -27,6 +27,7 @@ import com.example.domain.ai.GeminiDirectClient
 import com.example.domain.ai.LocalModelManager
 import com.example.domain.ai.LocalServerScanner
 import com.example.domain.ai.MusicDirectorCommand
+import com.example.domain.ai.AiTransitionGenerator
 import com.example.domain.ai.UnifiedAiService
 import com.example.domain.audio.AudioAnalysisReport
 import com.example.domain.audio.AudioAndMidiExporter
@@ -39,9 +40,13 @@ import com.example.domain.audio.ExportArtifact
 import com.example.domain.audio.FreesoundCatalogClient
 import com.example.domain.audio.FreesoundSampleResult
 import com.example.domain.audio.MicRecorderManager
+import com.example.domain.audio.MidiControllerInfo
 import com.example.domain.audio.MidiFileImporter
+import com.example.domain.audio.MidiHardwareBridge
+import com.example.domain.audio.MidiInputCallbacks
 import com.example.domain.audio.StudioPlaybackCoordinator
 import com.example.domain.audio.TransientAudioSlicer
+import com.example.domain.model.AudioLoopClip
 import com.example.domain.creative.LyricsGenerator
 import com.example.domain.creative.MusicScriptGenerator
 import com.example.domain.creative.SvgCoverGenerator
@@ -89,6 +94,10 @@ import com.example.domain.music.CompositionProposal
 import com.example.domain.music.CompositionVariantGenerator
 import com.example.domain.music.MusicTheory
 import com.example.domain.music.OfflineSoundPresetStore
+import com.example.domain.arrange.ArrangeCommand
+import com.example.domain.arrange.ArrangeCommandExecutor
+import com.example.domain.model.ProjectSchemaMigrator
+import com.example.domain.profile.CrashRecoveryManager
 import com.example.domain.profile.ProjectBundleManager
 import com.example.domain.music.SequencerEngine
 import com.example.domain.music.SoundPresetBundle
@@ -184,6 +193,7 @@ data class StudioUiState(
     val slicedWaveformPeaks: List<Float> = emptyList(),
     val isSlicingAudio: Boolean = false,
     val backgroundPlaybackActive: Boolean = false,
+    val crashRecoveryNotice: String? = null,
 )
 
 @OptIn(ExperimentalCoroutinesApi::class)
@@ -204,6 +214,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     val secretVault = KeystoreSecretVault(context)
     val userPresetStore = UserPresetStore(context)
     val soundPresetStore = OfflineSoundPresetStore(context)
+    val crashRecovery = CrashRecoveryManager(context)
     private val localServerScanner = LocalServerScanner()
     val unifiedAiService = UnifiedAiService(customApiService, geminiDirectClient)
     private val audioFocusBridge = AudioFocusBridge(
@@ -227,12 +238,12 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     private val undoStack = ArrayDeque<UndoRecord>()
     private val redoStack = ArrayDeque<UndoRecord>()
-    private val maxUndoDepth = 40
+    private val maxUndoDepth = 250
     private var autoSaveJob: Job? = null
     private var lastPersistedProjectId: String? = null
     private val tapTempoTimestamps = ArrayDeque<Long>()
 
-    private val defaultProject = AlgorithmicMusicEngine.buildDefaultProject()
+    private val defaultProject = ProjectSchemaMigrator.migrateToLatest(AlgorithmicMusicEngine.buildDefaultProject())
     private val _uiState = MutableStateFlow(
         StudioUiState(
             currentProject = defaultProject,
@@ -313,6 +324,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     val currentStep: StateFlow<Int> = audioEngine.currentStep
     val activeChainSlot: StateFlow<PatternSlot> = audioEngine.activeChainSlot
     val activeArrangementLabel: StateFlow<String?> = audioEngine.activeArrangementLabel
+    val playheadBar: StateFlow<Int> = audioEngine.playheadBar
+    val playheadSample: StateFlow<Long> = audioEngine.playheadSample
     val waveform: StateFlow<FloatArray> = audioEngine.waveform
     val peakLevel: StateFlow<Float> = audioEngine.peakLevel
     val isClipping: StateFlow<Boolean> = audioEngine.isClipping
@@ -326,6 +339,46 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     val micIsRecording: StateFlow<Boolean> = micRecorder.isRecording
     val micInputLevel: StateFlow<Float> = micRecorder.inputLevel
     val micRecordedMs: StateFlow<Int> = micRecorder.recordedMs
+
+    private val _countInBeat = MutableStateFlow(0)
+    val countInBeat: StateFlow<Int> = _countInBeat.asStateFlow()
+
+    private val _isRecordingAudioLoop = MutableStateFlow(false)
+    val isRecordingAudioLoop: StateFlow<Boolean> = _isRecordingAudioLoop.asStateFlow()
+
+    private val midiBridge = MidiHardwareBridge(context, object : MidiInputCallbacks {
+        override fun onNoteOn(midiNote: Int, velocity: Float) {
+            val track = _uiState.value.currentProject.tracks.firstOrNull { it.type == _midiTargetTrack.value } ?: return
+            val vel = velocity.coerceIn(0.1f, 1f)
+            if (_midiArmLiveRecord.value) {
+                recordLiveNote(_midiTargetTrack.value, midiNote, (vel * 127f).toInt(), true, true)
+            } else {
+                audioEngine.auditionNote(midiNote, track.preset.waveform)
+            }
+        }
+
+        override fun onNoteOff(midiNote: Int) {}
+
+        override fun onControlChange(controller: Int, valueNormalized: Float) {
+            if (controller == 74) {
+                val cutoff = (40.0 + valueNormalized * 9960.0).toFloat().coerceIn(40f, 10000f)
+                updateTrackCutoff(_midiTargetTrack.value, cutoff)
+            }
+        }
+
+        override fun onPitchBend(bendNormalized: Float) {}
+    })
+
+    val midiSupported: StateFlow<Boolean> = midiBridge.isSupported
+    val midiDevices: StateFlow<List<MidiControllerInfo>> = midiBridge.devices
+    val midiConnectedName: StateFlow<String?> = midiBridge.connectedDeviceName
+    val midiLastActivity: StateFlow<String> = midiBridge.lastActivityLabel
+
+    private val _midiTargetTrack = MutableStateFlow(TrackType.MAIN_MELODY)
+    val midiTargetTrack: StateFlow<TrackType> = _midiTargetTrack.asStateFlow()
+
+    private val _midiArmLiveRecord = MutableStateFlow(false)
+    val midiArmLiveRecord: StateFlow<Boolean> = _midiArmLiveRecord.asStateFlow()
 
     private val _critiqueProfile = MutableStateFlow(GenreCritiqueProfile.AUTO)
     val critiqueProfile: StateFlow<GenreCritiqueProfile> = _critiqueProfile.asStateFlow()
@@ -355,12 +408,22 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 runCatching { repository.getProjectById(id) }.getOrNull()
             }
             val latestStored = savedById ?: runCatching { repository.projectsFlow.first().firstOrNull() }.getOrNull()
-            val restoredFromDb = latestStored != null
-            val initialProject = latestStored ?: _uiState.value.currentProject
+            val recoveryCandidate = crashRecovery.inspectRecoveryCandidate()
+            val useRecovered = recoveryCandidate != null && (latestStored == null || recoveryCandidate.savedAtMs >= latestStored.updatedAtMs)
+            val restoredFromDb = latestStored != null || useRecovered
+            val rawInitial = when {
+                useRecovered -> recoveryCandidate.project
+                latestStored != null -> latestStored
+                else -> _uiState.value.currentProject
+            }
+            val initialProject = ProjectSchemaMigrator.migrateToLatest(rawInitial)
 
             if (restoredFromDb) {
                 audioEngine.updateProject(initialProject)
                 _activeProjectId.value = initialProject.id
+                if (useRecovered) {
+                    runCatching { repository.saveProject(initialProject) }
+                }
             }
 
             val plan = BriefParser.parseToPlan(initialProject.promptBrief)
@@ -400,6 +463,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     sampleCacheSizeBytes = freesoundClient.getCacheSizeBytes(context),
                     aiQuickIdeas = report.sanitizedPlan?.creativeIdeas ?: plan.creativeIdeas,
                     aiSuggestedActions = report.sanitizedPlan?.suggestedQuickActions ?: plan.suggestedQuickActions,
+                    crashRecoveryNotice = if (useRecovered) {
+                        "Session récupérée après fermeture inattendue : ${initialProject.title}"
+                    } else null,
                 )
             }
             if (!restoredFromDb) {
@@ -1539,84 +1605,62 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     // --- V2.4 Interactive Arrangement Timeline Editor ---
     fun addArrangementSection(type: SectionType) {
-        mutateProject(saveSnapshot = false, recordUndo = true) { p ->
-            val defaultLabel = when (type) {
-                SectionType.INTRO -> "Intro"
-                SectionType.GROOVE_INTRO -> "Groove"
-                SectionType.MAIN -> "Verse"
-                SectionType.BUILD_UP -> "Build-up"
-                SectionType.DROP -> "Drop"
-                SectionType.BREAKDOWN -> "Break"
-                SectionType.SECOND_DROP -> "Drop 2"
-                SectionType.OUTRO -> "Outro"
-            }
-            val defaultEnergy = when (type) {
-                SectionType.INTRO -> 0.30f
-                SectionType.GROOVE_INTRO -> 0.52f
-                SectionType.MAIN -> 0.74f
-                SectionType.BUILD_UP -> 0.86f
-                SectionType.DROP -> 1.0f
-                SectionType.BREAKDOWN -> 0.38f
-                SectionType.SECOND_DROP -> 0.96f
-                SectionType.OUTRO -> 0.24f
-            }
-            val active = when (type) {
-                SectionType.INTRO, SectionType.OUTRO -> listOf(TrackType.DRUMS, TrackType.ATMOSPHERIC_PADS, TrackType.CHORDS)
-                SectionType.BREAKDOWN -> listOf(TrackType.CHORDS, TrackType.ATMOSPHERIC_PADS, TrackType.MAIN_MELODY)
-                else -> p.tracks.map { it.type }
-            }.filter { tt -> p.tracks.any { it.type == tt } }.ifEmpty { listOf(TrackType.DRUMS) }
-            val sec = ArrangementSection(
-                id = "sec_${java.util.UUID.randomUUID().toString().take(6)}",
+        val current = _uiState.value.currentProject
+        val defaultLabel = when (type) {
+            SectionType.INTRO -> "Intro"
+            SectionType.GROOVE_INTRO -> "Groove"
+            SectionType.MAIN -> "Verse"
+            SectionType.BUILD_UP -> "Build-up"
+            SectionType.DROP -> "Drop"
+            SectionType.BREAKDOWN -> "Break"
+            SectionType.SECOND_DROP -> "Drop 2"
+            SectionType.OUTRO -> "Outro"
+        }
+        val defaultEnergy = when (type) {
+            SectionType.INTRO -> 0.30f
+            SectionType.GROOVE_INTRO -> 0.52f
+            SectionType.MAIN -> 0.74f
+            SectionType.BUILD_UP -> 0.86f
+            SectionType.DROP -> 1.0f
+            SectionType.BREAKDOWN -> 0.38f
+            SectionType.SECOND_DROP -> 0.96f
+            SectionType.OUTRO -> 0.24f
+        }
+        val active = when (type) {
+            SectionType.INTRO, SectionType.OUTRO -> listOf(TrackType.DRUMS, TrackType.ATMOSPHERIC_PADS, TrackType.CHORDS)
+            SectionType.BREAKDOWN -> listOf(TrackType.CHORDS, TrackType.ATMOSPHERIC_PADS, TrackType.MAIN_MELODY)
+            else -> current.tracks.map { it.type }
+        }.filter { tt -> current.tracks.any { it.type == tt } }.ifEmpty { listOf(TrackType.DRUMS) }
+        executeArrangeCommand(
+            ArrangeCommand.AddSection(
                 type = type,
-                label = defaultLabel,
+                sectionLabel = defaultLabel,
                 bars = 8,
                 energy = defaultEnergy,
                 activeTracks = active,
                 filterSweep = type == SectionType.INTRO || type == SectionType.BUILD_UP || type == SectionType.BREAKDOWN,
             )
-            p.copy(arrangement = p.arrangement + sec, arrangementPlaybackEnabled = true)
-        }
+        )
     }
 
     fun duplicateArrangementSection(sectionId: String) {
-        mutateProject(saveSnapshot = false, recordUndo = true) { p ->
-            val idx = p.arrangement.indexOfFirst { it.id == sectionId }
-            if (idx < 0) return@mutateProject p
-            val src = p.arrangement[idx]
-            val copy = src.copy(
-                id = "sec_${java.util.UUID.randomUUID().toString().take(6)}",
-                label = "${src.label} (2)",
-            )
-            val list = p.arrangement.toMutableList()
-            list.add((idx + 1).coerceAtMost(list.size), copy)
-            p.copy(arrangement = list)
-        }
+        executeArrangeCommand(ArrangeCommand.DuplicateSection(sectionId))
     }
 
     fun deleteArrangementSection(sectionId: String) {
-        mutateProject(saveSnapshot = false, recordUndo = true) { p ->
-            if (p.arrangement.size <= 1) return@mutateProject p
-            p.copy(arrangement = p.arrangement.filterNot { it.id == sectionId })
-        }
+        executeArrangeCommand(ArrangeCommand.DeleteSection(sectionId))
     }
 
     fun moveArrangementSection(sectionId: String, delta: Int) {
-        mutateProject(saveSnapshot = false, recordUndo = true) { p ->
-            val idx = p.arrangement.indexOfFirst { it.id == sectionId }
-            val target = (idx + delta).coerceIn(0, (p.arrangement.size - 1).coerceAtLeast(0))
-            if (idx < 0 || idx == target) return@mutateProject p
-            val list = p.arrangement.toMutableList()
-            val item = list.removeAt(idx)
-            list.add(target, item)
-            p.copy(arrangement = list)
-        }
+        executeArrangeCommand(ArrangeCommand.MoveSection(sectionId, delta))
     }
 
     fun updateArrangementSectionBars(sectionId: String, bars: Int) {
         val safeBars = bars.coerceIn(2, 32)
-        mutateProject(saveSnapshot = false, recordUndo = true, undoLabel = "Mesures section", coalesceKey = "sec_bars_$sectionId") { p ->
-            p.copy(arrangement = p.arrangement.map { if (it.id == sectionId) it.copy(bars = safeBars) else it })
-        }
+        executeArrangeCommand(
+            command = ArrangeCommand.ResizeSection(sectionId, safeBars, shiftFollowingBlocks = true),
+            coalesceKey = "sec_bars_$sectionId",
+        )
     }
 
     fun updateArrangementSectionEnergy(sectionId: String, energy: Float) {
@@ -3761,6 +3805,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 kotlinx.coroutines.delay(280L)
             }
             repository.saveProject(next)
+            crashRecovery.writeCheckpoint(next, undoLabel)
             if (lastPersistedProjectId != next.id) {
                 lastPersistedProjectId = next.id
                 prefs.setLastProjectId(next.id)
@@ -3771,6 +3816,55 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             val stamp = clockFormatter.get()?.format(java.util.Date()) ?: ""
             _uiState.update { it.copy(autoSaveLabel = "Auto-saved $stamp") }
         }
+    }
+
+    // --- Lot 1 Arrangeur Unified Commands, Transport Seek & Loop Zone ---
+    fun executeArrangeCommand(
+        command: ArrangeCommand,
+        saveSnapshot: Boolean = false,
+        coalesceKey: String? = null,
+    ) {
+        mutateProject(
+            saveSnapshot = saveSnapshot,
+            recordUndo = true,
+            undoLabel = command.label,
+            coalesceKey = coalesceKey,
+        ) { project ->
+            ArrangeCommandExecutor.apply(project, command).project
+        }
+    }
+
+    fun startArrangementFromBar(startBar: Int) {
+        val current = ProjectSchemaMigrator.migrateToLatest(_uiState.value.currentProject)
+        val safeBar = startBar.coerceIn(0, current.totalBars.coerceAtLeast(1))
+        val armed = current.copy(arrangePlaybackMode = true, arrangePlayheadBar = safeBar)
+        audioEngine.economyMode = prefsState.value.economyMode
+        audioFocusBridge.requestFocusAndRegister()
+        audioEngine.startArrangement(armed, safeBar)
+        _uiState.update { it.copy(currentProject = armed) }
+    }
+
+    fun seekArrangementToBar(bar: Int) {
+        val current = ProjectSchemaMigrator.migrateToLatest(_uiState.value.currentProject)
+        val safeBar = bar.coerceIn(0, current.totalBars.coerceAtLeast(1))
+        audioEngine.seekToBar(safeBar, current)
+        mutateProject(
+            saveSnapshot = false,
+            recordUndo = false,
+            undoLabel = "Position mesure ${safeBar + 1}",
+        ) { p -> p.copy(arrangePlayheadBar = safeBar) }
+    }
+
+    fun setArrangeLoopZone(enabled: Boolean, startBar: Int, endBar: Int) {
+        executeArrangeCommand(ArrangeCommand.SetLoopZone(enabled, startBar, endBar))
+    }
+
+    fun setArrangePlaybackMode(enabled: Boolean) {
+        executeArrangeCommand(ArrangeCommand.SetPlaybackMode(enabled))
+    }
+
+    fun dismissCrashRecoveryNotice() {
+        _uiState.update { it.copy(crashRecoveryNotice = null) }
     }
 
     // --- V2.5: Live XY FX, Master Bus Comp/Limiter, Mic Sampler, MIDI Import & Project Organization ---
@@ -4164,8 +4258,162 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         showBanner(summary)
     }
 
+    fun generateAiTransitionsAndFills() {
+        val lang = prefsState.value.appLanguage
+        var summary = ""
+        mutateProject(
+            saveSnapshot = true,
+            recordUndo = true,
+            undoLabel = "Transitions & Fills IA",
+        ) { p ->
+            val res = AiTransitionGenerator.generateTransitionsAndFills(p)
+            summary = if (lang == AppLanguage.FR) "Transitions FX et breaks batterie générés (${res.transitionsCount} risers)." else "Generated FX transitions & drum fills (${res.transitionsCount} risers)."
+            res.updatedProject
+        }
+        showBanner(summary)
+    }
+
+    fun setCompactStudioMode(enabled: Boolean) {
+        viewModelScope.launch { prefs.setCompactStudioMode(enabled) }
+    }
+
+    fun toggleMetronome() {
+        mutateProject(saveSnapshot = false, recordUndo = false) { p ->
+            p.copy(metronomeEnabled = !p.metronomeEnabled)
+        }
+        val lang = prefsState.value.appLanguage
+        val enabled = _uiState.value.currentProject.metronomeEnabled
+        showBanner(if (lang == AppLanguage.FR) (if (enabled) "Métronome activé" else "Métronome désactivé") else (if (enabled) "Metronome enabled" else "Metronome disabled"))
+    }
+
+    fun toggleCountIn() {
+        mutateProject(saveSnapshot = false, recordUndo = false) { p ->
+            p.copy(countInEnabled = !p.countInEnabled)
+        }
+        val lang = prefsState.value.appLanguage
+        val enabled = _uiState.value.currentProject.countInEnabled
+        showBanner(if (lang == AppLanguage.FR) (if (enabled) "Compte 1-bar activé" else "Compte 1-bar désactivé") else (if (enabled) "1-bar count-in enabled" else "1-bar count-in disabled"))
+    }
+
+    fun startAudioLoopOverdubRecording(bars: Int = 2) {
+        val proj = _uiState.value.currentProject
+        if (proj.countInEnabled) {
+            viewModelScope.launch {
+                for (beat in 4 downTo 1) {
+                    _countInBeat.value = beat
+                    delay(60000L / proj.bpm)
+                }
+                _countInBeat.value = 0
+                launchAudioLoopRecordInternal(bars)
+            }
+        } else {
+            launchAudioLoopRecordInternal(bars)
+        }
+    }
+
+    private fun launchAudioLoopRecordInternal(bars: Int) {
+        val lang = prefsState.value.appLanguage
+        val proj = _uiState.value.currentProject
+        _isRecordingAudioLoop.value = true
+        micRecorder.startRecording { result ->
+            _isRecordingAudioLoop.value = false
+            result.onSuccess { take ->
+                val clipId = "loop_${UUID.randomUUID().toString().take(8)}"
+                val clip = AudioLoopClip(
+                    id = clipId,
+                    label = "Loop Take ${bars}b",
+                    filePath = take.file.absolutePath,
+                    bars = bars,
+                    recordedBpm = proj.bpm,
+                    sampleRate = take.sampleRate,
+                    volume = 1.0f,
+                    muted = false,
+                    pitchCorrectionAmount = 0.0f,
+                    doublerAmount = 0.0f,
+                    name = "Loop Take ${System.currentTimeMillis().toString().takeLast(4)}",
+                )
+                mutateProject(saveSnapshot = true, recordUndo = true, undoLabel = "Enregistrement Audio Loop") { p ->
+                    p.copy(audioLoopClips = p.audioLoopClips + clip)
+                }
+                showBanner(
+                    if (lang == AppLanguage.FR) "Boucle audio (${bars} mes., ${take.durationMs} ms) enregistrée."
+                    else "Recorded audio loop (${bars} bars, ${take.durationMs} ms)."
+                )
+            }.onFailure { err ->
+                showBanner(
+                    if (lang == AppLanguage.FR) "Enregistrement boucle échoué : ${err.localizedMessage}"
+                    else "Audio loop recording failed: ${err.localizedMessage}",
+                    isError = true,
+                )
+            }
+        }
+    }
+
+    fun stopAudioLoopOverdubRecording() {
+        micRecorder.stopRecording()
+        _isRecordingAudioLoop.value = false
+        _countInBeat.value = 0
+    }
+
+    fun auditionAudioLoopClip(clipId: String) {
+        val clip = _uiState.value.currentProject.audioLoopClips.firstOrNull { it.id == clipId } ?: return
+        viewModelScope.launch(Dispatchers.IO) {
+            AudioFileDecoder.decodeUriToMonoPcm(context, Uri.parse(clip.filePath)).onSuccess { decoded ->
+                audioEngine.auditionPcmMono(decoded.pcmMono, decoded.sampleRate)
+            }.onFailure {
+                audioEngine.auditionPcmMono(ShortArray(1000), clip.sampleRate)
+            }
+        }
+    }
+
+    fun updateAudioLoopClip(clipId: String, volume: Float, muted: Boolean, pitchCorrection: Float, doubler: Float) {
+        mutateProject(saveSnapshot = false, recordUndo = true, undoLabel = "Édition Audio Loop") { p ->
+            p.copy(
+                audioLoopClips = p.audioLoopClips.map { c ->
+                    if (c.id == clipId) c.copy(
+                        volume = volume.coerceIn(0f, 1.25f),
+                        muted = muted,
+                        pitchCorrectionAmount = pitchCorrection.coerceIn(0f, 1f),
+                        doublerAmount = doubler.coerceIn(0f, 1f),
+                    ) else c
+                }
+            )
+        }
+    }
+
+    fun deleteAudioLoopClip(clipId: String) {
+        mutateProject(saveSnapshot = true, recordUndo = true, undoLabel = "Suppression Audio Loop") { p ->
+            p.copy(audioLoopClips = p.audioLoopClips.filterNot { it.id == clipId })
+        }
+        showBanner("Deleted audio loop clip.")
+    }
+
+    fun refreshMidiDevices() {
+        midiBridge.refreshDevices()
+        showBanner("Refreshed USB/Bluetooth MIDI devices.")
+    }
+
+    fun connectMidiDevice(deviceId: Int) {
+        midiBridge.connectDevice(deviceId)
+        showBanner("Connected MIDI device #$deviceId")
+    }
+
+    fun disconnectMidiDevice() {
+        midiBridge.disconnect()
+        showBanner("Disconnected MIDI device.")
+    }
+
+    fun setMidiTargetTrack(trackType: TrackType) {
+        _midiTargetTrack.value = trackType
+    }
+
+    fun setMidiArmLiveRecord(armed: Boolean) {
+        _midiArmLiveRecord.value = armed
+    }
+
     override fun onCleared() {
         super.onCleared()
+        crashRecovery.markCleanShutdown(_uiState.value.currentProject)
         StudioPlaybackCoordinator.callbacks = null
         StudioPlaybackCoordinator.stopForeground(context)
         autoSaveJob?.cancel()

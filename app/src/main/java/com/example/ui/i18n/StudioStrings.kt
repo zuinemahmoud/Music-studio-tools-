@@ -215,4 +215,43 @@ object StudioStrings {
     } else {
         "Generate cohesive Intro, Build-Up, Drop, Bridge/Break, and Outro tuned to BPM & key."
     }
+
+    // V2.7 Live Audio Recording, MIDI Hardware, Compact Mode & AI Transitions
+    fun liveAudioTrackTitle(lang: AppLanguage) = if (lang == AppLanguage.FR) "Piste Audio Live & Overdub" else "Live Audio & Overdub Track"
+    fun liveAudioTrackSubtitle(lang: AppLanguage) = if (lang == AppLanguage.FR) {
+        "Enregistrez voix ou instruments avec métronome, décompte, correction de hauteur et doubleur stéréo."
+    } else {
+        "Record live vocals or instruments with synced metronome, count-in, pitch correction, and stereo doubler."
+    }
+    fun metronomeLabel(lang: AppLanguage) = if (lang == AppLanguage.FR) "Métronome" else "Metronome"
+    fun countInLabel(lang: AppLanguage) = if (lang == AppLanguage.FR) "Décompte 1 mesure" else "1-Bar Count-In"
+    fun countInBeatText(lang: AppLanguage, beat: Int) = if (lang == AppLanguage.FR) "Décompte: $beat" else "Count-in: $beat"
+    fun pitchCorrectionLabel(lang: AppLanguage) = if (lang == AppLanguage.FR) "Correction Pitch Gamme" else "Scale Pitch Correction"
+    fun chorusDoublerLabel(lang: AppLanguage) = if (lang == AppLanguage.FR) "Doubleur Chœur Stéréo" else "Stereo Chorus Doubler"
+    fun midiHardwareTitle(lang: AppLanguage) = if (lang == AppLanguage.FR) "Clavier MIDI USB / Bluetooth" else "USB & Bluetooth MIDI Keyboard"
+    fun midiHardwareSubtitle(lang: AppLanguage) = if (lang == AppLanguage.FR) {
+        "Connectez un clavier ou contrôleur MIDI matériel pour jouer et enregistrer en direct."
+    } else {
+        "Connect hardware USB or Bluetooth MIDI controllers to play synths and record live notes."
+    }
+    fun midiScanBtn(lang: AppLanguage) = if (lang == AppLanguage.FR) "Actualiser Périphériques" else "Refresh Devices"
+    fun midiConnected(lang: AppLanguage) = if (lang == AppLanguage.FR) "Connecté" else "Connected"
+    fun midiDisconnected(lang: AppLanguage) = if (lang == AppLanguage.FR) "Déconnecté" else "Disconnected"
+    fun midiTargetTrackLabel(lang: AppLanguage) = if (lang == AppLanguage.FR) "Piste Cible MIDI" else "MIDI Target Track"
+    fun midiArmLiveRecordLabel(lang: AppLanguage) = if (lang == AppLanguage.FR) "Armer Enregistrement Direct" else "Arm Live Recording"
+    fun compactStudioModeLabel(lang: AppLanguage) = if (lang == AppLanguage.FR) "Mode Studio Compact" else "Compact Studio Mode"
+    fun compactStudioModeDesc(lang: AppLanguage) = if (lang == AppLanguage.FR) {
+        "Masque les racks DSP avancés pour composer plus rapidement sur petits écrans."
+    } else {
+        "Hides advanced DSP racks to streamline workflow and compose faster on mobile."
+    }
+    fun aiTransitionsTitle(lang: AppLanguage) = if (lang == AppLanguage.FR) "Transitions & Fills IA" else "AI Transitions & Fills"
+    fun aiTransitionsSubtitle(lang: AppLanguage) = if (lang == AppLanguage.FR) {
+        "Génère des risers FX bruit blanc, breaks batterie et sweeps de filtre entre les sections."
+    } else {
+        "Injects white-noise FX risers, snare/tom drum fills, and filter sweeps between song sections."
+    }
+    fun generateAiTransitionsBtn(lang: AppLanguage) = if (lang == AppLanguage.FR) "Générer Transitions & Fills" else "Generate Transitions & Fills"
+    fun pianoRollZoomLabel(lang: AppLanguage) = if (lang == AppLanguage.FR) "Zoom" else "Zoom"
+    fun velocityLaneLabel(lang: AppLanguage) = if (lang == AppLanguage.FR) "Vélocités" else "Velocity Lane"
 }

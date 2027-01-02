@@ -317,6 +317,7 @@ data class ArrangementSection(
     val energy: Float,
     val activeTracks: List<TrackType>,
     val filterSweep: Boolean = false,
+    val colorIndex: Int = -1,
 )
 
 @JsonClass(generateAdapter = true)
@@ -358,6 +359,22 @@ data class MasteringSettings(
 )
 
 @JsonClass(generateAdapter = true)
+data class AudioLoopClip(
+    val id: String,
+    val label: String = "Vocal Loop",
+    val filePath: String,
+    val bars: Int = 2,
+    val recordedBpm: Int = 120,
+    val sampleRate: Int = 44100,
+    val volume: Float = 0.85f,
+    val muted: Boolean = false,
+    val pitchCorrectionAmount: Float = 0f,
+    val doublerAmount: Float = 0f,
+    val createdAtMs: Long = System.currentTimeMillis(),
+    val name: String = label,
+)
+
+@JsonClass(generateAdapter = true)
 data class MusicProject(
     val id: String,
     val schemaVersion: Int = CURRENT_SCHEMA_VERSION,
@@ -394,9 +411,21 @@ data class MusicProject(
     val loopEndStep: Int = 16,
     // V2.5 Organization metadata
     val tags: List<String> = emptyList(),
+    // V2.7 Live Audio Loop Recording & Metronome
+    val audioLoopClips: List<AudioLoopClip> = emptyList(),
+    val metronomeEnabled: Boolean = false,
+    val countInEnabled: Boolean = true,
+    // V3.0 Arrangeur Timeline (Lot 1 — non-destructive song timeline)
+    val arrangeTracks: List<ArrangeProjectTrack> = emptyList(),
+    val arrangeBlocks: List<ArrangeBlock> = emptyList(),
+    val arrangePlaybackMode: Boolean = false,
+    val arrangeLoopZoneEnabled: Boolean = false,
+    val arrangeLoopStartBar: Int = 0,
+    val arrangeLoopEndBar: Int = 8,
+    val arrangePlayheadBar: Int = 0,
 ) {
     companion object {
-        const val CURRENT_SCHEMA_VERSION = 2
+        const val CURRENT_SCHEMA_VERSION = 3
         const val MIN_BPM = 60
         const val MAX_BPM = 200
     }

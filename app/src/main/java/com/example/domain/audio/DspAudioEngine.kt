@@ -102,6 +102,28 @@ class DspAudioEngine {
 
         fun isSampleAssigned(voice: DrumVoice): Boolean = customVoiceSamples.containsKey(voice)
 
+        data class RegisteredLoop(
+            val left: ShortArray,
+            val right: ShortArray,
+            val sampleRate: Int = SAMPLE_RATE,
+        )
+
+        private val registeredLoops = java.util.concurrent.ConcurrentHashMap<String, RegisteredLoop>()
+
+        fun registerAudioLoop(id: String, left: ShortArray, right: ShortArray, sampleRate: Int = SAMPLE_RATE) {
+            registeredLoops[id] = RegisteredLoop(left, right, sampleRate)
+        }
+
+        fun unregisterAudioLoop(id: String) {
+            registeredLoops.remove(id)
+        }
+
+        fun getRegisteredLoopEntry(id: String): RegisteredLoop? = registeredLoops[id]
+
+        fun clearAudioLoops() {
+            registeredLoops.clear()
+        }
+
         fun apply3BandEq(sample: Float, lowDb: Float, midDb: Float, highDb: Float): Float {
             if (abs(lowDb) < 0.1f && abs(midDb) < 0.1f && abs(highDb) < 0.1f) return sample
             val gLow = 10.0.pow(lowDb / 20.0).toFloat()
@@ -176,6 +198,16 @@ class DspAudioEngine {
 
     private val _activeArrangementLabel = MutableStateFlow<String?>(null)
     val activeArrangementLabel: StateFlow<String?> = _activeArrangementLabel.asStateFlow()
+
+    private val _playheadSample = MutableStateFlow(0L)
+    val playheadSample: StateFlow<Long> = _playheadSample.asStateFlow()
+
+    private val _playheadBar = MutableStateFlow(0)
+    val playheadBar: StateFlow<Int> = _playheadBar.asStateFlow()
+
+    private val compiledArrangementRef = java.util.concurrent.atomic.AtomicReference<CompiledArrangementSnapshot?>(null)
+    private val pendingArrangementSeekSample = AtomicLong(-1L)
+    private val arrangementScratch = ArrangementRenderScratch(maxFrames = 1024)
 
     private val _waveform = MutableStateFlow(FloatArray(64) { 0f })
     val waveform: StateFlow<FloatArray> = _waveform.asStateFlow()
@@ -304,16 +336,67 @@ class DspAudioEngine {
     var focusDuckGain: Float = 1.0f
 
     @Volatile
+    var metronomeEnabled: Boolean = false
+
+    @Volatile
+    var metronomeVolume: Float = 0.75f
+
+    @Volatile
     private var activeProject: MusicProject? = null
 
     fun updateProject(project: MusicProject) {
         activeProject = project
+        compiledArrangementRef.set(
+            ArrangementSnapshotCompiler.compile(
+                rawProject = project,
+                sampleRate = SAMPLE_RATE,
+                metronomeOverride = metronomeEnabled,
+                metronomeVolume = metronomeVolume,
+            )
+        )
         if (!_isPlaying.value) {
             _activeChainSlot.value = project.activePatternSlot
+            val bar = project.arrangePlayheadBar.coerceIn(0, project.totalBars.coerceAtLeast(1))
+            _playheadBar.value = bar
+            _playheadSample.value = com.example.domain.model.SongSampleClock.barStartSample(
+                barIndex = bar,
+                bpm = project.bpm,
+                sampleRate = SAMPLE_RATE,
+                timeSignatureNumerator = project.timeSignatureNumerator,
+            )
         }
     }
 
+    fun seekToBar(bar: Int, project: MusicProject? = activeProject) {
+        val p = project ?: return
+        val safeBar = bar.coerceIn(0, p.totalBars.coerceAtLeast(1))
+        val targetSample = com.example.domain.model.SongSampleClock.barStartSample(
+            barIndex = safeBar,
+            bpm = p.bpm,
+            sampleRate = SAMPLE_RATE,
+            timeSignatureNumerator = p.timeSignatureNumerator,
+        )
+        seekToSample(targetSample, p)
+    }
+
+    fun seekToSample(sample: Long, project: MusicProject? = activeProject) {
+        val p = project ?: return
+        val safeSample = sample.coerceAtLeast(0L)
+        pendingArrangementSeekSample.set(safeSample)
+        _playheadSample.value = safeSample
+        _playheadBar.value = com.example.domain.model.SongSampleClock.sampleToBar(
+            sampleIndex = safeSample,
+            bpm = p.bpm,
+            sampleRate = SAMPLE_RATE,
+            timeSignatureNumerator = p.timeSignatureNumerator,
+        )
+    }
+
     fun start(project: MusicProject) {
+        if (project.arrangePlaybackMode) {
+            startArrangement(project, project.arrangePlayheadBar)
+            return
+        }
         activeProject = project
         if (_isPlaying.value) return
         val myEpoch = sessionEpoch.incrementAndGet()
@@ -394,6 +477,7 @@ class DspAudioEngine {
                         sampleCount = samplesInStep,
                         overrideSlot = slotForStep,
                         sectionOverride = sectionForStep,
+                        includeMetronomeClick = true,
                     )
 
                     if (!economyMode || step % 2 == 0) {
@@ -455,6 +539,130 @@ class DspAudioEngine {
                     _stereoCorrelation.value = 0.8f
                     _lufsEstimate.value = -60f
                     synchronized(dspLock) { resetFxBuffersLocked() }
+                }
+            }
+        }
+    }
+
+    /**
+     * Plays the entire Arrangeur song timeline with sample-accurate bar/step timing,
+     * zero coroutine delay() note scheduling, and lock-free zero-alloc buffer rendering.
+     */
+    fun startArrangement(project: MusicProject, startBar: Int = project.arrangePlayheadBar) {
+        activeProject = project
+        if (_isPlaying.value) stop()
+        val initialSnap = ArrangementSnapshotCompiler.compile(
+            rawProject = project,
+            sampleRate = SAMPLE_RATE,
+            metronomeOverride = metronomeEnabled,
+            metronomeVolume = metronomeVolume,
+        )
+        compiledArrangementRef.set(initialSnap)
+        arrangementScratch.reset()
+        pendingArrangementSeekSample.set(-1L)
+
+        val safeStartBar = startBar.coerceIn(0, initialSnap.totalBars.coerceAtLeast(1))
+        var cursorSample = com.example.domain.model.SongSampleClock.barStartSample(
+            barIndex = safeStartBar,
+            bpm = initialSnap.bpm,
+            sampleRate = SAMPLE_RATE,
+            timeSignatureNumerator = initialSnap.timeSignatureNumerator,
+        )
+        _playheadSample.value = cursorSample
+        _playheadBar.value = safeStartBar
+
+        val myEpoch = sessionEpoch.incrementAndGet()
+        _isPlaying.value = true
+
+        playbackJob = scope.launch {
+            val frameChunk = 512
+            val minBuf = AudioTrack.getMinBufferSize(
+                SAMPLE_RATE,
+                AudioFormat.CHANNEL_OUT_STEREO,
+                AudioFormat.ENCODING_PCM_16BIT,
+            ).coerceAtLeast(frameChunk * 4)
+
+            val audioTrack = runCatching {
+                AudioTrack.Builder()
+                    .setAudioAttributes(
+                        AudioAttributes.Builder()
+                            .setUsage(AudioAttributes.USAGE_MEDIA)
+                            .setContentType(AudioAttributes.CONTENT_TYPE_MUSIC)
+                            .build()
+                    )
+                    .setAudioFormat(
+                        AudioFormat.Builder()
+                            .setEncoding(AudioFormat.ENCODING_PCM_16BIT)
+                            .setSampleRate(SAMPLE_RATE)
+                            .setChannelMask(AudioFormat.CHANNEL_OUT_STEREO)
+                            .build()
+                    )
+                    .setBufferSizeInBytes(minBuf * 3)
+                    .setTransferMode(AudioTrack.MODE_STREAM)
+                    .build()
+            }.onFailure {
+                Log.w(TAG, "Stereo AudioTrack unavailable on host; arrangement clock running headless", it)
+            }.getOrNull()
+
+            runCatching { audioTrack?.play() }
+
+            val stereoOut = arrangementScratch.stereoOut
+            val pcmOut = arrangementScratch.pcmOut
+            var uiTickCounter = 0
+
+            try {
+                while (isActive && _isPlaying.value) {
+                    val seekReq = pendingArrangementSeekSample.getAndSet(-1L)
+                    if (seekReq >= 0L) {
+                        cursorSample = seekReq
+                        arrangementScratch.reset()
+                    }
+                    val snap = compiledArrangementRef.get() ?: initialSnap
+                    val nextSample = ArrangementPlaybackEngine.renderWindowLockFree(
+                        rawStartSample = cursorSample,
+                        frameCount = frameChunk,
+                        snap = snap,
+                        scratch = arrangementScratch,
+                    )
+                    for (sIdx in 0 until frameChunk * 2) {
+                        pcmOut[sIdx] = (stereoOut[sIdx].coerceIn(-1f, 1f) * 32767f).toInt().coerceIn(-32767, 32767).toShort()
+                    }
+
+                    cursorSample = nextSample
+                    if ((uiTickCounter++ and 1) == 0) {
+                        _playheadSample.value = cursorSample
+                        val curBar = com.example.domain.model.SongSampleClock.sampleToBar(
+                            sampleIndex = cursorSample,
+                            bpm = snap.bpm,
+                            sampleRate = SAMPLE_RATE,
+                            timeSignatureNumerator = snap.timeSignatureNumerator,
+                        )
+                        _playheadBar.value = curBar
+                        _currentStep.value = com.example.domain.model.SongSampleClock.sampleToGlobalStep(
+                            sampleIndex = cursorSample,
+                            bpm = snap.bpm,
+                            sampleRate = SAMPLE_RATE,
+                        ).toInt() % snap.stepsPerBar.coerceAtLeast(1)
+                    }
+
+                    if (audioTrack != null) {
+                        val written = runCatching { audioTrack.write(pcmOut, 0, frameChunk * 2) }.getOrDefault(-1)
+                        if (written < 0) {
+                            kotlinx.coroutines.delay((frameChunk * 1000L) / SAMPLE_RATE)
+                        }
+                    } else {
+                        kotlinx.coroutines.delay((frameChunk * 1000L) / SAMPLE_RATE)
+                    }
+                }
+            } finally {
+                runCatching { audioTrack?.stop() }
+                runCatching { audioTrack?.release() }
+                if (myEpoch == sessionEpoch.get()) {
+                    _isPlaying.value = false
+                    _peakLevel.value = 0f
+                    _isClipping.value = false
+                    _activeArrangementLabel.value = null
+                    _waveform.value = FloatArray(64) { 0f }
                 }
             }
         }
@@ -722,8 +930,9 @@ class DspAudioEngine {
         sampleCount: Int,
         overrideSlot: PatternSlot? = null,
         sectionOverride: ArrangementSection? = null,
+        includeMetronomeClick: Boolean = false,
     ): ShortArray {
-        val floats = renderStepStereoFloats(project, step, sampleCount, overrideSlot, sectionOverride)
+        val floats = renderStepStereoFloats(project, step, sampleCount, overrideSlot, sectionOverride, includeMetronomeClick)
         return ShortArray(floats.size) { i ->
             (floats[i].coerceIn(-1f, 1f) * 32767f).toInt().coerceIn(-32767, 32767).toShort()
         }
@@ -739,6 +948,7 @@ class DspAudioEngine {
         sampleCount: Int,
         overrideSlot: PatternSlot? = null,
         sectionOverride: ArrangementSection? = null,
+        includeMetronomeClick: Boolean = false,
     ): FloatArray = synchronized(dspLock) {
         if (sampleCount <= 0) return@synchronized FloatArray(0)
         if (scratchLeft.size < sampleCount) {
@@ -1147,6 +1357,30 @@ class DspAudioEngine {
             activeVoiceStates.entries.removeAll { it.value.lastStep != melodicStep }
         }
 
+        // Mix active audio loop clips
+        if (project.audioLoopClips.isNotEmpty()) {
+            val stepDurSec = (60.0 / project.bpm.coerceIn(60, 200)) / 4.0
+            val samplesPerStep = (stepDurSec * SAMPLE_RATE).toInt().coerceAtLeast(1)
+            val stepStartOffset = step * samplesPerStep
+            for (clip in project.audioLoopClips) {
+                if (clip.muted || clip.volume <= 0.001f) continue
+                val reg = registeredLoops[clip.id] ?: continue
+                val totalClipFrames = reg.left.size
+                if (totalClipFrames <= 0) continue
+                val loopLenFrames = (clip.bars * 16 * samplesPerStep).coerceAtLeast(totalClipFrames)
+                val cVol = clip.volume * 0.9f
+                for (i in 0 until sampleCount) {
+                    val frameIdx = (stepStartOffset + i) % loopLenFrames
+                    if (frameIdx < totalClipFrames) {
+                        val sl = (reg.left[frameIdx] / 32768f) * cVol
+                        val sr = (reg.right[frameIdx] / 32768f) * cVol
+                        left[i] += sl
+                        right[i] += sr
+                    }
+                }
+            }
+        }
+
         // Report real gain reduction actually applied to audible melodic tracks
         val realReduction = if (sidechainActuallyApplied) (1.0f - actualMinGainApplied).coerceIn(0f, 0.95f) else 0f
         _sidechainGainReduction.value = realReduction
@@ -1371,6 +1605,22 @@ class DspAudioEngine {
             val meanSq = (rmsSum / sampleCount.coerceAtLeast(1)).coerceAtLeast(1e-10)
             _lufsEstimate.value = (10.0 * log10(meanSq) - 0.691).toFloat().coerceIn(-60f, 0f)
             computeSpectrumBands(out, sampleCount)
+        }
+        if (includeMetronomeClick && (metronomeEnabled || project.metronomeEnabled)) {
+            val isQuarterBeat = (step % 4 == 0)
+            if (isQuarterBeat) {
+                val isDownbeat = (step % 16 == 0)
+                val clickFreq = if (isDownbeat) 1760.0 else 880.0
+                val clickSamples = (SAMPLE_RATE * 0.025).toInt().coerceAtMost(sampleCount)
+                val mVol = metronomeVolume.coerceIn(0.1f, 1.2f) * 0.85f
+                for (i in 0 until clickSamples) {
+                    val env = 1.0 - (i.toDouble() / clickSamples)
+                    val clickVal = (sin(2.0 * PI * clickFreq * i / SAMPLE_RATE) * env * mVol).toFloat()
+                    val oIdx = i * 2
+                    out[oIdx] = (out[oIdx] + clickVal).coerceIn(-1.5f, 1.5f)
+                    out[oIdx + 1] = (out[oIdx + 1] + clickVal).coerceIn(-1.5f, 1.5f)
+                }
+            }
         }
         return@synchronized out
     }

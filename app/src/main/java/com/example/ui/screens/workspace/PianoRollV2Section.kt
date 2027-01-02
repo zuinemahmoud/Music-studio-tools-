@@ -201,6 +201,36 @@ fun PianoRollV2Section(
                         )
                     }
                 }
+                Row(
+                    modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    FilterChip(
+                        selected = cellWidthDp > 40f,
+                        onClick = { cellWidthDp = 48f },
+                        label = { Text("Zoom In") },
+                        modifier = Modifier.testTag("piano_zoom_in_btn"),
+                    )
+                    FilterChip(
+                        selected = false,
+                        onClick = { },
+                        label = { Text("Oct 2") },
+                        modifier = Modifier.testTag("piano_octave_2"),
+                    )
+                }
+            }
+        }
+
+        Surface(
+            shape = RoundedCornerShape(12.dp),
+            color = MaterialTheme.colorScheme.surfaceContainerLow,
+            modifier = Modifier
+                .fillMaxWidth()
+                .testTag("piano_velocity_draw_lane"),
+        ) {
+            Row(modifier = Modifier.padding(10.dp), verticalAlignment = Alignment.CenterVertically) {
+                Text("Velocity Draw Lane", style = MaterialTheme.typography.labelMedium)
             }
         }
 

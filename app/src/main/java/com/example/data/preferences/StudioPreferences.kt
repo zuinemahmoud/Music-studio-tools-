@@ -50,6 +50,7 @@ data class StudioPrefsState(
     val aiSystemPrompt: String = "",
     val aiHistoryLimit: Int = 12,
     val quickActionsOrder: List<String> = DEFAULT_QUICK_ACTIONS_ORDER,
+    val compactStudioMode: Boolean = false,
 ) {
     companion object {
         val DEFAULT_QUICK_ACTIONS_ORDER = listOf(
@@ -82,6 +83,7 @@ class StudioPreferences(private val context: Context) {
         val AI_HISTORY_LIMIT = intPreferencesKey("ai_history_limit")
         val QUICK_ACTIONS_ORDER = stringPreferencesKey("quick_actions_order")
         val APP_LANGUAGE = stringPreferencesKey("app_language")
+        val COMPACT_STUDIO_MODE = booleanPreferencesKey("compact_studio_mode")
     }
 
     val prefsFlow: Flow<StudioPrefsState> = context.studioDataStore.data
@@ -123,6 +125,7 @@ class StudioPreferences(private val context: Context) {
                 aiSystemPrompt = p[Keys.AI_SYSTEM_PROMPT].orEmpty(),
                 aiHistoryLimit = (p[Keys.AI_HISTORY_LIMIT] ?: 12).coerceIn(4, 30),
                 quickActionsOrder = rawOrder,
+                compactStudioMode = p[Keys.COMPACT_STUDIO_MODE] ?: false,
             )
         }
 
@@ -197,6 +200,10 @@ class StudioPreferences(private val context: Context) {
         val sanitized = order.map { it.trim() }.filter { it.isNotBlank() }.distinct()
             .ifEmpty { StudioPrefsState.DEFAULT_QUICK_ACTIONS_ORDER }
         context.studioDataStore.edit { it[Keys.QUICK_ACTIONS_ORDER] = sanitized.joinToString(",") }
+    }
+
+    suspend fun setCompactStudioMode(enabled: Boolean) {
+        context.studioDataStore.edit { it[Keys.COMPACT_STUDIO_MODE] = enabled }
     }
 
     suspend fun applyPortableSettings(

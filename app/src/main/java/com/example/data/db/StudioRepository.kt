@@ -10,6 +10,7 @@ import com.example.domain.model.CustomAiProvider
 import com.example.domain.model.DrumPatternBank
 import com.example.domain.model.LyricsDocument
 import com.example.domain.model.MusicProject
+import com.example.domain.model.ProjectSchemaMigrator
 import com.example.domain.model.ProjectSnapshot
 import com.squareup.moshi.Moshi
 import com.squareup.moshi.kotlin.reflect.KotlinJsonAdapterFactory
@@ -30,7 +31,7 @@ class StudioRepository(
 
     val projectsFlow: Flow<List<MusicProject>> = dao.observeProjects().map { rows ->
         rows.mapNotNull { row ->
-            runCatching { projectAdapter.fromJson(row.payloadJson) }
+            runCatching { projectAdapter.fromJson(row.payloadJson)?.let { ProjectSchemaMigrator.migrateToLatest(it) } }
                 .onFailure { Log.w("StudioRepository", "Skipping unreadable project ${row.id}", it) }
                 .getOrNull()
         }
@@ -79,7 +80,7 @@ class StudioRepository(
     fun observeSnapshots(projectId: String): Flow<List<ProjectSnapshot>> =
         dao.observeSnapshots(projectId).map { rows ->
             rows.mapNotNull { row ->
-                val proj = runCatching { projectAdapter.fromJson(row.payloadJson) }.getOrNull() ?: return@mapNotNull null
+                val proj = runCatching { projectAdapter.fromJson(row.payloadJson)?.let { ProjectSchemaMigrator.migrateToLatest(it) } }.getOrNull() ?: return@mapNotNull null
                 ProjectSnapshot(
                     id = row.id,
                     projectId = row.projectId,
@@ -95,7 +96,7 @@ class StudioRepository(
 
     suspend fun getProjectById(id: String): MusicProject? {
         val row = dao.getProjectById(id) ?: return null
-        return runCatching { projectAdapter.fromJson(row.payloadJson) }
+        return runCatching { projectAdapter.fromJson(row.payloadJson)?.let { ProjectSchemaMigrator.migrateToLatest(it) } }
             .onFailure { Log.w("StudioRepository", "Skipping unreadable project ${row.id}", it) }
             .getOrNull()
     }

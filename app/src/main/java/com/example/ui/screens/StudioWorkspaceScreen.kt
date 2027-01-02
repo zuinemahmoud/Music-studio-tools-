@@ -63,6 +63,8 @@ import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Slider
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import com.example.ui.screens.workspace.AudioLoopTrackCard
+import com.example.ui.screens.workspace.MidiHardwareCard
 import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
@@ -92,6 +94,8 @@ import com.example.domain.model.SynthPreset
 import com.example.domain.model.TrackType
 import com.example.domain.music.MusicTheory
 import com.example.domain.music.SynthPresetLibrary
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.example.ui.MainViewModel
 import com.example.ui.StudioUiState
 import com.example.ui.components.CompactTransportBar
 import com.example.ui.components.UndoHistoryBottomSheet
@@ -134,171 +138,192 @@ private enum class WorkspaceTab(val label: String) {
 
 @Composable
 fun StudioWorkspaceScreen(
+    vm: MainViewModel,
     uiState: StudioUiState,
     isPlaying: Boolean,
     currentStep: Int,
     activeChainSlot: PatternSlot,
-    activeArrangementLabel: String?,
     peakLevel: Float,
     isClipping: Boolean,
-    sidechainGainReduction: Float = 0f,
-    sidechainGainReductionDb: Float = 0f,
-    trackPeakLevels: Map<String, Float> = emptyMap(),
-    samples: List<AudioSampleItem> = emptyList(),
-    waveform: FloatArray,
-    onTogglePlay: () -> Unit,
-    onUndo: () -> Unit,
-    onRedo: () -> Unit,
-    onDuplicateProject: () -> Unit,
-    onToggleFavorite: () -> Unit,
-    onBpmChange: (Int) -> Unit,
-    // Sequencer V2 callbacks
-    onSetStepCount: (Int) -> Unit,
-    onSelectPatternSlot: (PatternSlot) -> Unit,
-    onApplyGroovePreset: (String) -> Unit,
-    onToggleDrumStep: (DrumVoice, Int) -> Unit,
-    onUpdateStepDetail: (DrumVoice, Int, DrumStepDetail) -> Unit,
-    onApplyEuclidean: (DrumVoice, Int, Int) -> Unit,
-    onReverseRow: (DrumVoice) -> Unit,
-    onShiftRow: (DrumVoice, Int) -> Unit,
-    onDuplicateFirstBar: (DrumVoice) -> Unit,
-    onClearRow: (DrumVoice) -> Unit,
-    onToggleRowMute: (DrumVoice) -> Unit,
-    onToggleRowSolo: (DrumVoice) -> Unit,
-    onToggleRowLock: (DrumVoice) -> Unit,
-    onHumanizeBank: () -> Unit,
-    onApplyFill: () -> Unit,
-    onSaveDrumPreset: (String) -> Unit,
-    onAuditionDrum: (DrumVoice) -> Unit,
-    onUpdatePatternChain: (List<PatternSlot>) -> Unit,
-    onSetPatternChainEnabled: (Boolean) -> Unit,
-    onSetPatternChainRepeats: (Int) -> Unit,
-    onSetArrangementMode: (Boolean) -> Unit,
-    onSetMasterGain: (Float) -> Unit,
-    onCopySlot: () -> Unit,
-    onPasteSlot: () -> Unit,
-    // Piano Roll V2 callbacks
-    onTogglePianoRollNote: (TrackType, Int, Int, Int) -> Unit,
-    onUpdateNoteVelocity: (TrackType, Int, Float) -> Unit,
-    onSetLoopRegion: (Int, Int) -> Unit,
-    onPickAudioToTranscribe: (Uri, Float, Float, Boolean, Boolean) -> Unit,
-    onApplyDetectedTempoAndKey: () -> Unit,
-    onRunSelfTestPhrase: () -> Unit,
-    onSendTranscribedToMelody: () -> Unit,
-    onExportTranscribedMidi: () -> Unit = {},
-    // Sample library callbacks (persistent Room v3 + SAF)
-    onImportSampleUri: (Uri) -> Unit = {},
-    onUpdateSample: (AudioSampleItem) -> Unit = {},
-    onDeleteSample: (String) -> Unit = {},
-    onShowError: (String) -> Unit = {},
-    // Synth / Mix / Export callbacks
-    onAuditionNote: (Int, OscillatorWaveform) -> Unit,
-    onAuditionChord: (List<Int>, OscillatorWaveform) -> Unit = { _, _ -> },
-    onStampChordAtStep: (List<Int>, Int, String) -> Unit = { _, _, _ -> },
-    onApplyChordProgression: (List<ChordEvent>, String) -> Unit = { _, _ -> },
-    onUpdateWaveform: (TrackType, OscillatorWaveform) -> Unit,
-    onUpdateCutoff: (TrackType, Float) -> Unit,
-    onUpdateTrackVolume: (String, Float) -> Unit,
-    onUpdateTrackPan: (String, Float) -> Unit = { _, _ -> },
-    onUpdateTrackEq: (String, Float, Float, Float) -> Unit = { _, _, _, _ -> },
-    onToggleTrackMute: (String) -> Unit,
-    onToggleTrackSolo: (String) -> Unit,
-    onToggleTrackLock: (String) -> Unit,
-    onUpdateMixSidechain: (Float) -> Unit,
-    onUpdateMixReverb: (Float) -> Unit,
-    onUpdateMixChorus: (Float) -> Unit,
-    onUpdateMixDistortion: (Float) -> Unit,
-    onUpdateMixStereoWidth: (Float) -> Unit = {},
-    onUpdateMixDelay: (Float, Float, String) -> Unit = { _, _, _ -> },
-    onUpdateMasterEq: (Float, Float, Float) -> Unit = { _, _, _ -> },
-    onUpdateMasteringLufs: (Float) -> Unit,
-    onExportMidi: () -> Unit,
-    onExportWav: (Int) -> Unit = {},
-    onSetExportBitDepth: (Int) -> Unit = {},
-    onExportArrangementWav: (Int) -> Unit = {},
-    onExportTrackStems: (Int) -> Unit = {},
-    onExportStemsZip: (Int) -> Unit = {},
-    onExportFlac: (Int) -> Unit = {},
-    onExportCompressedAudio: () -> Unit = {},
-    onTransformTrackNotes: (TrackType, String) -> Unit = { _, _ -> },
-    onApplySynthPreset: (TrackType, SynthPreset) -> Unit = { _, _ -> },
-    onUpdateFilterType: (TrackType, FilterType) -> Unit = { _, _ -> },
-    onUpdateResonance: (TrackType, Float) -> Unit = { _, _ -> },
-    onUpdateDetune: (TrackType, Float, Int) -> Unit = { _, _, _ -> },
-    onUpdateLfo: (TrackType, Float, Float) -> Unit = { _, _, _ -> },
-    onUpdateAdsr: (TrackType, Int, Int, Float, Int) -> Unit = { _, _, _, _, _ -> },
-    onAssignSampleToVoice: (AudioSampleItem, com.example.domain.model.DrumVoice) -> Unit = { _, _ -> },
-    onSaveFreesoundKey: (String) -> Unit = {},
-    onSearchFreesound: (String, String) -> Unit = { _, _ -> },
-    onCacheFreesoundSample: (FreesoundSampleResult) -> Unit = {},
-    onClearSampleCache: () -> Unit = {},
-    onShareScript: () -> Intent,
+    compactStudioMode: Boolean = false,
     onOpenSmartPopup: () -> Unit = {},
     onOpenThemePicker: () -> Unit = {},
-    onApplyQuickDirective: (String, String) -> Unit = { _, _ -> },
-    userPresets: List<SynthPreset> = emptyList(),
-    favoritePresetIds: Set<String> = emptySet(),
-    onSaveOrDuplicatePreset: (SynthPreset, String, String?, TrackType?) -> Unit = { _, _, _, _ -> },
-    onDeleteUserPreset: (String) -> Unit = {},
-    onTogglePresetFavorite: (String) -> Unit = {},
-    onUpdateCutoffAutomationStep: (TrackType, Int, Float) -> Unit = { _, _, _ -> },
-    onApplyCutoffAutomationPreset: (TrackType, String) -> Unit = { _, _ -> },
-    onToggleSectionFilterSweep: (String) -> Unit = {},
-    onApplyArrangementPreset: (String) -> Unit = {},
-    soundPresets: List<SoundPresetBundle> = emptyList(),
-    favoriteSoundPresetIds: Set<String> = emptySet(),
-    onSaveSoundPreset: (String, String, String, SoundPresetKind, TrackType, String?) -> Unit = { _, _, _, _, _, _ -> },
-    onLoadSoundPreset: (SoundPresetBundle, TrackType) -> Unit = { _, _ -> },
-    onDuplicateSoundPreset: (SoundPresetBundle) -> Unit = {},
-    onDeleteSoundPreset: (String) -> Unit = {},
-    onToggleSoundPresetFavorite: (String) -> Unit = {},
-    onImportSoundPresetsJson: (String) -> Unit = {},
-    onExportAllSoundPresetsJson: () -> String = { "{}" },
-    onExportSingleSoundPresetJson: (SoundPresetBundle) -> String = { "{}" },
-    onShareSoundPresetIntent: (SoundPresetBundle) -> Intent = { Intent(Intent.ACTION_SEND) },
-    onShareAllSoundPresetsIntent: () -> Intent = { Intent(Intent.ACTION_SEND) },
-    onUpdateTrackArp: (TrackType, ArpSettings) -> Unit = { _, _ -> },
-    onRecordLiveNote: (TrackType, Int, Int, Boolean, Boolean) -> Unit = { _, _, _, _, _ -> },
-    onRecordLiveChord: (TrackType, List<Int>, Int, Boolean, Boolean) -> Unit = { _, _, _, _, _ -> },
-    onAddArrangementSection: (SectionType) -> Unit = {},
-    onDuplicateArrangementSection: (String) -> Unit = {},
-    onDeleteArrangementSection: (String) -> Unit = {},
-    onMoveArrangementSection: (String, Int) -> Unit = { _, _ -> },
-    onUpdateArrangementSectionBars: (String, Int) -> Unit = { _, _ -> },
-    onUpdateArrangementSectionEnergy: (String, Float) -> Unit = { _, _ -> },
-    onToggleArrangementSectionTrack: (String, TrackType) -> Unit = { _, _ -> },
-    onUpdateMixExtraFx: (Float, Int, Float, Float, Float) -> Unit = { _, _, _, _, _ -> },
-    onUpdateTrackAutomationStep: (TrackType, String, Int, Float) -> Unit = { _, _, _, _ -> },
-    onApplyTrackAutomationPreset: (TrackType, String, String) -> Unit = { _, _, _ -> },
-    onTapTempo: () -> Unit = {},
-    onResetMix: () -> Unit = {},
-    spectrumBands: FloatArray = FloatArray(24),
-    stereoCorrelation: Float = 0.8f,
-    lufsEstimate: Float = -18f,
-    compGainReductionDb: Float = 0f,
-    micIsRecording: Boolean = false,
-    micInputLevel: Float = 0f,
-    micRecordedMs: Int = 0,
-    onSetLiveXyFx: (Boolean, Float, Float) -> Unit = { _, _, _ -> },
-    onResetLiveXyFx: () -> Unit = {},
-    onUpdateMixCompressor: (Boolean, Float, Float, Float, Float) -> Unit = { _, _, _, _, _ -> },
-    onStartMicRecording: (DrumVoice) -> Unit = {},
-    onStopMicRecording: () -> Unit = {},
-    onImportMidiBytes: (TrackType, ByteArray, Boolean) -> Unit = { _, _, _ -> },
-    onUndoSteps: (Int) -> Unit = {},
-    onRedoSteps: (Int) -> Unit = {},
-    onUpdateFmAndWavetable: (TrackType, Float, Float, Float) -> Unit = { _, _, _, _ -> },
-    onUpdateModMatrix: (TrackType, List<ModMatrixRoute>) -> Unit = { _, _ -> },
-    onSliceSample: (AudioSampleItem, Float, Int, Boolean) -> Unit = { _, _, _, _ -> },
-    onSliceDemoBreak: (Float, Int, Boolean) -> Unit = { _, _, _ -> },
-    onAuditionSlice: (AudioSlice) -> Unit = {},
-    onAssignSliceToPad: (AudioSlice, DrumVoice) -> Unit = { _, _ -> },
-    onAutoMapSlices: (Boolean) -> Unit = {},
-    onGenerateAiSection: (SectionType) -> Unit = {},
-    onGenerateFullSongArc: () -> Unit = {},
-    onNotify: (String) -> Unit = {},
     modifier: Modifier = Modifier,
 ) {
+    val activeArrangementLabel by vm.activeArrangementLabel.collectAsStateWithLifecycle()
+    val sidechainGainReduction by vm.sidechainGainReduction.collectAsStateWithLifecycle()
+    val sidechainGainReductionDb by vm.sidechainGainReductionDb.collectAsStateWithLifecycle()
+    val trackPeakLevels by vm.trackPeakLevels.collectAsStateWithLifecycle()
+    val samples by vm.samples.collectAsStateWithLifecycle()
+    val waveform by vm.waveform.collectAsStateWithLifecycle()
+    val userPresets by vm.userPresets.collectAsStateWithLifecycle()
+    val favoritePresetIds by vm.favoritePresetIds.collectAsStateWithLifecycle()
+    val soundPresets by vm.soundPresets.collectAsStateWithLifecycle()
+    val favoriteSoundPresetIds by vm.favoriteSoundPresetIds.collectAsStateWithLifecycle()
+    val spectrumBands by vm.spectrumBands.collectAsStateWithLifecycle()
+    val stereoCorrelation by vm.stereoCorrelation.collectAsStateWithLifecycle()
+    val lufsEstimate by vm.lufsEstimate.collectAsStateWithLifecycle()
+    val compGainReductionDb by vm.compGainReductionDb.collectAsStateWithLifecycle()
+    val micIsRecording by vm.micIsRecording.collectAsStateWithLifecycle()
+    val micInputLevel by vm.micInputLevel.collectAsStateWithLifecycle()
+    val micRecordedMs by vm.micRecordedMs.collectAsStateWithLifecycle()
+    val countInBeat by vm.countInBeat.collectAsStateWithLifecycle()
+    val isRecordingAudioLoop by vm.isRecordingAudioLoop.collectAsStateWithLifecycle()
+    val midiSupported by vm.midiSupported.collectAsStateWithLifecycle()
+    val midiDevices by vm.midiDevices.collectAsStateWithLifecycle()
+    val midiConnectedName by vm.midiConnectedName.collectAsStateWithLifecycle()
+    val midiLastActivity by vm.midiLastActivity.collectAsStateWithLifecycle()
+    val midiTargetTrack by vm.midiTargetTrack.collectAsStateWithLifecycle()
+    val midiArmLiveRecord by vm.midiArmLiveRecord.collectAsStateWithLifecycle()
+
+    val onTogglePlay = vm::togglePlayback
+    val onUndo = vm::undo
+    val onRedo = vm::redo
+    val onDuplicateProject = vm::duplicateCurrentProject
+    val onToggleFavorite = vm::toggleProjectFavorite
+    val onBpmChange = vm::updateBpm
+    val onSetStepCount = vm::setSequencerStepCount
+    val onSelectPatternSlot = vm::selectPatternSlot
+    val onApplyGroovePreset = vm::applyGroovePreset
+    val onToggleDrumStep = vm::toggleDrumStep
+    val onUpdateStepDetail = vm::updateStepDetail
+    val onApplyEuclidean = vm::applyEuclidean
+    val onReverseRow = vm::reverseDrumRow
+    val onShiftRow = vm::shiftDrumRow
+    val onDuplicateFirstBar = vm::duplicateFirstBar
+    val onClearRow = vm::clearDrumRow
+    val onToggleRowMute = vm::toggleDrumRowMute
+    val onToggleRowSolo = vm::toggleDrumRowSolo
+    val onToggleRowLock = vm::toggleDrumRowLock
+    val onHumanizeBank = vm::humanizeBank
+    val onApplyFill = vm::applyFillToBank
+    val onSaveDrumPreset = vm::saveCurrentDrumPreset
+    val onAuditionDrum: (DrumVoice) -> Unit = { voice -> vm.auditionDrum(voice) }
+    val onUpdatePatternChain = vm::updatePatternChain
+    val onSetPatternChainEnabled = vm::setPatternChainEnabled
+    val onSetPatternChainRepeats = vm::setPatternChainRepeats
+    val onSetArrangementMode = vm::setArrangementPlaybackEnabled
+    val onSetMasterGain = vm::setMasterGain
+    val onCopySlot = vm::copyCurrentPatternSlot
+    val onPasteSlot = vm::pasteClipboardToCurrentSlot
+    val onTogglePianoRollNote = vm::togglePianoRollNote
+    val onUpdateNoteVelocity = vm::updateNoteVelocityAtStep
+    val onSetLoopRegion = vm::setLoopRegion
+    val onPickAudioToTranscribe = vm::transcribeAudioUri
+    val onApplyDetectedTempoAndKey = vm::applyDetectedTempoAndKey
+    val onRunSelfTestPhrase = vm::runSyntheticAudioToMidiSelfTest
+    val onSendTranscribedToMelody = vm::sendTranscribedNotesToMelody
+    val onExportTranscribedMidi = vm::exportTranscribedNotesMidi
+    val onImportSampleUri = vm::importSampleUri
+    val onUpdateSample = vm::updateSample
+    val onDeleteSample = vm::deleteSample
+    val onShowError = vm::showErrorBanner
+    val onAuditionNote = vm::auditionNote
+    val onAuditionChord = vm::auditionChord
+    val onStampChordAtStep = vm::stampChordAtStep
+    val onApplyChordProgression = vm::applyChordProgression
+    val onUpdateWaveform = vm::updateTrackWaveform
+    val onUpdateCutoff = vm::updateTrackCutoff
+    val onUpdateTrackVolume = vm::updateTrackVolume
+    val onUpdateTrackPan = vm::updateTrackPan
+    val onUpdateTrackEq = vm::updateTrackEq
+    val onToggleTrackMute = vm::toggleTrackMute
+    val onToggleTrackSolo = vm::toggleTrackSolo
+    val onToggleTrackLock = vm::toggleTrackLock
+    val onUpdateMixSidechain = vm::updateMixSidechain
+    val onUpdateMixReverb = vm::updateMixReverb
+    val onUpdateMixChorus = vm::updateMixChorus
+    val onUpdateMixDistortion = vm::updateMixDistortion
+    val onUpdateMixStereoWidth = vm::updateMixStereoWidth
+    val onUpdateMixDelay = vm::updateMixDelay
+    val onUpdateMasterEq = vm::updateMasterEq
+    val onUpdateMasteringLufs = vm::updateMasteringTargetLufs
+    val onExportMidi = vm::exportMidi
+    val onExportWav = vm::exportWav
+    val onSetExportBitDepth = vm::setExportBitDepth
+    val onExportArrangementWav = vm::exportArrangementWav
+    val onExportTrackStems = vm::exportTrackStems
+    val onExportStemsZip = vm::exportStemsZip
+    val onExportFlac = vm::exportFlac
+    val onExportCompressedAudio = vm::exportCompressedAudio
+    val onTransformTrackNotes = vm::transformTrackNotes
+    val onApplySynthPreset = vm::applySynthPreset
+    val onUpdateFilterType = vm::updateTrackFilterType
+    val onUpdateResonance = vm::updateTrackResonance
+    val onUpdateDetune = vm::updateTrackDetune
+    val onUpdateLfo = vm::updateTrackLfo
+    val onUpdateAdsr = vm::updateTrackAdsr
+    val onAssignSampleToVoice = vm::assignSampleToDrumVoice
+    val onSaveFreesoundKey = vm::saveFreesoundKey
+    val onSearchFreesound = vm::searchFreesound
+    val onCacheFreesoundSample = vm::cacheFreesoundSample
+    val onClearSampleCache = vm::clearSampleCache
+    val onShareScript = vm::shareScriptIntent
+    val onApplyQuickDirective = vm::applyDirective
+    val onSaveOrDuplicatePreset = vm::saveOrDuplicateUserPreset
+    val onDeleteUserPreset = vm::deleteUserPreset
+    val onTogglePresetFavorite = vm::togglePresetFavorite
+    val onUpdateCutoffAutomationStep = vm::updateTrackCutoffAutomationStep
+    val onApplyCutoffAutomationPreset = vm::applyCutoffAutomationPreset
+    val onToggleSectionFilterSweep = vm::toggleSectionFilterSweep
+    val onApplyArrangementPreset = vm::applyArrangementPreset
+    val onSaveSoundPreset = vm::saveSoundPreset
+    val onLoadSoundPreset = vm::loadSoundPreset
+    val onDuplicateSoundPreset = vm::duplicateSoundPreset
+    val onDeleteSoundPreset = vm::deleteSoundPreset
+    val onToggleSoundPresetFavorite = vm::toggleSoundPresetFavorite
+    val onImportSoundPresetsJson = vm::importSoundPresetsJson
+    val onExportAllSoundPresetsJson = vm::exportAllSoundPresetsJson
+    val onExportSingleSoundPresetJson = vm::exportSingleSoundPresetJson
+    val onShareSoundPresetIntent = vm::shareSoundPresetIntent
+    val onShareAllSoundPresetsIntent = vm::shareAllSoundPresetsIntent
+    val onUpdateTrackArp = vm::updateTrackArp
+    val onRecordLiveNote = vm::recordLiveNote
+    val onRecordLiveChord = vm::recordLiveChord
+    val onAddArrangementSection = vm::addArrangementSection
+    val onDuplicateArrangementSection = vm::duplicateArrangementSection
+    val onDeleteArrangementSection = vm::deleteArrangementSection
+    val onMoveArrangementSection = vm::moveArrangementSection
+    val onUpdateArrangementSectionBars = vm::updateArrangementSectionBars
+    val onUpdateArrangementSectionEnergy = vm::updateArrangementSectionEnergy
+    val onToggleArrangementSectionTrack = vm::toggleArrangementSectionTrack
+    val onUpdateMixExtraFx = vm::updateMixExtraFx
+    val onUpdateTrackAutomationStep = vm::updateTrackAutomationStep
+    val onApplyTrackAutomationPreset = vm::applyTrackAutomationPreset
+    val onTapTempo = { vm.tapTempo() }
+    val onResetMix = vm::resetMixToClean
+    val onSetLiveXyFx = vm::setLiveXyFx
+    val onResetLiveXyFx = vm::resetLiveXyFx
+    val onUpdateMixCompressor = vm::updateMixCompressor
+    val onStartMicRecording = vm::startMicRecording
+    val onStopMicRecording = vm::stopMicRecording
+    val onImportMidiBytes = vm::importMidiBytes
+    val onUndoSteps = vm::undoSteps
+    val onRedoSteps = vm::redoSteps
+    val onUpdateFmAndWavetable = vm::updateTrackFmAndWavetable
+    val onUpdateModMatrix = vm::updateTrackModMatrix
+    val onSliceSample = vm::sliceAudioSample
+    val onSliceDemoBreak = vm::sliceBuiltInBreakLoop
+    val onAuditionSlice = vm::auditionAudioSlice
+    val onAssignSliceToPad = vm::assignSliceToPad
+    val onAutoMapSlices = vm::autoMapSlicesToPads
+    val onGenerateAiSection = vm::generateAiSection
+    val onGenerateFullSongArc = vm::generateFullAiSongArc
+    val onToggleCompactStudioMode = vm::setCompactStudioMode
+    val onToggleMetronome = vm::toggleMetronome
+    val onToggleCountIn = vm::toggleCountIn
+    val onStartAudioLoopRecord = vm::startAudioLoopOverdubRecording
+    val onStopAudioLoopRecord = vm::stopAudioLoopOverdubRecording
+    val onAuditionAudioLoopClip = vm::auditionAudioLoopClip
+    val onUpdateAudioLoopClip = vm::updateAudioLoopClip
+    val onDeleteAudioLoopClip = vm::deleteAudioLoopClip
+    val onRefreshMidiDevices = vm::refreshMidiDevices
+    val onConnectMidiDevice = vm::connectMidiDevice
+    val onDisconnectMidiDevice = vm::disconnectMidiDevice
+    val onSelectMidiTargetTrack = vm::setMidiTargetTrack
+    val onSetMidiArmLiveRecord = vm::setMidiArmLiveRecord
+    val onGenerateAiTransitions = vm::generateAiTransitionsAndFills
+    val onNotify: (String) -> Unit = { msg -> vm.showBanner(msg) }
     val context = LocalContext.current
     val project = uiState.currentProject
     var selectedTab by remember { mutableStateOf(WorkspaceTab.DRUMS) }
@@ -512,6 +537,12 @@ fun StudioWorkspaceScreen(
                     label = { Text("Wide Cinema") },
                 )
                 FilterChip(
+                    selected = compactStudioMode,
+                    onClick = { onToggleCompactStudioMode(!compactStudioMode) },
+                    label = { Text(StudioStrings.compactStudioModeLabel(appLang)) },
+                    modifier = Modifier.testTag("workspace_compact_mode_chip"),
+                )
+                FilterChip(
                     selected = false,
                     onClick = onOpenThemePicker,
                     leadingIcon = { Icon(Icons.Rounded.Palette, contentDescription = null, modifier = Modifier.size(16.dp)) },
@@ -550,6 +581,43 @@ fun StudioWorkspaceScreen(
                         onToggleTrackSolo = onToggleTrackSolo,
                         onSetLiveXyFx = onSetLiveXyFx,
                         onResetLiveXyFx = onResetLiveXyFx,
+                    )
+                }
+                item {
+                    AudioLoopTrackCard(
+                        clips = project.audioLoopClips,
+                        bpm = project.bpm,
+                        rootKey = project.rootKey,
+                        scale = project.scale,
+                        metronomeEnabled = project.metronomeEnabled,
+                        countInEnabled = project.countInEnabled,
+                        countInBeat = countInBeat,
+                        isRecordingLoop = isRecordingAudioLoop,
+                        inputLevel = micInputLevel,
+                        recordedMs = micRecordedMs,
+                        onToggleMetronome = onToggleMetronome,
+                        onToggleCountIn = onToggleCountIn,
+                        onStartRecordLoop = onStartAudioLoopRecord,
+                        onStopRecordLoop = onStopAudioLoopRecord,
+                        onAuditionClip = onAuditionAudioLoopClip,
+                        onUpdateClip = onUpdateAudioLoopClip,
+                        onDeleteClip = onDeleteAudioLoopClip,
+                        onPermissionDenied = { msg -> onNotify(msg) },
+                    )
+                }
+                item {
+                    MidiHardwareCard(
+                        midiSupported = midiSupported,
+                        devices = midiDevices,
+                        connectedDeviceName = midiConnectedName,
+                        lastActivityLabel = midiLastActivity,
+                        targetTrack = midiTargetTrack,
+                        armLiveRecord = midiArmLiveRecord,
+                        onRefreshDevices = onRefreshMidiDevices,
+                        onConnectDevice = onConnectMidiDevice,
+                        onDisconnectDevice = onDisconnectMidiDevice,
+                        onSelectTargetTrack = onSelectMidiTargetTrack,
+                        onSetArmLiveRecord = onSetMidiArmLiveRecord,
                     )
                 }
             }
@@ -1129,6 +1197,7 @@ fun StudioWorkspaceScreen(
                                 onToggleFilterSweep = onToggleSectionFilterSweep,
                                 onGenerateAiSection = onGenerateAiSection,
                                 onGenerateFullSongArc = onGenerateFullSongArc,
+                                onGenerateAiTransitions = onGenerateAiTransitions,
                             )
                         }
                     }
@@ -1295,12 +1364,14 @@ fun StudioWorkspaceScreen(
                 }
 
                 // Master Bus Compressor & Brickwall Limiter
-                item {
-                    MasterCompressorLimiterCard(
-                        mix = project.mix,
-                        compGainReductionDb = compGainReductionDb,
-                        onUpdateCompressor = onUpdateMixCompressor,
-                    )
+                if (!compactStudioMode) {
+                    item {
+                        MasterCompressorLimiterCard(
+                            mix = project.mix,
+                            compGainReductionDb = compGainReductionDb,
+                            onUpdateCompressor = onUpdateMixCompressor,
+                        )
+                    }
                 }
 
                 // Master 3-Band Visual EQ
@@ -1311,30 +1382,30 @@ fun StudioWorkspaceScreen(
                     )
                 }
 
-                // BPM-Synced Stereo Ping-Pong Delay
-                item {
-                    BpmStereoDelayCard(
-                        bpm = project.bpm,
-                        mix = project.mix,
-                        onUpdateDelay = onUpdateMixDelay,
-                    )
-                }
+                // BPM-Synced Stereo Ping-Pong Delay, Extra Analog FX & Send Automation (hidden in Compact Mode)
+                if (!compactStudioMode) {
+                    item {
+                        BpmStereoDelayCard(
+                            bpm = project.bpm,
+                            mix = project.mix,
+                            onUpdateDelay = onUpdateMixDelay,
+                        )
+                    }
 
-                // Extra Analog & Lo-Fi Creative DSP FX (Bitcrusher, Phaser, Tape Wobble)
-                item {
-                    ExtraDspFxCard(
-                        mix = project.mix,
-                        onUpdateExtraFx = onUpdateMixExtraFx,
-                    )
-                }
+                    item {
+                        ExtraDspFxCard(
+                            mix = project.mix,
+                            onUpdateExtraFx = onUpdateMixExtraFx,
+                        )
+                    }
 
-                // Per-Track 16-Step Send Automation (Volume / Reverb Send / Delay Send)
-                item {
-                    TrackSendAutomationCard(
-                        tracks = project.tracks,
-                        onUpdateStep = onUpdateTrackAutomationStep,
-                        onApplyPreset = onApplyTrackAutomationPreset,
-                    )
+                    item {
+                        TrackSendAutomationCard(
+                            tracks = project.tracks,
+                            onUpdateStep = onUpdateTrackAutomationStep,
+                            onApplyPreset = onApplyTrackAutomationPreset,
+                        )
+                    }
                 }
 
                 // Master & Export
@@ -1686,11 +1757,13 @@ fun StudioWorkspaceScreen(
                                 stereoCorrelation = stereoCorrelation,
                                 lufsEstimate = lufsEstimate,
                             )
-                            MasterCompressorLimiterCard(
-                                mix = project.mix,
-                                compGainReductionDb = compGainReductionDb,
-                                onUpdateCompressor = onUpdateMixCompressor,
-                            )
+                            if (!compactStudioMode) {
+                                MasterCompressorLimiterCard(
+                                    mix = project.mix,
+                                    compGainReductionDb = compGainReductionDb,
+                                    onUpdateCompressor = onUpdateMixCompressor,
+                                )
+                            }
                             MasterEqVisualCard(
                                 mix = project.mix,
                                 onUpdateMasterEq = onUpdateMasterEq,
@@ -1710,6 +1783,7 @@ fun StudioWorkspaceScreen(
                                 onToggleFilterSweep = onToggleSectionFilterSweep,
                                 onGenerateAiSection = onGenerateAiSection,
                                 onGenerateFullSongArc = onGenerateFullSongArc,
+                                onGenerateAiTransitions = onGenerateAiTransitions,
                             )
                         }
                     }

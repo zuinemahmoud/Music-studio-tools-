@@ -183,26 +183,11 @@ private fun MelodyLabRootApp(
     val isPlaying by vm.isPlaying.collectAsStateWithLifecycle()
     val currentStep by vm.currentStep.collectAsStateWithLifecycle()
     val activeChainSlot by vm.activeChainSlot.collectAsStateWithLifecycle()
-    val activeArrangementLabel by vm.activeArrangementLabel.collectAsStateWithLifecycle()
     val peakLevel by vm.peakLevel.collectAsStateWithLifecycle()
     val isClipping by vm.isClipping.collectAsStateWithLifecycle()
-    val sidechainGainReduction by vm.sidechainGainReduction.collectAsStateWithLifecycle()
-    val sidechainGainReductionDb by vm.sidechainGainReductionDb.collectAsStateWithLifecycle()
-    val trackPeakLevels by vm.trackPeakLevels.collectAsStateWithLifecycle()
-    val spectrumBands by vm.spectrumBands.collectAsStateWithLifecycle()
-    val stereoCorrelation by vm.stereoCorrelation.collectAsStateWithLifecycle()
-    val lufsEstimate by vm.lufsEstimate.collectAsStateWithLifecycle()
-    val compGainReductionDb by vm.compGainReductionDb.collectAsStateWithLifecycle()
-    val micIsRecording by vm.micIsRecording.collectAsStateWithLifecycle()
-    val micInputLevel by vm.micInputLevel.collectAsStateWithLifecycle()
-    val micRecordedMs by vm.micRecordedMs.collectAsStateWithLifecycle()
     val critiqueProfile by vm.critiqueProfile.collectAsStateWithLifecycle()
     val samples by vm.samples.collectAsStateWithLifecycle()
     val waveform by vm.waveform.collectAsStateWithLifecycle()
-    val userPresets by vm.userPresets.collectAsStateWithLifecycle()
-    val favoritePresetIds by vm.favoritePresetIds.collectAsStateWithLifecycle()
-    val soundPresets by vm.soundPresets.collectAsStateWithLifecycle()
-    val favoriteSoundPresetIds by vm.favoriteSoundPresetIds.collectAsStateWithLifecycle()
     val chatHistory by vm.chatHistory.collectAsStateWithLifecycle()
     val aiStreamingDraft by vm.aiStreamingDraft.collectAsStateWithLifecycle()
     val aiChatBusy by vm.aiChatBusy.collectAsStateWithLifecycle()
@@ -341,6 +326,8 @@ private fun MelodyLabRootApp(
             SmartAction.OpenScriptPreview -> showGlobalScriptPreview = true
             SmartAction.OpenThemes -> showThemePicker = true
             SmartAction.OpenQuickHub -> showQuickHub = true
+            SmartAction.GenerateTransitions -> vm.generateAiTransitionsAndFills()
+            SmartAction.GenerateFullSongArc -> vm.generateFullAiSongArc()
         }
     }
 
@@ -735,165 +722,16 @@ private fun MelodyLabRootApp(
 
                             composable(StudioDestination.WORKSPACE.route) {
                                 StudioWorkspaceScreen(
+                                    vm = vm,
                                     uiState = uiState,
                                     isPlaying = isPlaying,
                                     currentStep = currentStep,
                                     activeChainSlot = activeChainSlot,
-                                    activeArrangementLabel = activeArrangementLabel,
                                     peakLevel = peakLevel,
                                     isClipping = isClipping,
-                                    sidechainGainReduction = sidechainGainReduction,
-                                    sidechainGainReductionDb = sidechainGainReductionDb,
-                                    trackPeakLevels = trackPeakLevels,
-                                    samples = samples,
-                                    waveform = waveform,
-                                    onTogglePlay = vm::togglePlayback,
-                                    onUndo = vm::undo,
-                                    onRedo = vm::redo,
-                                    onDuplicateProject = vm::duplicateCurrentProject,
-                                    onToggleFavorite = vm::toggleProjectFavorite,
-                                    onBpmChange = vm::updateBpm,
-                                    onSetStepCount = vm::setSequencerStepCount,
-                                    onSelectPatternSlot = vm::selectPatternSlot,
-                                    onApplyGroovePreset = vm::applyGroovePreset,
-                                    onToggleDrumStep = vm::toggleDrumStep,
-                                    onUpdateStepDetail = vm::updateStepDetail,
-                                    onApplyEuclidean = vm::applyEuclidean,
-                                    onReverseRow = vm::reverseDrumRow,
-                                    onShiftRow = vm::shiftDrumRow,
-                                    onDuplicateFirstBar = vm::duplicateFirstBar,
-                                    onClearRow = vm::clearDrumRow,
-                                    onToggleRowMute = vm::toggleDrumRowMute,
-                                    onToggleRowSolo = vm::toggleDrumRowSolo,
-                                    onToggleRowLock = vm::toggleDrumRowLock,
-                                    onHumanizeBank = vm::humanizeBank,
-                                    onApplyFill = vm::applyFillToBank,
-                                    onSaveDrumPreset = vm::saveCurrentDrumPreset,
-                                    onAuditionDrum = { voice -> vm.auditionDrum(voice) },
-                                    onUpdatePatternChain = vm::updatePatternChain,
-                                    onSetPatternChainEnabled = vm::setPatternChainEnabled,
-                                    onSetPatternChainRepeats = vm::setPatternChainRepeats,
-                                    onSetArrangementMode = vm::setArrangementPlaybackEnabled,
-                                    onSetMasterGain = vm::setMasterGain,
-                                    onCopySlot = vm::copyCurrentPatternSlot,
-                                    onPasteSlot = vm::pasteClipboardToCurrentSlot,
-                                    onTogglePianoRollNote = vm::togglePianoRollNote,
-                                    onUpdateNoteVelocity = vm::updateNoteVelocityAtStep,
-                                    onSetLoopRegion = vm::setLoopRegion,
-                                    onPickAudioToTranscribe = vm::transcribeAudioUri,
-                                    onApplyDetectedTempoAndKey = vm::applyDetectedTempoAndKey,
-                                    onRunSelfTestPhrase = vm::runSyntheticAudioToMidiSelfTest,
-                                    onSendTranscribedToMelody = vm::sendTranscribedNotesToMelody,
-                                    onExportTranscribedMidi = vm::exportTranscribedNotesMidi,
-                                    onImportSampleUri = vm::importSampleUri,
-                                    onUpdateSample = vm::updateSample,
-                                    onDeleteSample = vm::deleteSample,
-                                    onShowError = vm::showErrorBanner,
-                                    onAuditionNote = vm::auditionNote,
-                                    onAuditionChord = vm::auditionChord,
-                                    onStampChordAtStep = vm::stampChordAtStep,
-                                    onApplyChordProgression = vm::applyChordProgression,
-                                    onUpdateWaveform = vm::updateTrackWaveform,
-                                    onUpdateCutoff = vm::updateTrackCutoff,
-                                    onUpdateTrackVolume = vm::updateTrackVolume,
-                                    onUpdateTrackPan = vm::updateTrackPan,
-                                    onUpdateTrackEq = vm::updateTrackEq,
-                                    onToggleTrackMute = vm::toggleTrackMute,
-                                    onToggleTrackSolo = vm::toggleTrackSolo,
-                                    onToggleTrackLock = vm::toggleTrackLock,
-                                    onUpdateMixSidechain = vm::updateMixSidechain,
-                                    onUpdateMixReverb = vm::updateMixReverb,
-                                    onUpdateMixChorus = vm::updateMixChorus,
-                                    onUpdateMixDistortion = vm::updateMixDistortion,
-                                    onUpdateMixStereoWidth = vm::updateMixStereoWidth,
-                                    onUpdateMixDelay = vm::updateMixDelay,
-                                    onUpdateMasterEq = vm::updateMasterEq,
-                                    onUpdateMasteringLufs = vm::updateMasteringTargetLufs,
-                                    onExportMidi = vm::exportMidi,
-                                    onExportWav = vm::exportWav,
-                                    onSetExportBitDepth = vm::setExportBitDepth,
-                                    onExportArrangementWav = vm::exportArrangementWav,
-                                    onExportTrackStems = vm::exportTrackStems,
-                                    onExportStemsZip = vm::exportStemsZip,
-                                    onExportFlac = vm::exportFlac,
-                                    onExportCompressedAudio = vm::exportCompressedAudio,
-                                    onTransformTrackNotes = vm::transformTrackNotes,
-                                    onApplySynthPreset = vm::applySynthPreset,
-                                    onUpdateFilterType = vm::updateTrackFilterType,
-                                    onUpdateResonance = vm::updateTrackResonance,
-                                    onUpdateDetune = vm::updateTrackDetune,
-                                    onUpdateLfo = vm::updateTrackLfo,
-                                    onUpdateAdsr = vm::updateTrackAdsr,
-                                    onAssignSampleToVoice = vm::assignSampleToDrumVoice,
-                                    onSaveFreesoundKey = vm::saveFreesoundKey,
-                                    onSearchFreesound = vm::searchFreesound,
-                                    onCacheFreesoundSample = vm::cacheFreesoundSample,
-                                    onClearSampleCache = vm::clearSampleCache,
-                                    onShareScript = vm::shareScriptIntent,
+                                    compactStudioMode = prefs.compactStudioMode,
                                     onOpenSmartPopup = { showSmartPopup = true },
                                     onOpenThemePicker = { showThemePicker = true },
-                                    onApplyQuickDirective = vm::applyDirective,
-                                    userPresets = userPresets,
-                                    favoritePresetIds = favoritePresetIds,
-                                    onSaveOrDuplicatePreset = vm::saveOrDuplicateUserPreset,
-                                    onDeleteUserPreset = vm::deleteUserPreset,
-                                    onTogglePresetFavorite = vm::togglePresetFavorite,
-                                    onUpdateCutoffAutomationStep = vm::updateTrackCutoffAutomationStep,
-                                    onApplyCutoffAutomationPreset = vm::applyCutoffAutomationPreset,
-                                    onToggleSectionFilterSweep = vm::toggleSectionFilterSweep,
-                                    onApplyArrangementPreset = vm::applyArrangementPreset,
-                                    soundPresets = soundPresets,
-                                    favoriteSoundPresetIds = favoriteSoundPresetIds,
-                                    onSaveSoundPreset = vm::saveSoundPreset,
-                                    onLoadSoundPreset = vm::loadSoundPreset,
-                                    onDuplicateSoundPreset = vm::duplicateSoundPreset,
-                                    onDeleteSoundPreset = vm::deleteSoundPreset,
-                                    onToggleSoundPresetFavorite = vm::toggleSoundPresetFavorite,
-                                    onImportSoundPresetsJson = vm::importSoundPresetsJson,
-                                    onExportAllSoundPresetsJson = vm::exportAllSoundPresetsJson,
-                                    onExportSingleSoundPresetJson = vm::exportSingleSoundPresetJson,
-                                    onShareSoundPresetIntent = vm::shareSoundPresetIntent,
-                                    onShareAllSoundPresetsIntent = vm::shareAllSoundPresetsIntent,
-                                    onUpdateTrackArp = vm::updateTrackArp,
-                                    onRecordLiveNote = vm::recordLiveNote,
-                                    onRecordLiveChord = vm::recordLiveChord,
-                                    onAddArrangementSection = vm::addArrangementSection,
-                                    onDuplicateArrangementSection = vm::duplicateArrangementSection,
-                                    onDeleteArrangementSection = vm::deleteArrangementSection,
-                                    onMoveArrangementSection = vm::moveArrangementSection,
-                                    onUpdateArrangementSectionBars = vm::updateArrangementSectionBars,
-                                    onUpdateArrangementSectionEnergy = vm::updateArrangementSectionEnergy,
-                                    onToggleArrangementSectionTrack = vm::toggleArrangementSectionTrack,
-                                    onUpdateMixExtraFx = vm::updateMixExtraFx,
-                                    onUpdateTrackAutomationStep = vm::updateTrackAutomationStep,
-                                    onApplyTrackAutomationPreset = vm::applyTrackAutomationPreset,
-                                    onTapTempo = { vm.tapTempo() },
-                                    onResetMix = vm::resetMixToClean,
-                                    spectrumBands = spectrumBands,
-                                    stereoCorrelation = stereoCorrelation,
-                                    lufsEstimate = lufsEstimate,
-                                    compGainReductionDb = compGainReductionDb,
-                                    micIsRecording = micIsRecording,
-                                    micInputLevel = micInputLevel,
-                                    micRecordedMs = micRecordedMs,
-                                    onSetLiveXyFx = vm::setLiveXyFx,
-                                    onResetLiveXyFx = vm::resetLiveXyFx,
-                                    onUpdateMixCompressor = vm::updateMixCompressor,
-                                    onStartMicRecording = vm::startMicRecording,
-                                    onStopMicRecording = vm::stopMicRecording,
-                                    onImportMidiBytes = vm::importMidiBytes,
-                                    onUndoSteps = vm::undoSteps,
-                                    onRedoSteps = vm::redoSteps,
-                                    onUpdateFmAndWavetable = vm::updateTrackFmAndWavetable,
-                                    onUpdateModMatrix = vm::updateTrackModMatrix,
-                                    onSliceSample = vm::sliceAudioSample,
-                                    onSliceDemoBreak = vm::sliceBuiltInBreakLoop,
-                                    onAuditionSlice = vm::auditionAudioSlice,
-                                    onAssignSliceToPad = vm::assignSliceToPad,
-                                    onAutoMapSlices = vm::autoMapSlicesToPads,
-                                    onGenerateAiSection = vm::generateAiSection,
-                                    onGenerateFullSongArc = vm::generateFullAiSongArc,
-                                    onNotify = { msg -> vm.showBanner(msg) },
                                 )
                             }
 

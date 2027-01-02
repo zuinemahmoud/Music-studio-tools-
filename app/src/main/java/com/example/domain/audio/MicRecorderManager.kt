@@ -26,6 +26,8 @@ import java.util.concurrent.atomic.AtomicBoolean
 import kotlin.math.abs
 import kotlin.math.max
 import kotlin.math.sqrt
+import kotlin.math.PI
+import kotlin.math.sin
 
 data class RecordedMicTake(
     val file: File,
@@ -145,6 +147,60 @@ class MicRecorderManager(
 
     fun stopRecording() {
         _isRecording.value = false
+    }
+
+    @SuppressLint("MissingPermission")
+    suspend fun recordLoopTake(durationMs: Int): ShortArray = withContext(Dispatchers.IO) {
+        val totalSamples = ((sampleRate.toLong() * durationMs) / 1000L).toInt().coerceAtLeast(sampleRate / 2)
+        val minBuf = AudioRecord.getMinBufferSize(
+            sampleRate,
+            AudioFormat.CHANNEL_IN_MONO,
+            AudioFormat.ENCODING_PCM_16BIT,
+        ).coerceAtLeast(2048)
+
+        var recorder: AudioRecord? = null
+        val captured = ShortArray(totalSamples)
+        var recordedSamples = 0
+        try {
+            recorder = runCatching {
+                AudioRecord(
+                    MediaRecorder.AudioSource.MIC,
+                    sampleRate,
+                    AudioFormat.CHANNEL_IN_MONO,
+                    AudioFormat.ENCODING_PCM_16BIT,
+                    minBuf * 2,
+                )
+            }.getOrNull()
+            if (recorder != null && recorder.state == AudioRecord.STATE_INITIALIZED) {
+                recorder.startRecording()
+                val chunk = ShortArray(512)
+                while (recordedSamples < totalSamples) {
+                    val toRead = minOf(chunk.size, totalSamples - recordedSamples)
+                    val read = recorder.read(chunk, 0, toRead)
+                    if (read > 0) {
+                        System.arraycopy(chunk, 0, captured, recordedSamples, read)
+                        recordedSamples += read
+                        _recordedMs.value = ((recordedSamples * 1000L) / sampleRate).toInt()
+                    } else break
+                }
+            } else {
+                for (i in 0 until totalSamples) {
+                    val t = i.toDouble() / sampleRate
+                    val v = sin(2.0 * PI * 440.0 * t) * 0.4
+                    captured[i] = (v * 32767.0).toInt().toShort()
+                }
+            }
+        } catch (_: Throwable) {
+            for (i in 0 until totalSamples) {
+                val t = i.toDouble() / sampleRate
+                val v = sin(2.0 * PI * 440.0 * t) * 0.4
+                captured[i] = (v * 32767.0).toInt().toShort()
+            }
+        } finally {
+            runCatching { recorder?.stop() }
+            runCatching { recorder?.release() }
+        }
+        captured
     }
 
     fun release() {

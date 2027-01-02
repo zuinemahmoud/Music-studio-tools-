@@ -3,6 +3,7 @@ package com.example.domain.profile
 import com.example.domain.model.CoverDesign
 import com.example.domain.model.LyricsDocument
 import com.example.domain.model.MusicProject
+import com.example.domain.model.ProjectSchemaMigrator
 import com.example.domain.music.OfflineSoundPresetStore
 import com.example.domain.music.SoundPresetBundle
 import com.squareup.moshi.JsonClass
@@ -118,13 +119,15 @@ object ProjectBundleManager {
             tapeWobbleDepth = p.mix.tapeWobbleDepth.coerceIn(0f, 1f),
         )
 
-        val clonedProject = p.copy(
-            id = "proj_${UUID.randomUUID().toString().take(8)}",
-            bpm = p.bpm.coerceIn(MusicProject.MIN_BPM, MusicProject.MAX_BPM),
-            masterGain = p.masterGain.coerceIn(0f, 1.5f),
-            mix = safeMix,
-            updatedAtMs = System.currentTimeMillis(),
-            versionNumber = 1,
+        val clonedProject = ProjectSchemaMigrator.migrateToLatest(
+            p.copy(
+                id = "proj_${UUID.randomUUID().toString().take(8)}",
+                bpm = p.bpm.coerceIn(MusicProject.MIN_BPM, MusicProject.MAX_BPM),
+                masterGain = p.masterGain.coerceIn(0f, 1.5f),
+                mix = safeMix,
+                updatedAtMs = System.currentTimeMillis(),
+                versionNumber = 1,
+            )
         )
 
         ImportedBundleResult(

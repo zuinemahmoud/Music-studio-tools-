@@ -58,6 +58,7 @@ fun ArrangementEditorSection(
     onToggleFilterSweep: (String) -> Unit,
     onGenerateAiSection: (SectionType) -> Unit = {},
     onGenerateFullSongArc: () -> Unit = {},
+    onGenerateAiTransitions: () -> Unit = {},
     modifier: Modifier = Modifier,
 ) {
     val lang = LocalAppLanguage.current
@@ -133,6 +134,15 @@ fun ArrangementEditorSection(
                     ) {
                         Icon(Icons.Rounded.AutoAwesome, contentDescription = null, modifier = Modifier.size(16.dp))
                         Text(" " + if (lang == com.example.data.preferences.AppLanguage.FR) "Arc Complet IA" else "AI Full Arc")
+                    }
+                    FilledTonalButton(
+                        onClick = onGenerateAiTransitions,
+                        modifier = Modifier
+                            .heightIn(min = 48.dp)
+                            .testTag("arrange_ai_transitions_btn"),
+                    ) {
+                        Icon(Icons.Rounded.AutoAwesome, contentDescription = null, modifier = Modifier.size(16.dp))
+                        Text(" " + if (lang == com.example.data.preferences.AppLanguage.FR) "Transitions IA" else "AI Transitions")
                     }
                     listOf(
                         SectionType.INTRO to "+ IA Intro",
